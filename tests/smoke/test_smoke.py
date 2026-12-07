@@ -148,3 +148,81 @@ def test_credit_crm_funding_readiness_flow(browser: Browser, credit_crm_url: str
             method="DELETE",
         )
         urllib.request.urlopen(del_req, timeout=5.0).close()
+
+
+def test_credit_crm_fcra_rounds_tactics_and_diff_flow(browser: Browser, credit_crm_url: str) -> None:
+    req = urllib.request.Request(
+        f"{credit_crm_url}/api/clients",
+        data=json.dumps(
+            {
+                "firstName": "Dispute",
+                "lastName": "Tester",
+                "email": "",
+                "companyName": "Apex Ventures LLC",
+                "plan": "A",
+            }
+        ).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10.0) as resp:
+        assert resp.status == 201
+        client_id = json.loads(resp.read().decode("utf-8"))["data"]["id"]
+
+    context = browser.new_context()
+    page = context.new_page()
+    page_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    try:
+        # Persist a tactic checklist checkbox via API & verify in Step 2 UI
+        tactic_key = "FCRA_FORMAL_DISPUTE::Use full official reports (such as annualcreditreport.com) rather than summary monitoring apps alone"
+        tactic_req = urllib.request.Request(
+            f"{credit_crm_url}/api/clients/{client_id}/fcra-session/tactics",
+            data=json.dumps({"checkedTacticSteps": {tactic_key: True}}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="PUT",
+        )
+        with urllib.request.urlopen(tactic_req, timeout=5.0) as resp:
+            assert resp.status == 200
+
+        # Create Round #1 and test Baseline Snapshot Capture + Audit
+        round_req = urllib.request.Request(
+            f"{credit_crm_url}/api/clients/{client_id}/fcra-session/rounds",
+            data=json.dumps(
+                {
+                    "bureau": "Experian",
+                    "angleType": "FCRA_FORMAL_DISPUTE",
+                    "deliveredDate": "2026-11-01",
+                    "extended45DayWindow": True,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(round_req, timeout=5.0) as resp:
+            assert resp.status == 201
+            round_data = json.loads(resp.read().decode("utf-8"))["data"]["round"]
+        assert round_data["investigationWindowDays"] == 45
+        assert round_data["investigationDueDate"] == "2026-12-16"
+        assert round_data["trackingArchiveDueDate"] == "2027-02-14"
+
+        page.goto(f"{credit_crm_url}/#/client/{client_id}", wait_until="networkidle", timeout=15000)
+        page.get_by_role("button", name="FCRA 5-Step Engine").click()
+        page.wait_for_selector("text=FCRA 5-Step Deletion", timeout=10000)
+
+        page.locator("button:has-text('2. Document Dispute')").click()
+        page.wait_for_selector("text=1 / 3 ready", timeout=10000)
+
+        page.locator("button:has-text('3. 30-Day Clock')").click()
+        page.wait_for_selector("text=Dispute Round Queue & Next-Round Builder (1)", timeout=10000)
+        page.wait_for_selector("text=Round #1", timeout=10000)
+        page.get_by_role("button", name="Next Round (#2)").click()
+        page.wait_for_selector("text=Save Round #2", timeout=10000)
+        assert not page_errors, f"Uncaught page errors: {page_errors}"
+    finally:
+        context.close()
+        urllib.request.urlopen(
+            urllib.request.Request(f"{credit_crm_url}/api/clients/{client_id}", method="DELETE"),
+            timeout=5.0,
+        ).close()

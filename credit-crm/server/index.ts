@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { clientRouter } from './routes/clients.js';
 import { fundingReadinessRouter } from './routes/fundingReadiness.js';
+import { fcraWorkflowRouter } from './routes/fcraWorkflow.js';
 import { settingsRouter } from './routes/settings.js';
 import { getAllClients, saveClient } from './core/dataStore.js';
 import { getClientsNeedingOverdueAlert, getClientsNeedingPostCare, getClientsNeeding30DayFollowup, dispatchEmail } from './core/emailScheduler.js';
@@ -18,6 +19,7 @@ app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 
 // Routes
+app.use('/api/clients', fcraWorkflowRouter);
 app.use('/api/clients', fundingReadinessRouter);
 app.use('/api/clients', clientRouter);
 app.use('/api/settings', settingsRouter);

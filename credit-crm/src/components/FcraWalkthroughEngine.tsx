@@ -40,6 +40,7 @@ import {
 } from '../../shared/types/credit.js';
 import { DISPUTE_CHANNEL_LABELS } from '../../shared/disputeTimers.js';
 import { TACTIC_PLAYBOOKS } from '../../shared/tacticPlaybooks.js';
+import { DisputeRoundQueuePanel } from './DisputeRoundQueuePanel';
 
 const API = '/api';
 
@@ -63,10 +64,27 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
   const [personalContext, setPersonalContext] = useState<string>('');
   const [selectedAngle, setSelectedAngle] = useState<DisputeType>('FCRA_FORMAL_DISPUTE');
   const [selectedChannel, setSelectedChannel] = useState<DisputeChannel>('USPS_CERTIFIED');
-  const [checkedTacticSteps, setCheckedTacticSteps] = useState<Record<string, boolean>>({});
-  const toggleTacticStep = (angle: DisputeType, stepText: string) => {
+  const [checkedTacticSteps, setCheckedTacticSteps] = useState<Record<string, boolean>>(
+    client.fcraSession?.checkedTacticSteps || {}
+  );
+  const toggleTacticStep = async (angle: DisputeType, stepText: string) => {
     const key = `${angle}::${stepText}`;
-    setCheckedTacticSteps((prev) => ({ ...prev, [key]: !prev[key] }));
+    const nextState = { ...checkedTacticSteps, [key]: !checkedTacticSteps[key] };
+    setCheckedTacticSteps(nextState);
+    try {
+      const res = await fetch(`${API}/clients/${client.id}/fcra-session/tactics`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ checkedTacticSteps: nextState }),
+      });
+      const json = await res.json();
+      if (json.success && json.data?.session) {
+        setSession(json.data.session);
+        if (json.data.client) onUpdate(json.data.client);
+      }
+    } catch (e) {
+      console.error('Failed to persist tactic checklist', e);
+    }
   };
   const [regeneratingLetters, setRegeneratingLetters] = useState(false);
   const [dispatchingLetterStream, setDispatchingLetterStream] = useState(false);
@@ -108,6 +126,7 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
         setActiveStep(json.data.session.currentStep);
         if (json.data.session.cfpbComplaintDraft) setCfpbDraft(json.data.session.cfpbComplaintDraft);
         if (json.data.session.intentToSueDraft) setIntentToSueDraft(json.data.session.intentToSueDraft);
+        if (json.data.session.checkedTacticSteps) setCheckedTacticSteps(json.data.session.checkedTacticSteps);
       }
     } catch (e) {
       console.error('Failed to load FCRA session', e);
@@ -1234,7 +1253,7 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
                           handleUpdateStatus(
                             bureau,
                             'REINSERTED',
-                            'Previously deleted item reappeared; check 5-business-day ? 1681i(a)(5)(B) notice.'
+                            'Previously deleted item reappeared; check 5-business-day § 1681i(a)(5)(B) notice.'
                           )
                         }
                         className="px-2 py-1 rounded text-[10px] font-bold bg-rose-500/10 text-rose-300 border border-rose-500/20 hover:bg-rose-500 hover:text-white transition-colors"
@@ -1314,6 +1333,22 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
               </div>
             </div>
           </div>
+          <DisputeRoundQueuePanel
+            client={client}
+            session={session}
+            defaultBureau={selectedBureau}
+            defaultAngle={selectedAngle}
+            defaultChannel={selectedChannel}
+            onSessionUpdate={(updatedSession, updatedClient) => {
+              setSession(updatedSession);
+              if (updatedClient) onUpdate(updatedClient);
+            }}
+            onPrepareNextRound={(bureau, suggestedAngle) => {
+              setSelectedBureau(bureau);
+              setSelectedAngle(suggestedAngle);
+              setSelectedChannel(DISPUTE_ANGLE_META[suggestedAngle].defaultChannel);
+            }}
+          />
         </motion.div>
       )}
 

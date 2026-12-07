@@ -420,11 +420,67 @@ export interface BureauInvestigationDeadline {
   outcomeNotes?: string;
 }
 
+export type DisputeRoundOutcome =
+  | 'PENDING'
+  | 'DELETED'
+  | 'VERIFIED_UNCHANGED'
+  | 'PARTIALLY_MODIFIED'
+  | 'REINSERTED'
+  | 'NO_RESPONSE';
+
+export interface DisputeRoundRecord {
+  id: string;
+  roundNumber: number;
+  bureau: 'Equifax' | 'Experian' | 'TransUnion';
+  angleType: DisputeType;
+  channel: DisputeChannel;
+  trackingNumber?: string;
+  deliveredDate?: string;
+  investigationWindowDays: 30 | 45;
+  investigationDueDate?: string;
+  trackingArchiveDueDate?: string;
+  responseReceivedDate?: string;
+  followUpWindowDays?: number;
+  followUpTargetDate?: string;
+  outcome: DisputeRoundOutcome;
+  nextAction?: string;
+  humanReviewed: boolean;
+  createdAt: string;
+}
+
+export interface BaselineItemSnapshot {
+  itemKey: string;
+  bureau: string;
+  creditor: string;
+  itemType: NegativeItem['type'];
+  accountNumberMasked?: string;
+  balance?: number;
+  dateOpened?: string;
+  dateOfFirstDelinquency?: string;
+  capturedAt: string;
+}
+
+export interface DeletedItemSnapshot {
+  id: string;
+  itemKey: string;
+  bureau: string;
+  creditor: string;
+  itemType: NegativeItem['type'];
+  accountNumberMasked?: string;
+  deletedOn: string;
+  roundNumber: number;
+  noticeReceived?: boolean;
+}
+
 export interface FcraWalkthroughSession {
   currentStep: 1 | 2 | 3 | 4 | 5;
   discrepanciesAudited: CrossBureauAccountAudit[];
   evidenceFiles: FcraEvidenceFile[];
   investigationDeadlines: BureauInvestigationDeadline[];
+  checkedTacticSteps?: Record<string, boolean>;
+  disputeRounds?: DisputeRoundRecord[];
+  baselineSnapshot?: BaselineItemSnapshot[];
+  deletedHistory?: DeletedItemSnapshot[];
   cfpbComplaintDraft?: string;
   intentToSueDraft?: string;
   completedSteps: number[];
