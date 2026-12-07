@@ -9,7 +9,8 @@
     "client": "vite --port 5174",
     "server": "tsx watch server/index.ts",
     "build": "tsc && vite build",
-    "preview": "vite preview --port 5174"
+    "preview": "vite preview --port 5174",
+    "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "clsx": "^2.1.1",

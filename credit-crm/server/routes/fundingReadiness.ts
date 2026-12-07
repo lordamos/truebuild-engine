@@ -13,6 +13,7 @@ import {
   computeApplicationVelocity,
   computeUtilizationAndAbo,
   enrichBankRelationships,
+  evaluateClientFundability,
   getOrInitFundingReadiness,
 } from '../../shared/fundingReadiness.js';
 
@@ -44,6 +45,7 @@ function buildFundingReadinessPayload(client: Client) {
     velocity: computeApplicationVelocity(profile.trackedAccounts, profile.bankRelationships),
     utilization: computeUtilizationAndAbo(profile.trackedAccounts),
     enrichedBanks: enrichBankRelationships(profile.bankRelationships),
+    evaluation: evaluateClientFundability(client),
   };
 }
 

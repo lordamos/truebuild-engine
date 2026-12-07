@@ -118,6 +118,7 @@ def test_credit_crm_funding_readiness_flow(browser: Browser, credit_crm_url: str
         page.goto(f"{credit_crm_url}/#/client/{client_id}", wait_until="networkidle", timeout=15000)
         page.get_by_role("button", name="Funding & Bank Stacking").click()
         page.wait_for_selector("text=Funding Readiness & Bank Stacking", timeout=10000)
+        page.wait_for_selector("text=Fundability Score:", timeout=10000)
 
         page.get_by_role("button", name="Add Bank / CU").click()
         page.get_by_placeholder("e.g., Navy Federal Credit Union").fill("Navy Federal Credit Union")
@@ -135,6 +136,10 @@ def test_credit_crm_funding_readiness_flow(browser: Browser, credit_crm_url: str
             fr_payload["data"]["fundingReadiness"]["bankRelationships"][0]["institutionName"]
             == "Navy Federal Credit Union"
         )
+        evaluation = fr_payload["data"]["evaluation"]
+        assert 0 <= evaluation["fundabilityScore"] <= 100
+        assert isinstance(evaluation["blockers"], list)
+        assert isinstance(evaluation["recommendations"], list)
         assert not page_errors, f"Uncaught page errors: {page_errors}"
     finally:
         context.close()

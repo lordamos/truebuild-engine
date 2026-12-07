@@ -92,10 +92,11 @@ jobs:
           pip install --no-cache-dir -r requirements.txt -r requirements-dev.txt
           python -m playwright install chromium --with-deps
 
-      - name: Install & build Credit CRM
+      - name: Install, build & unit test Credit CRM
         run: |
           npm --prefix credit-crm ci
           npm --prefix credit-crm run build
+          npm --prefix credit-crm test
 
       - name: Run Playwright smoke tests
         env:

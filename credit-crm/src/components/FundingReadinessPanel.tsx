@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Landmark, Plus, Trash2, CreditCard } from 'lucide-react';
+import { Landmark, Plus, Trash2, CreditCard, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import type { Client, TrackedCreditAccount } from '../types/credit';
 import {
   computeApplicationVelocity,
   computeUtilizationAndAbo,
   enrichBankRelationships,
+  evaluateClientFundability,
   getOrInitFundingReadiness,
 } from '../../shared/fundingReadiness';
 import { EntityReadinessEditor } from './EntityReadinessEditor';
@@ -49,6 +50,7 @@ export function FundingReadinessPanel({ client, onUpdate }: FundingReadinessPane
     () => enrichBankRelationships(bankRelationships),
     [bankRelationships]
   );
+  const evaluation = useMemo(() => evaluateClientFundability(client), [client]);
 
   const entityChecks = [
     { label: 'Neutral / Management Entity Name', ok: entitySettings.neutralManagementName },
@@ -58,14 +60,6 @@ export function FundingReadinessPanel({ client, onUpdate }: FundingReadinessPane
     { label: 'Separated Business Checking', ok: entitySettings.dedicatedBusinessChecking },
   ];
   const entityReadyCount = entityChecks.filter((c) => c.ok).length;
-
-  const isStackingReady =
-    util.cardCount > 0 &&
-    util.utilizationPct < 11 &&
-    util.allButOneMet &&
-    velocity.underChase524 &&
-    velocity.bankVelocitySafe &&
-    entitySettings.inquiries90d === 0;
 
   async function handleDeleteBank(relId: string) {
     setActionError(null);
@@ -163,14 +157,17 @@ export function FundingReadinessPanel({ client, onUpdate }: FundingReadinessPane
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-xs font-semibold text-white tabular-nums">
+            Fundability Score: {evaluation.fundabilityScore} / 100
+          </span>
           <span
             className={`rounded-full border px-3 py-1 text-xs font-semibold ${
-              isStackingReady
+              evaluation.benchmarkMet
                 ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                 : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
             }`}
           >
-            {isStackingReady ? 'Stacking Ready' : 'Optimization In Progress'}
+            {evaluation.benchmarkMet ? 'Stacking Ready' : 'Optimization In Progress'}
           </span>
           <button
             type="button"
@@ -186,6 +183,59 @@ export function FundingReadinessPanel({ client, onUpdate }: FundingReadinessPane
       {actionError && (
         <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs text-rose-300">
           {actionError}
+        </div>
+      )}
+
+      {/* Fundability Blockers & Playbook Recommendations */}
+      {(evaluation.blockers.length > 0 || evaluation.recommendations.length > 0) && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-4">
+            <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-400">
+              <span>Underwriting Blockers</span>
+              <span className="tabular-nums text-slate-300">
+                Max Primary Limit: {formatCurrency(evaluation.maxPrimaryLimit)}
+              </span>
+            </div>
+            {evaluation.blockers.length === 0 ? (
+              <p className="mt-2 flex items-center gap-1.5 text-xs text-emerald-300">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                No hard underwriting blockers detected.
+              </p>
+            ) : (
+              <ul className="mt-2 space-y-1.5 text-xs text-rose-300">
+                {evaluation.blockers.map((blocker) => (
+                  <li key={blocker} className="flex items-start gap-1.5">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                    <span>{blocker}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-4">
+            <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-400">
+              <span>Capital-Stacking Recommendations</span>
+              <span className="tabular-nums text-slate-300">
+                Entity Score: {evaluation.entityScore}%
+              </span>
+            </div>
+            {evaluation.recommendations.length === 0 ? (
+              <p className="mt-2 flex items-center gap-1.5 text-xs text-emerald-300">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                All playbook stacking benchmarks satisfied.
+              </p>
+            ) : (
+              <ul className="mt-2 space-y-1.5 text-xs text-amber-200">
+                {evaluation.recommendations.map((rec) => (
+                  <li key={rec} className="flex items-start gap-1.5">
+                    <span className="mt-0.5 text-amber-400">•</span>
+                    <span>{rec}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
       )}
 
