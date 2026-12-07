@@ -207,6 +207,7 @@ export interface Client {
   businessProfile?: BusinessProfile;
   truebuildProfile?: TrueBuildProfile;
   positiveReportingSuite?: PositiveReportingSuite;
+  fundingReadiness?: FundingReadinessProfile;
   // Contract
   plan: PricingPlan;
   stage: PipelineStage;
@@ -543,6 +544,58 @@ export interface PositiveReportingSuite {
   totalSeasonedMonthsAdded: number;
   projected6MonthGain: number;
   updatedAt: string;
+}
+
+// ============================================================
+// FUNDING READINESS & BANK STACKING TYPES
+// ============================================================
+
+export type InstitutionType = 'credit_union' | 'national_bank' | 'regional_bank' | 'cdfi';
+export type BureauSlug = 'equifax' | 'experian' | 'transunion';
+export type BankingCheckSystem = 'chexsystems' | 'early_warning' | 'sbfe' | 'other';
+
+export interface BankRelationship {
+  id: string;
+  institutionName: string;
+  institutionType: InstitutionType;
+  openedDate: string;
+  initialDeposit: number;
+  statementCloseoutBalance: number;
+  productsHeld: string[];
+  hasOverdraftOrNegative: boolean;
+  internalHistoryNotes?: string;
+  personalPullBureaus: BureauSlug[];
+  bankingCheckSystem?: BankingCheckSystem | null;
+  pullBehaviorNotes?: string;
+  createdAt: string;
+}
+
+export interface TrackedCreditAccount {
+  id: string;
+  accountName: string;
+  accountType: 'revolving' | 'installment' | 'au_tradeline';
+  isBusinessAccount: boolean;
+  isAuthorizedUser: boolean;
+  openedDate: string;
+  balance: number;
+  creditLimit: number;
+  status: 'open' | 'closed';
+}
+
+export interface EntityReadinessSettings {
+  inquiries90d: number;
+  naicsCode: string;
+  neutralManagementName: boolean;
+  commercialOrAgentAddress: boolean;
+  domainEmail: boolean;
+  dedicatedBusinessChecking: boolean;
+  updatedAt?: string;
+}
+
+export interface FundingReadinessProfile {
+  bankRelationships: BankRelationship[];
+  trackedAccounts: TrackedCreditAccount[];
+  entitySettings: EntityReadinessSettings;
 }
 
 export interface ProviderSettings {
