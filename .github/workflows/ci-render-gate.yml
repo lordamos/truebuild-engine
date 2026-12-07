@@ -1,0 +1,85 @@
+name: Validate Blueprint & Playwright Smoke Tests
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+concurrency:
+  group: ci-render-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate-and-smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: "pip"
+          cache-dependency-path: "requirements*.txt"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "credit-crm/package-lock.json"
+
+      - name: Install Render CLI
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/render-oss/cli/bin/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Validate render.yaml Blueprint
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_WORKSPACE: ${{ vars.RENDER_WORKSPACE }}
+        run: |
+          render --version
+          if [ -z "$RENDER_API_KEY" ]; then
+            echo "::error::RENDER_API_KEY secret is required to validate render.yaml via Render CLI."
+            exit 1
+          fi
+          if [ -z "$RENDER_WORKSPACE" ]; then
+            RENDER_WORKSPACE="$(render workspaces -o json --confirm | python3 -c 'import json, sys; data = json.load(sys.stdin); print(data[0]["id"] if data else "")')"
+          fi
+          if [ -z "$RENDER_WORKSPACE" ]; then
+            echo "::error::Could not determine Render workspace ID. Set RENDER_WORKSPACE or verify RENDER_API_KEY."
+            exit 1
+          fi
+          render blueprints validate render.yaml --workspace "$RENDER_WORKSPACE" --confirm
+
+      - name: Install Python & Playwright dependencies
+        run: |
+          pip install --no-cache-dir -r requirements.txt -r requirements-dev.txt
+          python -m playwright install chromium --with-deps
+
+      - name: Install & build Credit CRM
+        run: |
+          npm --prefix credit-crm ci
+          npm --prefix credit-crm run build
+
+      - name: Run Playwright smoke tests
+        env:
+          CI: "true"
+        run: |
+          pytest tests/smoke -v --maxfail=3
+
+      - name: Trigger Render deploy on master push
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$RENDER_DEPLOY_HOOK_URL" ]; then
+            curl -fsSL -X POST "$RENDER_DEPLOY_HOOK_URL"
+          else
+            echo "No RENDER_DEPLOY_HOOK_URL secret set; relying on Render Blueprint autoDeployTrigger: checksPass after CI pass."
+          fi

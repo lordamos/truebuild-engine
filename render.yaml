@@ -2,6 +2,8 @@ services:
   - type: web
     name: truebuild-engine
     env: docker
+    branch: master
+    autoDeployTrigger: checksPass
     region: ohio
     plan: free
     healthCheckPath: /api/health
@@ -12,6 +14,8 @@ services:
   - type: web
     name: credit-acceleration-crm
     env: node
+    branch: master
+    autoDeployTrigger: checksPass
     region: ohio
     plan: free
     rootDir: credit-crm
