@@ -40,9 +40,20 @@ jobs:
           PY
 
       - name: Install Render CLI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          curl -fsSL https://raw.githubusercontent.com/render-oss/cli/refs/heads/main/bin/install.sh | sh
+          TAG="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/render-oss/cli/releases/latest | python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])' || echo "v2.41.1")"
+          VER="${TAG#v}"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          curl -fsSL "https://github.com/render-oss/cli/releases/download/${TAG}/cli_${VER}_linux_amd64.zip" -o "$TMP_DIR/render.zip"
+          unzip -o "$TMP_DIR/render.zip" -d "$TMP_DIR" >/dev/null
+          mkdir -p "$HOME/.local/bin"
+          RENDER_BIN="$(find "$TMP_DIR" -type f -name "cli_v*" | head -n 1)"
+          mv "$RENDER_BIN" "$HOME/.local/bin/render"
+          chmod +x "$HOME/.local/bin/render"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Validate render.yaml with Render CLI
