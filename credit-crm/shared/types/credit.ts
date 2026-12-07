@@ -81,18 +81,23 @@ export interface AgentResult {
 
 export type DisputeType =
   | 'FCRA_FORMAL_DISPUTE'
-  | 'GOODWILL_ADJUSTMENT'
-  | 'METHOD_OF_VERIFICATION'
+  | 'PERSONAL_INFO_SCRUB'
+  | 'MIXED_FILE_CLEANUP'
   | 'SECONDARY_BUREAU_FREEZE'
+  | 'PRE_COLLECTION_VALIDATION'
+  | 'COLLECTOR_STATE_LICENSING'
   | 'DEBT_VALIDATION'
+  | 'PARTIAL_MOD_AUDIT'
+  | 'LATE_PAYMENT_REVERSAL'
+  | 'METHOD_OF_VERIFICATION'
+  | 'REINSERTION_CHALLENGE'
+  | 'INQUIRY_PERMISSIBLE_PURPOSE'
+  | 'PAY_FOR_DELETE'
+  | 'GOODWILL_ADJUSTMENT'
   | 'BBB_COMPLAINT'
   | 'CFPB_COMPLAINT'
   | 'AG_COMPLAINT'
   | 'FTC_COMPLAINT'
-  | 'PRE_COLLECTION_VALIDATION'
-  | 'REINSERTION_CHALLENGE'
-  | 'PAY_FOR_DELETE'
-  | 'INQUIRY_PERMISSIBLE_PURPOSE'
   | 'LEGAL_THREAT';
 
 export type DisputeChannel =
@@ -109,58 +114,63 @@ export const DISPUTE_ANGLE_META: Record<
 > = {
   FCRA_FORMAL_DISPUTE: {
     label: 'Factual & Cross-Bureau Dispute',
-    statutoryBasis: '15 U.S.C. ? 1681i / ? 1681e(b)',
+    statutoryBasis: '15 U.S.C. § 1681i / § 1681e(b)',
     defaultChannel: 'USPS_CERTIFIED',
   },
-  METHOD_OF_VERIFICATION: {
-    label: 'Method of Verification (MOV)',
-    statutoryBasis: '15 U.S.C. ? 1681i(a)(6)(B)(iii) & (a)(7)',
+  PERSONAL_INFO_SCRUB: {
+    label: 'Personal Info Scrub & Creditor Alignment',
+    statutoryBasis: '15 U.S.C. § 1681e(b) Identity Hygiene',
     defaultChannel: 'USPS_CERTIFIED',
   },
-  REINSERTION_CHALLENGE: {
-    label: 'Reinsertion Challenge (5-Day Notice)',
-    statutoryBasis: '15 U.S.C. ? 1681i(a)(5)(B)',
-    defaultChannel: 'USPS_CERTIFIED',
-  },
-  PRE_COLLECTION_VALIDATION: {
-    label: 'Fresh / Pre-Collection Validation',
-    statutoryBasis: '15 U.S.C. ? 1692g (FDCPA ? 809)',
-    defaultChannel: 'USPS_CERTIFIED',
-  },
-  DEBT_VALIDATION: {
-    label: 'Debt Validation & Chain of Title',
-    statutoryBasis: '15 U.S.C. ? 1692g / ? 1681s-2(b)',
-    defaultChannel: 'USPS_CERTIFIED',
-  },
-  INQUIRY_PERMISSIBLE_PURPOSE: {
-    label: 'Unattached Inquiry (Permissible Purpose)',
-    statutoryBasis: '15 U.S.C. ? 1681b',
+  MIXED_FILE_CLEANUP: {
+    label: 'Mixed / Merged File Separation',
+    statutoryBasis: '15 U.S.C. § 1681e(b) File Isolation',
     defaultChannel: 'USPS_CERTIFIED',
   },
   SECONDARY_BUREAU_FREEZE: {
     label: 'Secondary / Specialty Bureau Freeze & Opt-Out',
-    statutoryBasis: '15 U.S.C. ? 1681c-1 / ? 1681j',
+    statutoryBasis: '15 U.S.C. § 1681c-1 / § 1681j',
     defaultChannel: 'SECONDARY_AGENCY',
   },
-  BBB_COMPLAINT: {
-    label: 'BBB Complaint + Bureau Escalation',
-    statutoryBasis: 'Furnisher / Collector Accountability',
-    defaultChannel: 'REGULATOR_COMPLAINT',
+  PRE_COLLECTION_VALIDATION: {
+    label: 'Fresh / Pre-Collection Validation',
+    statutoryBasis: '15 U.S.C. § 1692g (FDCPA § 809)',
+    defaultChannel: 'DIRECT_FURNISHER',
   },
-  CFPB_COMPLAINT: {
-    label: 'CFPB Complaint (With Evidence Trail)',
-    statutoryBasis: '15 U.S.C. ? 1681i / Dodd-Frank ? 1034',
-    defaultChannel: 'REGULATOR_COMPLAINT',
+  COLLECTOR_STATE_LICENSING: {
+    label: 'Collector State Licensing & Chain-of-Title Audit',
+    statutoryBasis: '15 U.S.C. § 1692e / § 1692g',
+    defaultChannel: 'DIRECT_FURNISHER',
   },
-  AG_COMPLAINT: {
-    label: 'State Attorney General Complaint',
-    statutoryBasis: 'State UDAP & FCRA Parallel Enforcement',
-    defaultChannel: 'REGULATOR_COMPLAINT',
+  DEBT_VALIDATION: {
+    label: 'Debt Validation & Chain of Title',
+    statutoryBasis: '15 U.S.C. § 1692g / § 1681s-2(b)',
+    defaultChannel: 'USPS_CERTIFIED',
   },
-  FTC_COMPLAINT: {
-    label: 'FTC Complaint Filing',
-    statutoryBasis: 'FTC Act ? 5 / 15 U.S.C. ? 1681s',
-    defaultChannel: 'REGULATOR_COMPLAINT',
+  PARTIAL_MOD_AUDIT: {
+    label: 'Partial Modification Follow-Up Audit',
+    statutoryBasis: '15 U.S.C. § 1681i(a)(5)',
+    defaultChannel: 'USPS_CERTIFIED',
+  },
+  LATE_PAYMENT_REVERSAL: {
+    label: 'Late Payment Reversal (Preserve Positive Age)',
+    statutoryBasis: '15 U.S.C. § 1681s-2(b)',
+    defaultChannel: 'DIRECT_FURNISHER',
+  },
+  METHOD_OF_VERIFICATION: {
+    label: 'Method of Verification (MOV)',
+    statutoryBasis: '15 U.S.C. § 1681i(a)(6)(B)(iii) & (a)(7)',
+    defaultChannel: 'USPS_CERTIFIED',
+  },
+  REINSERTION_CHALLENGE: {
+    label: 'Reinsertion Challenge (5-Day Notice)',
+    statutoryBasis: '15 U.S.C. § 1681i(a)(5)(B)',
+    defaultChannel: 'USPS_CERTIFIED',
+  },
+  INQUIRY_PERMISSIBLE_PURPOSE: {
+    label: 'Unattached Inquiry (Permissible Purpose)',
+    statutoryBasis: '15 U.S.C. § 1681b',
+    defaultChannel: 'USPS_CERTIFIED',
   },
   PAY_FOR_DELETE: {
     label: 'Pay-for-Delete Settlement Offer',
@@ -172,9 +182,29 @@ export const DISPUTE_ANGLE_META: Record<
     statutoryBasis: 'Creditor Discretionary Courtesy Review',
     defaultChannel: 'DIRECT_FURNISHER',
   },
+  BBB_COMPLAINT: {
+    label: 'BBB Complaint + Bureau Escalation',
+    statutoryBasis: 'Furnisher / Collector Accountability',
+    defaultChannel: 'REGULATOR_COMPLAINT',
+  },
+  CFPB_COMPLAINT: {
+    label: 'CFPB Complaint (With Evidence Trail)',
+    statutoryBasis: '15 U.S.C. § 1681i / Dodd-Frank § 1034',
+    defaultChannel: 'REGULATOR_COMPLAINT',
+  },
+  AG_COMPLAINT: {
+    label: 'State Attorney General Complaint',
+    statutoryBasis: 'State UDAP & FCRA Parallel Enforcement',
+    defaultChannel: 'REGULATOR_COMPLAINT',
+  },
+  FTC_COMPLAINT: {
+    label: 'FTC Complaint Filing',
+    statutoryBasis: 'FTC Act § 5 / 15 U.S.C. § 1681s',
+    defaultChannel: 'REGULATOR_COMPLAINT',
+  },
   LEGAL_THREAT: {
     label: 'Failure-to-Comply / Intent to Sue Notice',
-    statutoryBasis: '15 U.S.C. ? 1681n & ? 1681o',
+    statutoryBasis: '15 U.S.C. § 1681n & § 1681o',
     defaultChannel: 'USPS_CERTIFIED',
   },
 };
