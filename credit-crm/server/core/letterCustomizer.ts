@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
-import type { Client, CreditProfile, DisputeLetter } from '../../shared/types/credit.js';
+import type { Client, CreditProfile, DisputeChannel, DisputeLetter, DisputeType } from '../../shared/types/credit.js';
+import { DISPUTE_ANGLE_META } from '../../shared/types/credit.js';
 import { BUREAU_ADDRESSES, generateCrossBureauDiscrepancies } from './fcraEngine.js';
 
 // ============================================================================
@@ -11,6 +12,9 @@ export interface CustomLetterOptions {
   tone?: 'FORENSIC_AUDITOR' | 'ASSERTIVE_CONSUMER' | 'PROCEDURAL_COMPLIANCE' | 'COMMERCIAL_IMPAIRMENT';
   personalContext?: string;
   targetBureaus?: ('Equifax' | 'Experian' | 'TransUnion')[];
+  angleType?: DisputeType;
+  channel?: DisputeChannel;
+  roundNumber?: number;
 }
 
 /**
@@ -65,6 +69,10 @@ export function generateClientCustomDisputeLetters(
 
     // Select tone
     const tone = options.tone || (seed % 2 === 0 ? 'FORENSIC_AUDITOR' : 'ASSERTIVE_CONSUMER');
+    const angleType: DisputeType = options.angleType && DISPUTE_ANGLE_META[options.angleType] ? options.angleType : 'FCRA_FORMAL_DISPUTE';
+    const angleMeta = DISPUTE_ANGLE_META[angleType];
+    const channel: DisputeChannel = options.channel || angleMeta.defaultChannel;
+    const roundNumber = Math.max(1, Number(options.roundNumber) || 1);
     const introText = TONE_INTROS[tone](bureauInfo.legalName);
 
     // Compute unique document hash to completely defeat e-OSCAR OCR hash matching
@@ -119,7 +127,8 @@ ${bureauInfo.dept}
 ${bureauInfo.poBox}
 ${bureauInfo.city}, ${bureauInfo.state} ${bureauInfo.zip}
 
-RE: FORMAL NOTICE OF MATERIAL INACCURACIES & MANDATORY REINVESTIGATION DEMAND
+RE: ${angleMeta.label.toUpperCase()} ? FORMAL NOTICE & REINVESTIGATION DEMAND (ROUND ${roundNumber})
+PRIMARY STRATEGY ANGLE: ${angleMeta.label} (${angleMeta.statutoryBasis})
 STATUTORY AUTHORITIES:
 - 15 U.S.C. § 1681i (FCRA Section 611) – 30-Day Reinvestigation Mandate
 - 15 U.S.C. § 1681e(b) (FCRA Section 607(b)) – Maximum Possible Accuracy
@@ -180,7 +189,9 @@ Enclosures:
     letters.push({
       id: uuidv4(),
       clientId: client.id,
-      type: 'FCRA_FORMAL_DISPUTE',
+      type: angleType,
+      channel,
+      roundNumber,
       bureau,
       content: letterContent,
       status: 'DRAFT',

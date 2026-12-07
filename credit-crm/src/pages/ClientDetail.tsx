@@ -19,6 +19,7 @@ import { AutoRepairEngine } from '../components/AutoRepairEngine';
 import { FcraWalkthroughEngine } from '../components/FcraWalkthroughEngine';
 import { PositiveTradelinesEngine } from '../components/PositiveTradelinesEngine';
 import { CovenantOfTransparency } from '../components/CovenantOfTransparency';
+import { FundingReadinessPanel } from '../components/FundingReadinessPanel';
 import { 
   ArrowLeft, 
   Bot, 
@@ -56,11 +57,12 @@ import {
   PlusCircle,
   FastForward,
   ShieldAlert,
-  Compass
+  Compass,
+  Landmark
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
-const API = 'http://localhost:3002/api';
+const API = '/api';
 
 const STAGE_ORDER: PipelineStage[] = ['NEW', 'DOCS_VERIFIED', 'SUBMITTED', 'APPROVED', 'INVOICE_SENT', 'PAID', 'DISPUTE_ACTIVE', 'POST_CARE'];
 const AGENT_ORDER: AgentId[] = ['COMPREHENSIVE_AUDIT', 'ROADMAP_90_DAY', 'DEBT_OPTIMIZER', 'DISPUTE_LETTER', 'GOODWILL_LETTER', 'INQUIRY_MINIMIZER', 'SECONDARY_FREEZE', 'CREDIT_GROWTH'];
@@ -69,7 +71,7 @@ const EMAIL_STAGES: EmailStage[] = ['WELCOME', 'DOCS_VERIFIED', 'SUBMITTED', 'AP
 
 interface Props { clientId: string; navigate: (p: Page) => void; }
 
-type Tab = 'overview' | 'fcra-strategy' | 'positive-tradelines' | 'repair' | 'covenant' | 'business-audit' | 'truebuild' | 'agents' | 'emails' | 'disputes' | 'agreement';
+type Tab = 'overview' | 'fcra-strategy' | 'positive-tradelines' | 'funding-readiness' | 'repair' | 'covenant' | 'business-audit' | 'truebuild' | 'agents' | 'emails' | 'disputes' | 'agreement';
 
 function renderMarkdown(text: string): string {
   return text
@@ -350,6 +352,7 @@ export function ClientDetail({ clientId, navigate }: Props) {
     { id: 'overview', label: 'Overview', icon: FileText },
     { id: 'fcra-strategy', label: 'FCRA 5-Step Engine', icon: ShieldAlert, count: 5 },
     { id: 'positive-tradelines', label: 'Positive Tradelines & Simulator', icon: TrendingUp, count: client.positiveReportingSuite?.tradelines?.length ?? 4 },
+    { id: 'funding-readiness', label: 'Funding & Bank Stacking', icon: Landmark, count: client.fundingReadiness?.bankRelationships?.length ?? 0 },
     { id: 'covenant', label: 'Covenant of Transparency', icon: Compass },
     { id: 'repair', label: 'Auto Repair', icon: Wrench },
     { id: 'business-audit', label: 'Commercial Audit (5 Prompts)', icon: Building2, count: bizAuditsDone },
@@ -583,6 +586,11 @@ export function ClientDetail({ clientId, navigate }: Props) {
           {/* Tab: Positive Tradelines & Simulator (Ryezing 10x) */}
           {tab === 'positive-tradelines' && (
             <PositiveTradelinesEngine client={client} onUpdate={(updated) => setClient(updated)} />
+          )}
+
+          {/* Tab: Funding Readiness & Bank Stacking */}
+          {tab === 'funding-readiness' && (
+            <FundingReadinessPanel client={client} onUpdate={(updated) => setClient(updated)} />
           )}
 
           {/* Tab: Covenant of Transparency */}

@@ -12,7 +12,7 @@ import {
   Compass
 } from 'lucide-react';
 
-const API = 'http://localhost:3002/api';
+const API = '/api';
 
 interface Props { token: string }
 

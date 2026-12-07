@@ -23,6 +23,7 @@ import {
 } from '../core/fcraEngine.js';
 import { generateClientCustomDisputeLetters } from '../core/letterCustomizer.js';
 import { sendLetterThroughLetterStream } from '../core/letterstream.js';
+import { scheduleDisputeTimers } from '../../shared/disputeTimers.js';
 import {
   initializePositiveReportingSuite,
   calculateScoreProjection,
@@ -672,7 +673,20 @@ clientRouter.post('/:id/fcra-session/deadline', (req, res) => {
   const client = getClientById(req.params.id);
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
 
-  const { bureau, deliveredDate, trackingNumber, status, outcomeNotes } = req.body;
+  const {
+    bureau,
+    deliveredDate,
+    trackingNumber,
+    status,
+    outcomeNotes,
+    extended45DayWindow = false,
+    responseReceivedDate,
+    followUpDays = 10,
+    angleType,
+    channel,
+    reinsertionDetected,
+    reinsertionNoticeMissing,
+  } = req.body;
   if (!bureau) return res.status(400).json({ success: false, error: 'Bureau is required' });
 
   if (!client.fcraSession) {
@@ -680,21 +694,40 @@ clientRouter.post('/:id/fcra-session/deadline', (req, res) => {
   }
 
   const existingIdx = client.fcraSession.investigationDeadlines.findIndex(d => d.bureau === bureau);
-  
-  let day30Deadline: string | undefined = undefined;
-  if (deliveredDate) {
-    const d = new Date(deliveredDate);
-    d.setDate(d.getDate() + 30);
-    day30Deadline = d.toISOString().split('T')[0];
-  }
+  const prev = existingIdx >= 0 ? client.fcraSession.investigationDeadlines[existingIdx] : undefined;
+
+  const effectiveDelivered = deliveredDate || prev?.deliveredDate;
+  const effectiveExtended = Boolean(
+    extended45DayWindow !== undefined ? extended45DayWindow : prev?.investigationWindowDays === 45
+  );
+  const effectiveResponseDate = responseReceivedDate || prev?.responseReceivedDate;
+  const timers = scheduleDisputeTimers({
+    deliveredDate: effectiveDelivered,
+    extended45DayWindow: effectiveExtended,
+    responseReceivedDate: effectiveResponseDate,
+    followUpDays,
+  });
 
   const updatedEntry = {
     bureau: bureau as 'Equifax' | 'Experian' | 'TransUnion',
-    trackingNumber: trackingNumber || (existingIdx >= 0 ? client.fcraSession.investigationDeadlines[existingIdx].trackingNumber : undefined),
-    deliveredDate: deliveredDate || (existingIdx >= 0 ? client.fcraSession.investigationDeadlines[existingIdx].deliveredDate : undefined),
-    day30Deadline: day30Deadline || (existingIdx >= 0 ? client.fcraSession.investigationDeadlines[existingIdx].day30Deadline : undefined),
-    status: status || (existingIdx >= 0 ? client.fcraSession.investigationDeadlines[existingIdx].status : 'PENDING_DELIVERY'),
-    outcomeNotes: outcomeNotes || (existingIdx >= 0 ? client.fcraSession.investigationDeadlines[existingIdx].outcomeNotes : undefined)
+    trackingNumber: trackingNumber || prev?.trackingNumber,
+    deliveredDate: effectiveDelivered,
+    day30Deadline: timers.investigationDueDate || prev?.day30Deadline,
+    investigationWindowDays: timers.investigationWindowDays,
+    trackingArchiveDueDate: timers.uspsArchiveByDate || prev?.trackingArchiveDueDate,
+    responseReceivedDate: effectiveResponseDate,
+    followUpWindowDays: effectiveResponseDate ? timers.followUpWindowDays : prev?.followUpWindowDays,
+    followUpTargetDate: timers.followUpTargetDate || prev?.followUpTargetDate,
+    angleType: angleType || prev?.angleType,
+    channel: channel || prev?.channel,
+    reinsertionDetected:
+      reinsertionDetected !== undefined ? Boolean(reinsertionDetected) : prev?.reinsertionDetected,
+    reinsertionNoticeMissing:
+      reinsertionNoticeMissing !== undefined
+        ? Boolean(reinsertionNoticeMissing)
+        : prev?.reinsertionNoticeMissing,
+    status: status || prev?.status || 'PENDING_DELIVERY',
+    outcomeNotes: outcomeNotes || prev?.outcomeNotes,
   };
 
   if (existingIdx >= 0) {
@@ -767,11 +800,14 @@ clientRouter.post('/:id/generate-custom-disputes', (req, res) => {
   const client = getClientById(req.params.id);
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
 
-  const { tone, personalContext, targetBureaus } = req.body;
+  const { tone, personalContext, targetBureaus, angleType, channel, roundNumber } = req.body;
   const newLetters = generateClientCustomDisputeLetters(client, client.creditProfile, {
     tone,
     personalContext,
-    targetBureaus
+    targetBureaus,
+    angleType,
+    channel,
+    roundNumber
   });
 
   if (newLetters.length > 0) {

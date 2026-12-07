@@ -1,0 +1,157 @@
+name: Validate Blueprint & Playwright Smoke Tests
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+concurrency:
+  group: ci-render-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate-blueprint:
+    name: Validate render.yaml Blueprint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python for YAML check
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Validate render.yaml YAML structure
+        run: |
+          pip install --no-cache-dir pyyaml
+          python - <<'PY'
+          import yaml
+          with open("render.yaml", "r", encoding="utf-8") as fh:
+              data = yaml.safe_load(fh)
+          assert isinstance(data, dict) and isinstance(data.get("services"), list) and data["services"], "render.yaml must define a non-empty services list"
+          for svc in data["services"]:
+              assert svc.get("name"), f"Service missing name: {svc}"
+              assert svc.get("type"), f"Service missing type: {svc}"
+          print(f"Parsed {len(data['services'])} Render service(s) from render.yaml")
+          PY
+
+      - name: Install Render CLI
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/render-oss/cli/refs/heads/main/bin/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Validate render.yaml with Render CLI
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_WORKSPACE: ${{ vars.RENDER_WORKSPACE }}
+        run: |
+          render --version
+          if [ -z "$RENDER_API_KEY" ]; then
+            echo "::warning::RENDER_API_KEY secret is not configured; skipping live Render API blueprint validation. Add RENDER_API_KEY under Repository > Settings > Secrets and variables > Actions to enable remote Blueprint checks."
+            exit 0
+          fi
+          if [ -z "$RENDER_WORKSPACE" ]; then
+            RENDER_WORKSPACE="$(render workspaces -o json --confirm | python3 -c 'import json, sys; data = json.load(sys.stdin); print(data[0]["id"] if data else "")')"
+          fi
+          if [ -z "$RENDER_WORKSPACE" ]; then
+            echo "::error::Could not determine Render workspace ID. Set RENDER_WORKSPACE or verify RENDER_API_KEY."
+            exit 1
+          fi
+          render blueprints validate render.yaml --workspace "$RENDER_WORKSPACE" --confirm
+
+  playwright-smoke-tests:
+    name: Playwright Smoke Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: "pip"
+          cache-dependency-path: "requirements*.txt"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "credit-crm/package-lock.json"
+
+      - name: Install Python & Playwright dependencies
+        run: |
+          pip install --no-cache-dir -r requirements.txt -r requirements-dev.txt
+          python -m playwright install chromium --with-deps
+
+      - name: Install, build & unit test Credit CRM
+        run: |
+          npm --prefix credit-crm ci
+          npm --prefix credit-crm run build
+          npm --prefix credit-crm test
+
+      - name: Run Playwright smoke tests
+        env:
+          CI: "true"
+        run: |
+          pytest tests/smoke -v --maxfail=3
+
+  docker-builds:
+    name: Docker Image Build Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [validate-blueprint, playwright-smoke-tests]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: truebuild-engine
+            context: .
+            dockerfile: ./Dockerfile
+            tag: truebuild-engine:ci
+          - name: credit-acceleration-crm
+            context: ./credit-crm
+            dockerfile: ./credit-crm/Dockerfile
+            tag: credit-acceleration-crm:ci
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build container image (${{ matrix.name }})
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          tags: ${{ matrix.tag }}
+          push: false
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  deploy-render:
+    name: Confirm / Trigger Render Deploy
+    needs: [validate-blueprint, playwright-smoke-tests, docker-builds]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Trigger Render deploy on master push
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$RENDER_DEPLOY_HOOK_URL" ]; then
+            curl -fsSL -X POST "$RENDER_DEPLOY_HOOK_URL"
+          else
+            echo "No RENDER_DEPLOY_HOOK_URL secret set; relying on Render Blueprint autoDeployTrigger: checksPass after CI pass."
+          fi

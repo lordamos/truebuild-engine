@@ -28,13 +28,17 @@ import {
   Sliders,
   ShieldCheck
 } from 'lucide-react';
-import type {
-  Client,
-  FcraWalkthroughSession,
-  CrossBureauAccountAudit,
-  FcraEvidenceFile,
-  BureauInvestigationDeadline
+import {
+  DISPUTE_ANGLE_META,
+  type Client,
+  type DisputeChannel,
+  type DisputeType,
+  type FcraWalkthroughSession,
+  type CrossBureauAccountAudit,
+  type FcraEvidenceFile,
+  type BureauInvestigationDeadline
 } from '../../shared/types/credit.js';
+import { DISPUTE_CHANNEL_LABELS } from '../../shared/disputeTimers.js';
 
 const API = '/api';
 
@@ -56,6 +60,8 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
     'FORENSIC_AUDITOR' | 'ASSERTIVE_CONSUMER' | 'PROCEDURAL_COMPLIANCE' | 'COMMERCIAL_IMPAIRMENT'
   >('FORENSIC_AUDITOR');
   const [personalContext, setPersonalContext] = useState<string>('');
+  const [selectedAngle, setSelectedAngle] = useState<DisputeType>('FCRA_FORMAL_DISPUTE');
+  const [selectedChannel, setSelectedChannel] = useState<DisputeChannel>('USPS_CERTIFIED');
   const [regeneratingLetters, setRegeneratingLetters] = useState(false);
   const [dispatchingLetterStream, setDispatchingLetterStream] = useState(false);
   const [dispatchResult, setDispatchResult] = useState<{
@@ -67,6 +73,8 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
   // Step 3 Delivery Date state
   const [inputDeliveryDate, setInputDeliveryDate] = useState<string>('');
   const [inputTrackingNum, setInputTrackingNum] = useState<string>('');
+  const [extended45DayWindow, setExtended45DayWindow] = useState<boolean>(false);
+  const [inputResponseDate, setInputResponseDate] = useState<string>('');
   const [savingDeadline, setSavingDeadline] = useState(false);
 
   // Step 4 Evidence Form state
@@ -124,7 +132,9 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
         body: JSON.stringify({
           tone: customTone,
           personalContext: personalContext.trim() || undefined,
-          targetBureaus: ['Equifax', 'Experian', 'TransUnion']
+          targetBureaus: ['Equifax', 'Experian', 'TransUnion'],
+          angleType: selectedAngle,
+          channel: selectedChannel
         })
       });
       const json = await res.json();
@@ -225,8 +235,12 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
           bureau,
           deliveredDate: inputDeliveryDate || undefined,
           trackingNumber: inputTrackingNum || undefined,
+          extended45DayWindow,
+          responseReceivedDate: inputResponseDate || undefined,
+          angleType: selectedAngle,
+          channel: selectedChannel,
           status: 'UNDER_INVESTIGATION',
-          outcomeNotes: `USPS Delivery Recorded on ${inputDeliveryDate || new Date().toISOString().split('T')[0]}`
+          outcomeNotes: `USPS Delivery Recorded on ${inputDeliveryDate || new Date().toISOString().split('T')[0]} (${extended45DayWindow ? '45d extended' : '30d standard'})`
         })
       });
       const json = await res.json();
@@ -234,6 +248,7 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
         setSession(json.data);
         setInputDeliveryDate('');
         setInputTrackingNum('');
+        setInputResponseDate('');
       }
     } catch (e) {
       console.error(e);
@@ -731,6 +746,46 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
                 </div>
               </div>
 
+              {/* Strategy Angle & Channel Selectors */}
+              <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    Dispute / Escalation Angle
+                  </label>
+                  <select
+                    value={selectedAngle}
+                    onChange={(e) => {
+                      const next = e.target.value as DisputeType;
+                      setSelectedAngle(next);
+                      setSelectedChannel(DISPUTE_ANGLE_META[next].defaultChannel);
+                    }}
+                    className="w-full rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 text-xs text-white focus:border-lux-gold focus:outline-none"
+                  >
+                    {(Object.keys(DISPUTE_ANGLE_META) as DisputeType[]).map((angleKey) => (
+                      <option key={angleKey} value={angleKey}>
+                        {DISPUTE_ANGLE_META[angleKey].label} ({DISPUTE_ANGLE_META[angleKey].statutoryBasis})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    Dispatch / Escalation Channel
+                  </label>
+                  <select
+                    value={selectedChannel}
+                    onChange={(e) => setSelectedChannel(e.target.value as DisputeChannel)}
+                    className="w-full rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 text-xs text-white focus:border-lux-gold focus:outline-none"
+                  >
+                    {(Object.keys(DISPUTE_CHANNEL_LABELS) as DisputeChannel[]).map((chKey) => (
+                      <option key={chKey} value={chKey}>
+                        {DISPUTE_CHANNEL_LABELS[chKey]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
               {/* Personal Impact Context */}
               <div className="space-y-2 flex flex-col justify-between">
                 <div>
@@ -1066,8 +1121,18 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
                         <strong>Tracking #:</strong> {deadline?.trackingNumber || 'Unrecorded'}
                       </p>
                       <p>
-                        <strong>Delivered:</strong> {deadline?.deliveredDate || 'Pending'}
+                        <strong>Delivered:</strong> {deadline?.deliveredDate || 'Pending'} ({deadline?.investigationWindowDays || 30}d)
                       </p>
+                      {deadline?.trackingArchiveDueDate && (
+                        <p className="text-[11px] text-amber-300">
+                          <strong>USPS Archive By:</strong> {deadline.trackingArchiveDueDate}
+                        </p>
+                      )}
+                      {deadline?.followUpTargetDate && (
+                        <p className="text-[11px] text-sky-300">
+                          <strong>Follow-Up ({deadline.followUpWindowDays || 10}d):</strong> {deadline.followUpTargetDate}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -1103,6 +1168,30 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
                         className="px-2 py-1 rounded text-[10px] font-bold bg-red-500/10 text-red-400 border border-red-500/20 hover:bg-red-500 hover:text-white transition-colors"
                       >
                         Expired & Unresolved
+                      </button>
+                      <button
+                        onClick={() =>
+                          handleUpdateStatus(
+                            bureau,
+                            'PARTIALLY_MODIFIED',
+                            'Tradeline partially modified; prepare next-round factual/MOV follow-up.'
+                          )
+                        }
+                        className="px-2 py-1 rounded text-[10px] font-bold bg-sky-500/10 text-sky-300 border border-sky-500/20 hover:bg-sky-500 hover:text-white transition-colors"
+                      >
+                        Partially Modified
+                      </button>
+                      <button
+                        onClick={() =>
+                          handleUpdateStatus(
+                            bureau,
+                            'REINSERTED',
+                            'Previously deleted item reappeared; check 5-business-day ? 1681i(a)(5)(B) notice.'
+                          )
+                        }
+                        className="px-2 py-1 rounded text-[10px] font-bold bg-rose-500/10 text-rose-300 border border-rose-500/20 hover:bg-rose-500 hover:text-white transition-colors"
+                      >
+                        Reinserted (5d Notice)
                       </button>
                     </div>
                   </div>
@@ -1148,13 +1237,31 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
                   className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-xs text-white"
                 />
               </div>
-              <div className="flex items-end">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">Response Received (Optional)</label>
+                <input
+                  type="date"
+                  value={inputResponseDate}
+                  onChange={e => setInputResponseDate(e.target.value)}
+                  className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div className="sm:col-span-4 flex flex-wrap items-center justify-between gap-3 pt-1">
+                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={extended45DayWindow}
+                    onChange={e => setExtended45DayWindow(e.target.checked)}
+                    className="rounded border-slate-700 bg-slate-900"
+                  />
+                  <span>45-day extended window (free annual report / additional consumer info)</span>
+                </label>
                 <button
                   onClick={() => handleSaveDeadline(selectedBureau)}
                   disabled={savingDeadline || !inputDeliveryDate}
-                  className="w-full rounded-xl border border-border-gold bg-lux-gold/10 px-4 py-2 text-xs font-semibold text-lux-gold hover:bg-lux-gold hover:text-canvas-base transition-colors disabled:opacity-50"
+                  className="rounded-xl border border-border-gold bg-lux-gold/10 px-5 py-2 text-xs font-semibold text-lux-gold hover:bg-lux-gold hover:text-canvas-base transition-colors disabled:opacity-50"
                 >
-                  {savingDeadline ? 'Saving...' : 'Start 30-Day Clock'}
+                  {savingDeadline ? 'Saving...' : `Start ${extended45DayWindow ? '45-Day' : '30-Day'} Clock`}
                 </button>
               </div>
             </div>

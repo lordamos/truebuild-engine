@@ -1,0 +1,1 @@
+# Keep data directory present for Docker builds (store.json is gitignored)
