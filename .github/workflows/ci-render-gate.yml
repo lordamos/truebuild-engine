@@ -104,9 +104,43 @@ jobs:
         run: |
           pytest tests/smoke -v --maxfail=3
 
+  docker-builds:
+    name: Docker Image Build Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [validate-blueprint, playwright-smoke-tests]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: truebuild-engine
+            context: .
+            dockerfile: ./Dockerfile
+            tag: truebuild-engine:ci
+          - name: credit-acceleration-crm
+            context: ./credit-crm
+            dockerfile: ./credit-crm/Dockerfile
+            tag: credit-acceleration-crm:ci
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build container image (${{ matrix.name }})
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          tags: ${{ matrix.tag }}
+          push: false
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
   deploy-render:
     name: Confirm / Trigger Render Deploy
-    needs: [validate-blueprint, playwright-smoke-tests]
+    needs: [validate-blueprint, playwright-smoke-tests, docker-builds]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 5

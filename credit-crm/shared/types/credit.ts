@@ -84,12 +84,107 @@ export type DisputeType =
   | 'GOODWILL_ADJUSTMENT'
   | 'METHOD_OF_VERIFICATION'
   | 'SECONDARY_BUREAU_FREEZE'
-  | 'DEBT_VALIDATION';
+  | 'DEBT_VALIDATION'
+  | 'BBB_COMPLAINT'
+  | 'CFPB_COMPLAINT'
+  | 'AG_COMPLAINT'
+  | 'FTC_COMPLAINT'
+  | 'PRE_COLLECTION_VALIDATION'
+  | 'REINSERTION_CHALLENGE'
+  | 'PAY_FOR_DELETE'
+  | 'INQUIRY_PERMISSIBLE_PURPOSE'
+  | 'LEGAL_THREAT';
+
+export type DisputeChannel =
+  | 'USPS_CERTIFIED'
+  | 'USPS_MAIL'
+  | 'DIRECT_FURNISHER'
+  | 'BUREAU_PORTAL'
+  | 'REGULATOR_COMPLAINT'
+  | 'SECONDARY_AGENCY';
+
+export const DISPUTE_ANGLE_META: Record<
+  DisputeType,
+  { label: string; statutoryBasis: string; defaultChannel: DisputeChannel }
+> = {
+  FCRA_FORMAL_DISPUTE: {
+    label: 'Factual & Cross-Bureau Dispute',
+    statutoryBasis: '15 U.S.C. ? 1681i / ? 1681e(b)',
+    defaultChannel: 'USPS_CERTIFIED',
+  },
+  METHOD_OF_VERIFICATION: {
+    label: 'Method of Verification (MOV)',
+    statutoryBasis: '15 U.S.C. ? 1681i(a)(6)(B)(iii) & (a)(7)',
+    defaultChannel: 'USPS_CERTIFIED',
+  },
+  REINSERTION_CHALLENGE: {
+    label: 'Reinsertion Challenge (5-Day Notice)',
+    statutoryBasis: '15 U.S.C. ? 1681i(a)(5)(B)',
+    defaultChannel: 'USPS_CERTIFIED',
+  },
+  PRE_COLLECTION_VALIDATION: {
+    label: 'Fresh / Pre-Collection Validation',
+    statutoryBasis: '15 U.S.C. ? 1692g (FDCPA ? 809)',
+    defaultChannel: 'USPS_CERTIFIED',
+  },
+  DEBT_VALIDATION: {
+    label: 'Debt Validation & Chain of Title',
+    statutoryBasis: '15 U.S.C. ? 1692g / ? 1681s-2(b)',
+    defaultChannel: 'USPS_CERTIFIED',
+  },
+  INQUIRY_PERMISSIBLE_PURPOSE: {
+    label: 'Unattached Inquiry (Permissible Purpose)',
+    statutoryBasis: '15 U.S.C. ? 1681b',
+    defaultChannel: 'USPS_CERTIFIED',
+  },
+  SECONDARY_BUREAU_FREEZE: {
+    label: 'Secondary / Specialty Bureau Freeze & Opt-Out',
+    statutoryBasis: '15 U.S.C. ? 1681c-1 / ? 1681j',
+    defaultChannel: 'SECONDARY_AGENCY',
+  },
+  BBB_COMPLAINT: {
+    label: 'BBB Complaint + Bureau Escalation',
+    statutoryBasis: 'Furnisher / Collector Accountability',
+    defaultChannel: 'REGULATOR_COMPLAINT',
+  },
+  CFPB_COMPLAINT: {
+    label: 'CFPB Complaint (With Evidence Trail)',
+    statutoryBasis: '15 U.S.C. ? 1681i / Dodd-Frank ? 1034',
+    defaultChannel: 'REGULATOR_COMPLAINT',
+  },
+  AG_COMPLAINT: {
+    label: 'State Attorney General Complaint',
+    statutoryBasis: 'State UDAP & FCRA Parallel Enforcement',
+    defaultChannel: 'REGULATOR_COMPLAINT',
+  },
+  FTC_COMPLAINT: {
+    label: 'FTC Complaint Filing',
+    statutoryBasis: 'FTC Act ? 5 / 15 U.S.C. ? 1681s',
+    defaultChannel: 'REGULATOR_COMPLAINT',
+  },
+  PAY_FOR_DELETE: {
+    label: 'Pay-for-Delete Settlement Offer',
+    statutoryBasis: 'Conditional Collection Deletion Agreement',
+    defaultChannel: 'DIRECT_FURNISHER',
+  },
+  GOODWILL_ADJUSTMENT: {
+    label: 'Goodwill Late-Payment Adjustment',
+    statutoryBasis: 'Creditor Discretionary Courtesy Review',
+    defaultChannel: 'DIRECT_FURNISHER',
+  },
+  LEGAL_THREAT: {
+    label: 'Failure-to-Comply / Intent to Sue Notice',
+    statutoryBasis: '15 U.S.C. ? 1681n & ? 1681o',
+    defaultChannel: 'USPS_CERTIFIED',
+  },
+};
 
 export interface DisputeLetter {
   id: string;
   clientId: string;
   type: DisputeType;
+  channel?: DisputeChannel;
+  roundNumber?: number;
   bureau?: 'Equifax' | 'Experian' | 'TransUnion';
   creditor?: string;
   accountName?: string;
@@ -274,12 +369,23 @@ export interface BureauInvestigationDeadline {
   trackingNumber?: string;
   deliveredDate?: string;
   day30Deadline?: string;
+  investigationWindowDays?: 30 | 45;
+  trackingArchiveDueDate?: string;
+  responseReceivedDate?: string;
+  followUpWindowDays?: number;
+  followUpTargetDate?: string;
+  angleType?: DisputeType;
+  channel?: DisputeChannel;
+  reinsertionDetected?: boolean;
+  reinsertionNoticeMissing?: boolean;
   status:
     | 'PENDING_DELIVERY'
     | 'UNDER_INVESTIGATION'
     | '30_DAYS_EXPIRED'
     | 'DELETED'
     | 'VERIFIED_WITHOUT_METHOD'
+    | 'PARTIALLY_MODIFIED'
+    | 'REINSERTED'
     | 'UPDATED';
   outcomeNotes?: string;
 }
