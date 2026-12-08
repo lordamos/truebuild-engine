@@ -119,6 +119,7 @@ def test_credit_crm_funding_readiness_flow(browser: Browser, credit_crm_url: str
         page.get_by_role("button", name="Funding & Bank Stacking").click()
         page.wait_for_selector("text=Funding Readiness & Bank Stacking", timeout=10000)
         page.wait_for_selector("text=Fundability Score:", timeout=10000)
+        page.wait_for_selector("text=Multi-Bank Stacking Sequence Planner", timeout=10000)
 
         page.get_by_role("button", name="Add Bank / CU").click()
         page.get_by_placeholder("e.g., Navy Federal Credit Union").fill("Navy Federal Credit Union")
@@ -175,6 +176,47 @@ def test_credit_crm_fcra_rounds_tactics_and_diff_flow(browser: Browser, credit_c
     page.on("pageerror", lambda err: page_errors.append(str(err)))
 
     try:
+        # Seed conflicting 3-bureau negative items on the client for Comparator verification
+        patch_req = urllib.request.Request(
+            f"{credit_crm_url}/api/clients/{client_id}",
+            data=json.dumps(
+                {
+                    "creditProfile": {
+                        "currentScores": {},
+                        "targetScore": 750,
+                        "reportText": "",
+                        "debtAccounts": [],
+                        "negativeItems": [
+                            {
+                                "id": "neg-eq",
+                                "type": "COLLECTION",
+                                "bureau": "Equifax",
+                                "creditor": "Midland Credit",
+                                "accountNumber": "8821",
+                                "balance": 800,
+                                "impactScore": 5,
+                                "disputeStrategy": "FORMAL_FCRA",
+                            },
+                            {
+                                "id": "neg-ex",
+                                "type": "COLLECTION",
+                                "bureau": "Experian",
+                                "creditor": "Midland Credit",
+                                "accountNumber": "8821",
+                                "balance": 950,
+                                "impactScore": 5,
+                                "disputeStrategy": "FORMAL_FCRA",
+                            },
+                        ],
+                    }
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="PATCH",
+        )
+        with urllib.request.urlopen(patch_req, timeout=5.0) as resp:
+            assert resp.status == 200
+
         # Persist a tactic checklist checkbox via API & verify in Step 2 UI
         tactic_key = "FCRA_FORMAL_DISPUTE::Use full official reports (such as annualcreditreport.com) rather than summary monitoring apps alone"
         tactic_req = urllib.request.Request(
@@ -210,8 +252,9 @@ def test_credit_crm_fcra_rounds_tactics_and_diff_flow(browser: Browser, credit_c
         page.goto(f"{credit_crm_url}/#/client/{client_id}", wait_until="networkidle", timeout=15000)
         page.get_by_role("button", name="FCRA 5-Step Engine").click()
         page.wait_for_selector("text=FCRA 5-Step Deletion", timeout=10000)
-
-        page.locator("button:has-text('2. Document Dispute')").click()
+        page.wait_for_selector("text=3-Bureau Tradeline Discrepancy Comparator", timeout=10000)
+        page.get_by_role("button", name="Stage Factual Dispute").first.wait_for(state="visible", timeout=10000)
+        page.get_by_role("button", name="Stage Factual Dispute").first.click()
         page.wait_for_selector("text=1 / 3 ready", timeout=10000)
 
         page.locator("button:has-text('3. 30-Day Clock')").click()

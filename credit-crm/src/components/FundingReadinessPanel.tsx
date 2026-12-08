@@ -10,6 +10,7 @@ import {
 } from '../../shared/fundingReadiness';
 import { EntityReadinessEditor } from './EntityReadinessEditor';
 import { AddBankRelationshipModal } from './AddBankRelationshipModal';
+import { BankStackingPlanner } from './BankStackingPlanner';
 
 interface FundingReadinessPanelProps {
   client: Client;
@@ -613,6 +614,13 @@ export function FundingReadinessPanel({ client, onUpdate }: FundingReadinessPane
           </div>
         )}
       </div>
+
+      <BankStackingPlanner
+        accounts={trackedAccounts}
+        bankRelationships={enrichedBanks}
+        inquiries90d={entitySettings.inquiries90d}
+        onOpenAddBank={() => setModalOpen(true)}
+      />
 
       <AddBankRelationshipModal
         isOpen={modalOpen}

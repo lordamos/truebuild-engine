@@ -41,6 +41,8 @@ import {
 import { DISPUTE_CHANNEL_LABELS } from '../../shared/disputeTimers.js';
 import { TacticPlaybookChecklist } from './TacticPlaybookChecklist';
 import { DisputeRoundQueuePanel } from './DisputeRoundQueuePanel';
+import { ThreeBureauComparator } from './ThreeBureauComparator';
+import { negativeItemsToBureauRows } from '../../shared/threeBureauComparator.js';
 
 const API = '/api';
 
@@ -688,6 +690,24 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
               </p>
             </div>
           )}
+
+          <ThreeBureauComparator
+            tradelines={negativeItemsToBureauRows(
+              client.creditProfile?.negativeItems ?? [],
+              discrepancies
+            )}
+            onSelectDiscrepancy={({ furnisherName, discrepancy }) => {
+              const summary = discrepancy.values
+                .map((v) => `${v.bureau.toUpperCase()}=${v.formatted}`)
+                .join(' vs. ');
+              setSelectedAngle('FCRA_FORMAL_DISPUTE');
+              setSelectedChannel('USPS_CERTIFIED');
+              setPersonalContext(
+                `Cross-bureau discrepancy on ${furnisherName} (${discrepancy.label}: ${summary}) violating 15 U.S.C. § 1681e(b).`
+              );
+              handleStepChange(2);
+            }}
+          />
         </motion.div>
       )}
 
