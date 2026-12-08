@@ -219,6 +219,7 @@ def test_credit_crm_fcra_rounds_tactics_and_diff_flow(browser: Browser, credit_c
         page.wait_for_selector("text=Round #1", timeout=10000)
         page.get_by_role("button", name="Next Round (#2)").click()
         page.wait_for_selector("text=Save Round #2", timeout=10000)
+        page.wait_for_selector("text=1 / 3 ready", timeout=10000)
         assert not page_errors, f"Uncaught page errors: {page_errors}"
     finally:
         context.close()

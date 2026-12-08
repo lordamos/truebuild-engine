@@ -39,7 +39,7 @@ import {
   type BureauInvestigationDeadline
 } from '../../shared/types/credit.js';
 import { DISPUTE_CHANNEL_LABELS } from '../../shared/disputeTimers.js';
-import { TACTIC_PLAYBOOKS } from '../../shared/tacticPlaybooks.js';
+import { TacticPlaybookChecklist } from './TacticPlaybookChecklist';
 import { DisputeRoundQueuePanel } from './DisputeRoundQueuePanel';
 
 const API = '/api';
@@ -811,47 +811,12 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
                 </div>
               </div>
 
-              {/* Auto-Filled Tactic & Complaint Playbook Checklist */}
-              {TACTIC_PLAYBOOKS[selectedAngle] && (
-                <div className="lg:col-span-2 rounded-xl border border-purple-500/30 bg-purple-950/20 p-4 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-semibold text-purple-200">
-                      {TACTIC_PLAYBOOKS[selectedAngle].summary}
-                    </p>
-                    <span className="text-[11px] font-medium text-purple-300 tabular-nums">
-                      {
-                        TACTIC_PLAYBOOKS[selectedAngle].checklist.filter(
-                          (step) => checkedTacticSteps[`${selectedAngle}::${step}`]
-                        ).length
-                      }{' '}
-                      / {TACTIC_PLAYBOOKS[selectedAngle].checklist.length} ready
-                    </span>
-                  </div>
-                  <div className="mt-2.5 space-y-1.5">
-                    {TACTIC_PLAYBOOKS[selectedAngle].checklist.map((step) => {
-                      const isChecked = Boolean(checkedTacticSteps[`${selectedAngle}::${step}`]);
-                      return (
-                        <label
-                          key={step}
-                          className={`flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-1.5 transition ${
-                            isChecked
-                              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
-                              : 'border-slate-800/80 bg-slate-950/60 text-slate-300 hover:border-slate-700'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => toggleTacticStep(selectedAngle, step)}
-                            className="mt-0.5 rounded border-slate-600 bg-slate-900 text-emerald-500"
-                          />
-                          <span className={isChecked ? 'line-through opacity-80' : ''}>{step}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+              <TacticPlaybookChecklist
+                angle={selectedAngle}
+                checkedSteps={checkedTacticSteps}
+                onToggleStep={toggleTacticStep}
+                className="lg:col-span-2"
+              />
 
               {/* Personal Impact Context */}
               <div className="space-y-2 flex flex-col justify-between">
@@ -1339,6 +1304,8 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
             defaultBureau={selectedBureau}
             defaultAngle={selectedAngle}
             defaultChannel={selectedChannel}
+            checkedTacticSteps={checkedTacticSteps}
+            onToggleTacticStep={toggleTacticStep}
             onSessionUpdate={(updatedSession, updatedClient) => {
               setSession(updatedSession);
               if (updatedClient) onUpdate(updatedClient);

@@ -22,6 +22,7 @@ import {
   suggestNextRoundAngle,
   type BaselineAuditSummary,
 } from '../../shared/disputeEngine.js';
+import { TacticPlaybookChecklist } from './TacticPlaybookChecklist';
 
 interface DisputeRoundQueuePanelProps {
   client: Client;
@@ -29,6 +30,8 @@ interface DisputeRoundQueuePanelProps {
   defaultBureau: 'Equifax' | 'Experian' | 'TransUnion';
   defaultAngle: DisputeType;
   defaultChannel: DisputeChannel;
+  checkedTacticSteps: Record<string, boolean>;
+  onToggleTacticStep: (angle: DisputeType, stepText: string) => void;
   onSessionUpdate: (session: FcraWalkthroughSession, updatedClient?: Client) => void;
   onPrepareNextRound?: (
     bureau: 'Equifax' | 'Experian' | 'TransUnion',
@@ -52,6 +55,8 @@ export function DisputeRoundQueuePanel({
   defaultBureau,
   defaultAngle,
   defaultChannel,
+  checkedTacticSteps,
+  onToggleTacticStep,
   onSessionUpdate,
   onPrepareNextRound,
 }: DisputeRoundQueuePanelProps) {
@@ -341,6 +346,13 @@ export function DisputeRoundQueuePanel({
                 {busyId === 'create' ? 'Saving...' : `Save Round #${formRoundNum}`}
               </button>
             </div>
+
+            <TacticPlaybookChecklist
+              angle={formAngle}
+              checkedSteps={checkedTacticSteps}
+              onToggleStep={onToggleTacticStep}
+              className="mt-1"
+            />
           </form>
         )}
 
