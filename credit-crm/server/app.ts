@@ -1,0 +1,82 @@
+import express from 'express';
+import cors from 'cors';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { clientRouter } from './routes/clients.js';
+import { fundingReadinessRouter } from './routes/fundingReadiness.js';
+import { fcraWorkflowRouter } from './routes/fcraWorkflow.js';
+import { settingsRouter } from './routes/settings.js';
+import { getAllClients, saveClient } from './core/dataStore.js';
+import {
+  getClientsNeedingOverdueAlert,
+  getClientsNeedingPostCare,
+  getClientsNeeding30DayFollowup,
+  dispatchEmail,
+} from './core/emailScheduler.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export const app = express();
+
+app.use(cors());
+app.use(express.json({ limit: '10mb' }));
+
+// Routes
+app.use('/api/clients', fcraWorkflowRouter);
+app.use('/api/clients', fundingReadinessRouter);
+app.use('/api/clients', clientRouter);
+app.use('/api/settings', settingsRouter);
+
+// Health
+app.get('/api/health', (_req, res) => {
+  res.json({
+    status: 'healthy',
+    service: 'Credit Acceleration CRM',
+    version: '1.0.0',
+    timestamp: new Date().toISOString(),
+  });
+});
+
+/** Run overdue, 45-day post-care, and 30-day follow-up email checks once. */
+export async function runScheduledEmailChecks() {
+  const clients = getAllClients();
+  const overdue = getClientsNeedingOverdueAlert(clients);
+  const postCare = getClientsNeedingPostCare(clients);
+  const followUp30 = getClientsNeeding30DayFollowup(clients);
+
+  for (const client of overdue) {
+    const entry = await dispatchEmail(client, 'OVERDUE_48H');
+    client.emailLog.push(entry);
+    if (client.invoice) client.invoice.overdueAlertSent = true;
+    saveClient(client);
+  }
+  for (const client of postCare) {
+    const entry = await dispatchEmail(client, 'POST_CARE_45DAY');
+    client.emailLog.push(entry);
+    saveClient(client);
+  }
+  for (const client of followUp30) {
+    const entry = await dispatchEmail(client, 'DISPUTE_30DAY_FOLLOWUP');
+    client.emailLog.push(entry);
+    saveClient(client);
+  }
+
+  return {
+    overdueSent: overdue.length,
+    postCareSent: postCare.length,
+    followUp30Sent: followUp30.length,
+  };
+}
+
+// Serve static frontend in standalone Node mode (Vercel serves Vite dist/ directly via CDN)
+if (!process.env.VERCEL) {
+  const distPath = path.resolve(__dirname, '../dist');
+  app.use(express.static(distPath));
+  app.get('*', (req, res) => {
+    if (req.path.startsWith('/api')) return res.status(404).json({ error: 'Not found' });
+    res.sendFile(path.join(distPath, 'index.html'));
+  });
+}
+
+export default app;

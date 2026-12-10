@@ -4,7 +4,10 @@ import { fileURLToPath } from 'url';
 import type { DataStore, Client, ProviderSettings } from '../../shared/types/credit.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(__dirname, '../../data');
+const BUNDLED_DATA_DIR = path.join(__dirname, '../../data');
+const BUNDLED_DATA_FILE = path.join(BUNDLED_DATA_DIR, 'store.json');
+// Vercel Functions mount the deployment bundle read-only; persist ephemeral runtime state under /tmp.
+const DATA_DIR = process.env.VERCEL ? '/tmp/credit-crm-data' : BUNDLED_DATA_DIR;
 const DATA_FILE = path.join(DATA_DIR, 'store.json');
 
 const DEFAULT_SETTINGS: ProviderSettings = {
@@ -37,8 +40,11 @@ function ensureDataDir() {
 function readStore(): DataStore {
   ensureDataDir();
   if (!fs.existsSync(DATA_FILE)) {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(DEFAULT_STORE, null, 2));
-    return DEFAULT_STORE;
+    const initialStore = fs.existsSync(BUNDLED_DATA_FILE)
+      ? fs.readFileSync(BUNDLED_DATA_FILE, 'utf-8')
+      : JSON.stringify(DEFAULT_STORE, null, 2);
+    fs.writeFileSync(DATA_FILE, initialStore);
+    return JSON.parse(initialStore) as DataStore;
   }
   const raw = fs.readFileSync(DATA_FILE, 'utf-8');
   return JSON.parse(raw) as DataStore;

@@ -5,8 +5,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# Check for a production Postgres URL, otherwise fallback to SQLite
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./truebuild_v5.db")
+# Check for a production Postgres URL, otherwise fallback to SQLite (/tmp on Vercel)
+_DEFAULT_SQLITE = "sqlite:////tmp/truebuild_v5.db" if os.getenv("VERCEL") else "sqlite:///./truebuild_v5.db"
+DATABASE_URL = os.getenv("DATABASE_URL", _DEFAULT_SQLITE)
 
 # SQLAlchemy 2.x uses psycopg3 via the postgresql+psycopg:// prefix
 if DATABASE_URL.startswith("postgresql://") or DATABASE_URL.startswith("postgres://"):
