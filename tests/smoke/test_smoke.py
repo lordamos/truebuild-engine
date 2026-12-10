@@ -270,3 +270,35 @@ def test_credit_crm_fcra_rounds_tactics_and_diff_flow(browser: Browser, credit_c
             urllib.request.Request(f"{credit_crm_url}/api/clients/{client_id}", method="DELETE"),
             timeout=5.0,
         ).close()
+
+
+def test_credit_crm_demo_client_preview(browser: Browser, credit_crm_url: str) -> None:
+    context = browser.new_context()
+    page = context.new_page()
+    page_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    demo_id = "demo-marcus-vance"
+
+    try:
+        page.goto(f"{credit_crm_url}/#/", wait_until="networkidle", timeout=15000)
+        page.get_by_role("button", name="Load Demo Client").click()
+        page.wait_for_url(f"**/#/client/{demo_id}", timeout=10000)
+        page.wait_for_selector("text=Marcus Vance (Demo)", timeout=10000)
+
+        page.get_by_role("button", name="FCRA 5-Step Engine").click()
+        page.wait_for_selector("text=3-Bureau Tradeline Discrepancy Comparator", timeout=10000)
+        page.get_by_role("button", name="Stage Factual Dispute").first.wait_for(
+            state="visible", timeout=10000
+        )
+
+        page.get_by_role("button", name="Funding & Bank Stacking").click()
+        page.wait_for_selector("text=Fundability Score: 65 / 100", timeout=10000)
+        page.wait_for_selector("text=Multi-Bank Stacking Sequence Planner", timeout=10000)
+        page.wait_for_selector("text=Navy Federal Credit Union", timeout=10000)
+        assert not page_errors, f"Uncaught page errors: {page_errors}"
+    finally:
+        context.close()
+        urllib.request.urlopen(
+            urllib.request.Request(f"{credit_crm_url}/api/clients/{demo_id}", method="DELETE"),
+            timeout=5.0,
+        ).close()

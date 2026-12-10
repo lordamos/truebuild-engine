@@ -1,6 +1,8 @@
 import express from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { getClientById, saveClient } from '../core/dataStore.js';
+import { initializeFcraSession } from '../core/fcraEngine.js';
+import { buildDemoClientFixture, DEMO_CLIENT_ID } from '../../shared/demoClientFixture.js';
 import type {
   BankRelationship,
   BankingCheckSystem,
@@ -48,6 +50,26 @@ function buildFundingReadinessPayload(client: Client) {
     evaluation: evaluateClientFundability(client),
   };
 }
+
+
+// POST /api/clients/seed-demo
+fundingReadinessRouter.post('/seed-demo', (_req, res) => {
+  const existing = getClientById(DEMO_CLIENT_ID);
+  if (existing) {
+    return res.status(200).json({ success: true, data: existing, alreadySeeded: true });
+  }
+
+  const demo = buildDemoClientFixture();
+  const initializedSession = initializeFcraSession(demo);
+  demo.fcraSession = {
+    ...initializedSession,
+    ...demo.fcraSession,
+    discrepanciesAudited: initializedSession.discrepanciesAudited,
+  };
+  saveClient(demo);
+
+  return res.status(201).json({ success: true, data: demo, alreadySeeded: false });
+});
 
 // GET /api/clients/:id/funding-readiness
 fundingReadinessRouter.get('/:id/funding-readiness', (req, res) => {

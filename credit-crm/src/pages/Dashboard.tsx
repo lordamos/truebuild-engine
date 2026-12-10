@@ -63,6 +63,19 @@ export function Dashboard({ navigate }: Props) {
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState<PipelineStage | 'ALL'>('ALL');
   const [showLedger, setShowLedger] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
+  const loadDemoClient = async () => {
+    setSeedingDemo(true);
+    try {
+      const res = await fetch(`${API}/clients/seed-demo`, { method: 'POST' });
+      const json = await res.json();
+      if (json.success && json.data?.id) {
+        navigate({ name: 'client', id: json.data.id });
+      }
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
 
   const load = async () => {
     setLoading(true);
@@ -179,6 +192,16 @@ export function Dashboard({ navigate }: Props) {
               title="Refresh Pipeline"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-amber-400' : ''}`} />
+            </motion.button>
+            <motion.button
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.98 }}
+              onClick={loadDemoClient}
+              disabled={seedingDemo}
+              className="flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-3 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 transition-all"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>{seedingDemo ? 'Loading Demo...' : 'Load Demo Client'}</span>
             </motion.button>
             <motion.button 
               whileHover={{ scale: 1.02 }}
