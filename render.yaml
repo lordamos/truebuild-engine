@@ -19,7 +19,7 @@ services:
     region: ohio
     plan: free
     rootDir: credit-crm
-    buildCommand: npm install && npm run build
+    buildCommand: npm install --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
     domains:
