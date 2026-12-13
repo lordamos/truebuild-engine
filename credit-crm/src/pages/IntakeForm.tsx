@@ -1,20 +1,12 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { 
-  ShieldCheck, 
-  Lock, 
-  FileText, 
-  CheckCircle2, 
-  Sparkles, 
-  AlertCircle,
-  RefreshCw,
-  Zap,
-  Compass
-} from 'lucide-react';
+import { Lock, CheckCircle2, AlertCircle, RefreshCw, Compass } from 'lucide-react';
 
 const API = '/api';
 
-interface Props { token: string }
+interface Props {
+  token: string;
+}
 
 export function IntakeForm({ token }: Props) {
   const [reportText, setReportText] = useState('');
@@ -49,23 +41,25 @@ export function IntakeForm({ token }: Props) {
     }
   };
 
-  const inputCls = "w-full bg-slate-900/90 border border-slate-800 rounded-xl px-4 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all";
-  const labelCls = "block text-[11px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider";
+  const inputCls =
+    'w-full bg-canvas-base border border-white/[0.09] rounded-lg px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#D4AF6A]/65 transition-colors';
+  const labelCls =
+    'block text-[10px] font-mono font-medium text-lux-secondary mb-1.5 uppercase tracking-wider';
 
   if (success) {
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-6 text-center">
-        <motion.div 
-          initial={{ scale: 0.9, opacity: 0 }} 
-          animate={{ scale: 1, opacity: 1 }} 
-          className="glass-card rounded-3xl p-10 max-w-lg border border-emerald-500/30 shadow-2xl space-y-4"
+      <div className="min-h-screen bg-canvas-base bg-ledger-grid flex flex-col items-center justify-center p-6 text-center">
+        <motion.div
+          initial={{ scale: 0.96, opacity: 0 }}
+          animate={{ scale: 1, opacity: 1 }}
+          className="rounded-xl p-10 max-w-lg bg-surface-subtle border border-emerald-500/35 shadow-lux-lg space-y-4"
         >
-          <div className="w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto mb-2">
-            <CheckCircle2 className="w-8 h-8" />
+          <div className="w-14 h-14 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mx-auto">
+            <CheckCircle2 className="w-7 h-7" />
           </div>
-          <h1 className="text-2xl font-black text-white">Credit File Successfully Received</h1>
-          <p className="text-slate-400 text-xs leading-relaxed max-w-sm mx-auto">
-            Our autonomous AI engines have ingested your report. Your case strategist is reviewing the Metro 2 dispute package and will reach out with your 90-day trajectory.
+          <h1 className="font-display text-3xl text-lux-primary">Credit File Received</h1>
+          <p className="text-lux-secondary text-xs leading-relaxed max-w-sm mx-auto">
+            Your report has been ingested cleanly. Your case strategist is reviewing the Metro 2 audit package and will follow up with your trajectory.
           </p>
         </motion.div>
       </div>
@@ -73,71 +67,85 @@ export function IntakeForm({ token }: Props) {
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-6 py-12">
-      <motion.div 
-        initial={{ y: 20, opacity: 0 }} 
-        animate={{ y: 0, opacity: 1 }} 
-        transition={{ duration: 0.3 }}
-        className="glass-card rounded-3xl p-8 md:p-10 max-w-2xl w-full border border-slate-800 shadow-2xl relative overflow-hidden"
+    <div className="min-h-screen bg-canvas-base bg-ledger-grid flex flex-col items-center justify-center p-6 py-12">
+      <motion.div
+        initial={{ y: 16, opacity: 0 }}
+        animate={{ y: 0, opacity: 1 }}
+        transition={{ duration: 0.25 }}
+        className="rounded-xl p-7 md:p-9 max-w-2xl w-full bg-surface-subtle border border-white/[0.09] shadow-lux-lg space-y-6"
       >
-        <div className="absolute top-0 right-0 w-64 h-64 bg-indigo-600/10 rounded-full blur-3xl -mr-20 -mt-20 pointer-events-none" />
-
-        {/* Hero Header */}
-        <div className="text-center mb-8 relative z-10">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-indigo-600 to-violet-500 flex items-center justify-center mx-auto mb-4 shadow-lg shadow-indigo-600/30 text-white">
-            <Zap className="w-6 h-6 fill-white/20" />
+        <div className="text-center border-b border-white/[0.07] pb-5">
+          <div className="inline-flex items-center gap-2 text-[10px] font-mono uppercase tracking-[0.18em] text-[#D4AF6A] mb-1">
+            <span>Sumthin3lse Global Solutions</span>
           </div>
-          <h1 className="text-2xl font-black tracking-tight text-white">Secure Client Intake Portal</h1>
-          <p className="text-slate-400 text-xs mt-1">Sumthin3lse Global Solutions · Autonomous Credit Ingestion</p>
+          <h1 className="font-display text-3xl md:text-4xl text-lux-primary">
+            Secure Client Intake Portal
+          </h1>
+          <p className="text-lux-secondary text-xs mt-1">
+            Private Tri-Merge Credit Report Submission
+          </p>
         </div>
 
-        <div className="space-y-5 relative z-10">
+        <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className={labelCls}>First Name</label>
-              <input value={firstName} onChange={e => setFirstName(e.target.value)} className={inputCls} placeholder="John" />
+              <input
+                value={firstName}
+                onChange={(e) => setFirstName(e.target.value)}
+                className={inputCls}
+                placeholder="John"
+              />
             </div>
             <div>
               <label className={labelCls}>Last Name</label>
-              <input value={lastName} onChange={e => setLastName(e.target.value)} className={inputCls} placeholder="Smith" />
+              <input
+                value={lastName}
+                onChange={(e) => setLastName(e.target.value)}
+                className={inputCls}
+                placeholder="Smith"
+              />
             </div>
           </div>
 
           <div>
             <label className={labelCls}>Credit Report Text Dump *</label>
-            <div className="p-3.5 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-200 text-xs mb-3 leading-relaxed">
-              <strong>Instructions:</strong> Open your report on Credit Karma, AnnualCreditReport, or Experian. Press <kbd className="px-1.5 py-0.5 rounded bg-slate-900 border border-indigo-500/30 font-mono text-[10px]">Ctrl+A</kbd> to copy all text, then paste it directly below.
+            <div className="p-3 rounded-lg bg-canvas-base border border-white/[0.08] text-slate-300 text-xs mb-2.5 leading-relaxed">
+              <strong className="text-[#E4C484]">Instructions:</strong> Open your report on Credit Karma, AnnualCreditReport, or Experian, press{' '}
+              <kbd className="px-1.5 py-0.5 rounded bg-surface-elevated border border-white/[0.1] font-mono text-[10px]">
+                Ctrl+A
+              </kbd>{' '}
+              to copy all text, and paste below.
             </div>
             <textarea
               value={reportText}
-              onChange={e => setReportText(e.target.value)}
+              onChange={(e) => setReportText(e.target.value)}
               className={`${inputCls} font-mono text-[11px] h-60 resize-y`}
-              placeholder="Paste entire text dump from credit monitoring report here..."
+              placeholder="Paste entire text dump from credit report here..."
             />
           </div>
 
           {error && (
-            <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+            <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
             </div>
           )}
 
-          {/* Covenant of Transparency Client Pledge */}
-          <div className="p-4 rounded-2xl bg-amber-500/[0.08] border border-amber-500/30 space-y-2">
-            <div className="flex items-center gap-2 text-amber-300 text-xs font-bold uppercase tracking-wider">
-              <Compass className="w-4 h-4 text-amber-400" />
+          <div className="p-4 rounded-xl bg-[#D4AF6A]/[0.06] border border-[#D4AF6A]/25 space-y-2">
+            <div className="flex items-center gap-2 text-[#E4C484] text-xs font-semibold uppercase tracking-wider">
+              <Compass className="w-4 h-4 text-[#D4AF6A]" />
               <span>The Covenant of Transparency</span>
             </div>
             <p className="text-[11px] text-slate-300 leading-relaxed italic">
-              "Truth is established not by what you say, but by the safety of the container you create. We do not punish the truth; we reward it with the space to fix the problem as an Architect."
+              &ldquo;Truth is established not by what you say, but by the safety of the container you create. We reward truth with the space to solve the problem together.&rdquo;
             </p>
             <label className="flex items-start gap-2.5 pt-1 cursor-pointer">
               <input
                 type="checkbox"
                 checked={covenantAgreed}
-                onChange={e => setCovenantAgreed(e.target.checked)}
-                className="mt-0.5 rounded border-slate-700 bg-slate-900 text-amber-500 focus:ring-amber-500/20"
+                onChange={(e) => setCovenantAgreed(e.target.checked)}
+                className="mt-0.5 rounded border-white/20 bg-canvas-base text-[#D4AF6A] focus:ring-[#D4AF6A]"
               />
               <span className="text-[11px] text-slate-200 font-medium">
                 I commit to complete transparency—answering the intent, not just the literal words, so we can build together.
@@ -148,10 +156,14 @@ export function IntakeForm({ token }: Props) {
           <button
             onClick={submit}
             disabled={submitting || reportText.trim().length < 50 || !covenantAgreed}
-            className="w-full py-3.5 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:opacity-50 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/30"
+            className="w-full py-3 bg-[#D4AF6A] hover:bg-[#E4C484] disabled:opacity-45 text-[#08090C] rounded-lg font-semibold text-xs uppercase tracking-wider transition-colors flex items-center justify-center gap-2"
           >
-            {submitting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
-            <span>{submitting ? 'Enciphering & Ingesting...' : 'Submit Credit File Securely'}</span>
+            {submitting ? (
+              <RefreshCw className="w-4 h-4 animate-spin" />
+            ) : (
+              <Lock className="w-4 h-4" />
+            )}
+            <span>{submitting ? 'Ingesting Report...' : 'Submit Credit File Securely'}</span>
           </button>
         </div>
       </motion.div>

@@ -348,406 +348,503 @@ export function ClientDetail({ clientId, navigate }: Props) {
   const stageInfo = PIPELINE_STAGES[client.stage];
   const intakeUrl = `${window.location.origin}/#/intake/${client.intakeToken}`;
 
-  const tabs: { id: Tab; label: string; icon: any; count?: number }[] = [
-    { id: 'overview', label: 'Overview', icon: FileText },
-    { id: 'fcra-strategy', label: 'FCRA 5-Step Engine', icon: ShieldAlert, count: 5 },
-    { id: 'positive-tradelines', label: 'Positive Tradelines & Simulator', icon: TrendingUp, count: client.positiveReportingSuite?.tradelines?.length ?? 4 },
-    { id: 'funding-readiness', label: 'Funding & Bank Stacking', icon: Landmark, count: client.fundingReadiness?.bankRelationships?.length ?? 0 },
-    { id: 'covenant', label: 'Covenant of Transparency', icon: Compass },
-    { id: 'repair', label: 'Auto Repair', icon: Wrench },
-    { id: 'business-audit', label: 'Commercial Audit (5 Prompts)', icon: Building2, count: bizAuditsDone },
-    { id: 'truebuild', label: 'Corporate Credit (TrueBuild)', icon: Award, count: truebuildData?.profile?.tradelines?.length ?? client.truebuildProfile?.tradelines?.length ?? 0 },
-    { id: 'agents', label: 'AI Agents', icon: Bot, count: agentsDone },
-    { id: 'emails', label: 'Emails', icon: Mail, count: client.emailLog.length },
-    { id: 'disputes', label: 'Dispute Letters', icon: Scale, count: client.disputes.length },
-    { id: 'agreement', label: 'Legal Agreement', icon: FileCheck2 },
+  const tabGroups: {
+    group: string;
+    items: { id: Tab; label: string; icon: any; count?: number }[];
+  }[] = [
+    {
+      group: 'Dossier',
+      items: [
+        { id: 'overview', label: 'Overview', icon: FileText },
+        { id: 'covenant', label: 'Covenant of Transparency', icon: Compass },
+        { id: 'agreement', label: 'Legal Agreement', icon: FileCheck2 },
+      ],
+    },
+    {
+      group: 'FCRA & Repair',
+      items: [
+        { id: 'fcra-strategy', label: 'FCRA 5-Step Engine', icon: ShieldAlert, count: 5 },
+        { id: 'repair', label: 'Auto Repair', icon: Wrench },
+        { id: 'disputes', label: 'Dispute Letters', icon: Scale, count: client.disputes.length },
+      ],
+    },
+    {
+      group: 'Capital & Stacking',
+      items: [
+        {
+          id: 'funding-readiness',
+          label: 'Funding & Bank Stacking',
+          icon: Landmark,
+          count: client.fundingReadiness?.bankRelationships?.length ?? 0,
+        },
+        {
+          id: 'positive-tradelines',
+          label: 'Positive Tradelines & Simulator',
+          icon: TrendingUp,
+          count: client.positiveReportingSuite?.tradelines?.length ?? 4,
+        },
+        {
+          id: 'truebuild',
+          label: 'Corporate Credit (TrueBuild)',
+          icon: Award,
+          count:
+            truebuildData?.profile?.tradelines?.length ??
+            client.truebuildProfile?.tradelines?.length ??
+            0,
+        },
+        { id: 'business-audit', label: 'Commercial Audit (5 Prompts)', icon: Building2, count: bizAuditsDone },
+      ],
+    },
+    {
+      group: 'Automation & Logs',
+      items: [
+        { id: 'agents', label: 'AI Agents', icon: Bot, count: agentsDone },
+        { id: 'emails', label: 'Emails', icon: Mail, count: client.emailLog.length },
+      ],
+    },
   ];
+  const tabs = tabGroups.flatMap((g) => g.items);
 
   return (
-    <div className="max-w-7xl mx-auto p-6 md:p-8 space-y-8">
-      
-      {/* Top Header & Breadcrumb */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 glass-panel p-6 rounded-2xl border border-slate-800/80">
-        <div>
-          <button 
-            onClick={() => navigate({ name: 'dashboard' })} 
-            className="inline-flex items-center gap-1.5 text-slate-400 hover:text-white text-xs font-semibold mb-3 transition-colors"
+    <div className="max-w-7xl mx-auto px-4 py-6 md:px-8 md:py-8 space-y-6">
+      {/* Top Dossier Header & Lifecycle Action */}
+      <div className="rounded-xl bg-surface-subtle border border-white/[0.08] p-6 flex flex-col md:flex-row md:items-center justify-between gap-5">
+        <div className="min-w-0">
+          <button
+            onClick={() => navigate({ name: 'dashboard' })}
+            className="inline-flex items-center gap-1.5 text-lux-secondary hover:text-white text-xs font-medium mb-3 transition-colors"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
+            <ArrowLeft className="w-3.5 h-3.5 text-[#D4AF6A]" />
             <span>Back to Overseer Dashboard</span>
           </button>
-          
-          <div className="flex items-center gap-3">
-            <h1 className="text-2xl font-extrabold tracking-tight text-white">
+
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="font-display text-3xl md:text-4xl tracking-tight text-lux-primary leading-none">
               {client.firstName} {client.lastName}
             </h1>
-            <span className="text-xs px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider bg-indigo-500/10 text-indigo-300 border border-indigo-500/30">
+            <span className="text-[11px] font-mono px-2.5 py-0.5 rounded uppercase tracking-wider bg-[#D4AF6A]/10 text-[#E4C484] border border-[#D4AF6A]/35">
               Plan {client.plan}
             </span>
           </div>
-          <p className="text-slate-400 text-xs mt-1">
-            {client.companyName ? `${client.companyName} · ` : ''}{client.email} · {client.phone}
+          <p className="text-lux-secondary text-xs mt-1.5 font-mono">
+            {client.companyName ? `${client.companyName} · ` : ''}
+            {client.email || 'No email'} · {client.phone || 'No phone'}
           </p>
         </div>
 
-        {/* Stage Progression Action */}
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2 bg-slate-900/80 border border-slate-800 px-3.5 py-2 rounded-xl text-xs font-bold text-white">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            onClick={copyIntakeLink}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-canvas-base hover:border-[#D4AF6A]/45 text-slate-200 text-xs font-medium transition-colors border border-white/[0.1]"
+            title={intakeUrl}
+          >
+            {copiedLink ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-[#D4AF6A]" />
+            )}
+            <span>{copiedLink ? 'Portal URL Copied' : 'Copy Portal URL'}</span>
+          </button>
+
+          <div className="flex items-center gap-2 bg-canvas-base border border-white/[0.1] px-3.5 py-2 rounded-lg text-xs font-semibold text-white">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
             <span>{stageInfo.label}</span>
           </div>
 
           {nextStage && (
-            <button 
-              onClick={advanceStage} 
+            <button
+              onClick={advanceStage}
               disabled={advancingStage}
-              className="flex items-center gap-2 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:opacity-50 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-lg shadow-indigo-600/25 transition-all hover:scale-[1.02] active:scale-[0.98]"
+              className="flex items-center gap-1.5 bg-[#D4AF6A] hover:bg-[#E4C484] disabled:opacity-50 text-[#08090C] px-4 py-2 rounded-lg text-xs font-semibold transition-colors"
             >
-              {advancingStage ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <ChevronRight className="w-3.5 h-3.5" />}
-              <span>{advancingStage ? 'Advancing...' : `Advance to ${PIPELINE_STAGES[nextStage].label}`}</span>
+              {advancingStage ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {advancingStage
+                  ? 'Advancing...'
+                  : `Advance to ${PIPELINE_STAGES[nextStage].label}`}
+              </span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Quick Metrics Bar */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <div className="glass-card rounded-2xl p-4.5">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Plan Structure</span>
-            <Layers className="w-4 h-4 text-indigo-400" />
-          </div>
-          <div className="text-xl font-extrabold text-white">Tier {client.plan}</div>
-          <div className="text-[11px] text-slate-500 mt-1">${client.plan === 'A' ? '1,250' : '1,500'} engagement value</div>
-        </div>
-
-        <div className="glass-card rounded-2xl p-4.5">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Success Fee Status</span>
-            <DollarSign className="w-4 h-4 text-emerald-400" />
-          </div>
-          <div className={`text-xl font-extrabold ${client.invoice?.status === 'PAID' ? 'text-emerald-400' : client.invoice?.status === 'OVERDUE' ? 'text-rose-400' : 'text-amber-400'}`}>
-            ${(client.invoice?.amount ?? 0).toLocaleString()}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-1 uppercase font-semibold">{client.invoice?.status ?? 'Pending'}</div>
-        </div>
-
-        <div className="glass-card rounded-2xl p-4.5">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">AI Agents Executed</span>
-            <Bot className="w-4 h-4 text-violet-400" />
-          </div>
-          <div className="text-xl font-extrabold text-white">{agentsDone} / 8</div>
-          <div className="text-[11px] text-slate-500 mt-1">{client.disputes.length} legal letters drafted</div>
-        </div>
-
-        <div className="glass-card rounded-2xl p-4.5">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Email Dispatches</span>
-            <Mail className="w-4 h-4 text-blue-400" />
-          </div>
-          <div className="text-xl font-extrabold text-white">
-            {client.emailLog.filter(e => e.status === 'SENT').length} / {client.emailLog.length}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-1">Audit log tracking active</div>
-        </div>
-      </div>
-
-      {/* Executive Suite Tri-Merge Bureau Scores Card */}
-      <div className="relative overflow-hidden rounded-2xl bg-surface-subtle/80 backdrop-blur-lux border border-border-hairline p-6 shadow-lux-md transition-all duration-300 hover:border-border-gold hover:shadow-glow-gold">
-        {/* Subtle ambient top gradient */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-white/[0.03] to-transparent"></div>
-
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 relative z-10">
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="text-[10px] font-bold uppercase tracking-widest text-lux-gold">
-                Executive Suite Audit
-              </span>
-              <span className="px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase bg-lux-gold/10 text-lux-gold border border-border-gold">
-                Tri-Merge Verified
-              </span>
-            </div>
-            <div className="text-lg font-bold text-lux-primary">Live Institutional Bureau Metrics</div>
-            <p className="text-xs text-lux-secondary mt-0.5">Real-time credit profile verification across national credit repositories.</p>
-          </div>
-
-          <div className="flex items-center gap-4 sm:gap-6">
-            {[
-              { bureau: 'Equifax', score: client.creditProfile.currentScores.equifax, color: 'text-rose-400', border: 'border-rose-500/30' },
-              { bureau: 'Experian', score: client.creditProfile.currentScores.experian, color: 'text-blue-400', border: 'border-blue-500/30' },
-              { bureau: 'TransUnion', score: client.creditProfile.currentScores.transunion, color: 'text-violet-400', border: 'border-violet-500/30' },
-            ].map(b => (
-              <div key={b.bureau} className={`text-center p-3 rounded-xl bg-surface-elevated/70 border ${b.border} min-w-[85px] shadow-sm`}>
-                <div className={`text-2xl font-black ${b.color}`}>{b.score ?? '—'}</div>
-                <div className="text-[10px] font-bold uppercase tracking-wider text-lux-secondary mt-0.5">{b.bureau}</div>
+      {/* Unified Bureau Scorecard & Operational Summary */}
+      <div className="rounded-xl bg-surface-subtle border border-white/[0.08] p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-6">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 flex-1">
+          {[
+            {
+              bureau: 'Equifax',
+              score: client.creditProfile.currentScores.equifax,
+              color: 'text-rose-300',
+              rule: 'border-l-rose-400/70',
+            },
+            {
+              bureau: 'Experian',
+              score: client.creditProfile.currentScores.experian,
+              color: 'text-sky-300',
+              rule: 'border-l-sky-400/70',
+            },
+            {
+              bureau: 'TransUnion',
+              score: client.creditProfile.currentScores.transunion,
+              color: 'text-emerald-300',
+              rule: 'border-l-emerald-400/70',
+            },
+            {
+              bureau: 'Target Goal',
+              score: client.creditProfile.targetScore,
+              color: 'text-[#E4C484]',
+              rule: 'border-l-[#D4AF6A]',
+            },
+          ].map((b) => (
+            <div
+              key={b.bureau}
+              className={`rounded-lg bg-canvas-base border border-white/[0.07] border-l-2 ${b.rule} px-4 py-3`}
+            >
+              <div className="text-[10px] font-mono uppercase tracking-wider text-lux-secondary">
+                {b.bureau}
               </div>
-            ))}
+              <div className={`font-display text-3xl leading-tight mt-0.5 tabular-nums ${b.color}`}>
+                {b.score ?? '—'}
+              </div>
+            </div>
+          ))}
+        </div>
 
-            <div className="text-center p-3 rounded-xl bg-lux-gold/10 border border-border-gold min-w-[85px] shadow-sm">
-              <div className="text-2xl font-black text-lux-gold">{client.creditProfile.targetScore}</div>
-              <div className="text-[10px] font-bold uppercase tracking-wider text-lux-gold mt-0.5">Target</div>
+        <div className="flex flex-wrap items-center gap-4 border-t xl:border-t-0 xl:border-l border-white/[0.08] pt-4 xl:pt-0 xl:pl-6 shrink-0">
+          <div className="flex items-center gap-5 text-xs pr-2">
+            <div>
+              <div className="text-[10px] font-mono uppercase text-lux-tertiary">Fee Status</div>
+              <div
+                className={`font-mono font-semibold tabular-nums mt-0.5 ${
+                  client.invoice?.status === 'PAID'
+                    ? 'text-emerald-400'
+                    : client.invoice?.status === 'OVERDUE'
+                    ? 'text-rose-400'
+                    : 'text-[#E4C484]'
+                }`}
+              >
+                ${(client.invoice?.amount ?? 0).toLocaleString()} · {client.invoice?.status ?? 'PENDING'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-mono uppercase text-lux-tertiary">Agents / Letters</div>
+              <div className="font-mono font-semibold text-white tabular-nums mt-0.5">
+                {agentsDone}/8 · {client.disputes.length} letters
+              </div>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <button 
-              onClick={() => runBusinessAudit()} 
+            <button
+              onClick={() => runBusinessAudit()}
               disabled={runningBizAudit}
-              className="flex items-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-600/20 px-4 py-3 text-xs font-bold text-indigo-200 shadow-sm transition-all hover:bg-indigo-600 hover:text-white disabled:opacity-50"
+              className="flex items-center gap-2 rounded-lg border border-white/[0.12] bg-surface-elevated hover:border-[#D4AF6A]/45 px-3.5 py-2.5 text-xs font-medium text-white transition-colors disabled:opacity-50"
             >
-              {runningBizAudit ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Building2 className="w-4 h-4" />}
+              {runningBizAudit ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#D4AF6A]" />
+              ) : (
+                <Building2 className="w-3.5 h-3.5 text-[#D4AF6A]" />
+              )}
               <span>{runningBizAudit ? 'Running 5 Audits...' : 'Run 5-Prompt Biz Audit'}</span>
             </button>
 
-            <button 
-              onClick={runAgents} 
+            <button
+              onClick={runAgents}
               disabled={runningAgents}
-              className="flex items-center gap-2 rounded-xl border border-border-gold bg-lux-gold/10 px-5 py-3 text-xs font-bold text-lux-gold shadow-lux-sm transition-all hover:bg-lux-gold hover:text-canvas-base disabled:opacity-50"
+              className="flex items-center gap-2 rounded-lg bg-[#D4AF6A] hover:bg-[#E4C484] px-4 py-2.5 text-xs font-semibold text-[#08090C] transition-colors disabled:opacity-50"
             >
-              {runningAgents ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+              {runningAgents ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
               <span>{runningAgents ? 'Executing 8 Engines...' : 'Execute 8 AI Agents'}</span>
             </button>
           </div>
         </div>
       </div>
 
-      {/* Client Intake Share Banner */}
-      <div className="glass-panel p-4.5 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-4 border border-slate-800">
-        <div className="flex items-center gap-3 flex-1 min-w-0">
-          <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 shrink-0">
-            <Copy className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-xs font-bold text-white">Client Self-Service Intake Portal</div>
-            <div className="text-[11px] text-slate-400 font-mono truncate mt-0.5">{intakeUrl}</div>
-          </div>
+      {/* Left Dossier Rail + Active Workspace */}
+      <div className="flex flex-col lg:flex-row gap-6 items-start">
+        {/* Mobile Horizontal Tabs */}
+        <div className="flex lg:hidden w-full items-center gap-1.5 overflow-x-auto pb-1 scrollbar-thin">
+          {tabs.map((t) => {
+            const Icon = t.icon;
+            const isActive = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => setTab(t.id)}
+                className={`px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-2 whitespace-nowrap border transition-colors ${
+                  isActive
+                    ? 'bg-[#D4AF6A]/15 border-[#D4AF6A]/50 text-[#E4C484]'
+                    : 'bg-surface-subtle border-white/[0.07] text-slate-400 hover:text-white'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
         </div>
 
-        <button 
-          onClick={copyIntakeLink}
-          className="flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold transition-all shrink-0 border border-slate-700"
-        >
-          {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-          <span>{copiedLink ? 'Copied to Clipboard!' : 'Copy Portal URL'}</span>
-        </button>
-      </div>
+        {/* Desktop Grouped Sidebar Rail */}
+        <aside className="hidden lg:block w-64 shrink-0 rounded-xl bg-surface-subtle border border-white/[0.08] p-3 space-y-4 sticky top-20">
+          {tabGroups.map((grp) => (
+            <div key={grp.group} className="space-y-1">
+              <div className="px-2.5 pb-1 text-[10px] font-mono uppercase tracking-[0.14em] text-lux-tertiary">
+                {grp.group}
+              </div>
+              {grp.items.map((t) => {
+                const Icon = t.icon;
+                const isActive = tab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    onClick={() => setTab(t.id)}
+                    className={`w-full px-3 py-2 rounded-lg text-xs font-medium flex items-center justify-between gap-2 transition-colors border ${
+                      isActive
+                        ? 'bg-surface-elevated border-[#D4AF6A]/45 text-[#E4C484]'
+                        : 'border-transparent text-slate-400 hover:text-white hover:bg-white/[0.03]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isActive ? 'text-[#D4AF6A]' : 'text-slate-500'
+                        }`}
+                      />
+                      <span className="truncate">{t.label}</span>
+                    </span>
+                    {t.count !== undefined && (
+                      <span
+                        className={`font-mono text-[10px] px-1.5 py-0.5 rounded tabular-nums ${
+                          isActive
+                            ? 'bg-[#D4AF6A]/20 text-[#E4C484]'
+                            : 'bg-canvas-base text-slate-400'
+                        }`}
+                      >
+                        {t.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </aside>
 
-      {/* Floating Glassmorphic Tabs Navigation */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-thin">
-        {tabs.map((t) => {
-          const Icon = t.icon;
-          const isActive = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              onClick={() => setTab(t.id)}
-              className={`relative px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all whitespace-nowrap ${
-                isActive
-                  ? 'text-white shadow-md'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-              }`}
+        {/* Active Panel Content */}
+        <div className="flex-1 min-w-0 w-full">
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={tab}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.16 }}
             >
-              {isActive && (
-                <motion.div
-                  layoutId="activeClientTab"
-                  className="absolute inset-0 bg-gradient-to-r from-indigo-600 to-violet-600 rounded-xl shadow-md shadow-indigo-600/30"
-                  transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+              {/* Tab: FCRA 5-Step Deletion Engine */}
+              {tab === 'fcra-strategy' && (
+                <FcraWalkthroughEngine client={client} onUpdate={(updated) => setClient(updated)} />
+              )}
+
+              {/* Tab: Positive Tradelines & Simulator */}
+              {tab === 'positive-tradelines' && (
+                <PositiveTradelinesEngine
+                  client={client}
+                  onUpdate={(updated) => setClient(updated)}
                 />
               )}
-              <span className="relative z-10 flex items-center gap-2">
-                <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-white' : 'text-slate-400'}`} />
-                <span>{t.label}</span>
-                {t.count !== undefined && (
-                  <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-extrabold ${isActive ? 'bg-white/20 text-white' : 'bg-slate-800 text-slate-400'}`}>
-                    {t.count}
-                  </span>
-                )}
-              </span>
-            </button>
-          );
-        })}
-      </div>
 
-      {/* Tab Panels with AnimatePresence */}
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={tab}
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -8 }}
-          transition={{ duration: 0.18 }}
-        >
-          {/* Tab: FCRA 5-Step Deletion Engine */}
-          {tab === 'fcra-strategy' && (
-            <FcraWalkthroughEngine client={client} onUpdate={(updated) => setClient(updated)} />
-          )}
+              {/* Tab: Funding Readiness & Bank Stacking */}
+              {tab === 'funding-readiness' && (
+                <FundingReadinessPanel
+                  client={client}
+                  onUpdate={(updated) => setClient(updated)}
+                />
+              )}
 
-          {/* Tab: Positive Tradelines & Simulator (Ryezing 10x) */}
-          {tab === 'positive-tradelines' && (
-            <PositiveTradelinesEngine client={client} onUpdate={(updated) => setClient(updated)} />
-          )}
-
-          {/* Tab: Funding Readiness & Bank Stacking */}
-          {tab === 'funding-readiness' && (
-            <FundingReadinessPanel client={client} onUpdate={(updated) => setClient(updated)} />
-          )}
-
-          {/* Tab: Covenant of Transparency */}
-          {tab === 'covenant' && (
-            <div className="glass-card rounded-3xl p-6 md:p-8 border border-amber-500/20 shadow-2xl">
-              <CovenantOfTransparency 
-                signatoryName={`${client.firstName} ${client.lastName}`} 
-              />
-            </div>
-          )}
-
-          {/* Tab: Auto Repair */}
-          {tab === 'repair' && (
-            <div className="glass-card rounded-2xl p-6">
-              <AutoRepairEngine 
-                client={client} 
-                onComplete={(updated) => setClient(updated)} 
-                onNavigateToFcra={() => setTab('fcra-strategy')}
-              />
-            </div>
-          )}
-
-          {/* Tab: Overview */}
-          {tab === 'overview' && (
-            <div className="grid md:grid-cols-2 gap-6">
-              {/* Dual-Action Pillar 1: FCRA Deletion Engine */}
-              <div className="relative overflow-hidden rounded-2xl bg-surface-subtle/80 backdrop-blur-lux border border-border-hairline p-6 shadow-lux-md hover:border-border-gold transition-all duration-300 flex flex-col justify-between">
-                <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-white/[0.03] to-transparent"></div>
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-lux-gold">
-                    <ShieldAlert className="w-3.5 h-3.5" />
-                    <span>Pillar 1: Forensic Derogatory Removal</span>
-                  </div>
-                  <h3 className="text-base font-bold text-white">
-                    5-Step FCRA Deletion Engine & LetterStream Dispatch
-                  </h3>
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    Cross-compare 15 Metro 2 fields across Equifax, Experian, and TransUnion. Generate 100% custom non-template disputes and dispatch via USPS Certified Mail.
-                  </p>
+              {/* Tab: Covenant of Transparency */}
+              {tab === 'covenant' && (
+                <div className="rounded-xl bg-surface-subtle border border-[#D4AF6A]/25 p-6 md:p-8">
+                  <CovenantOfTransparency signatoryName={`${client.firstName} ${client.lastName}`} />
                 </div>
-                <div className="pt-4 mt-2">
-                  <button
-                    onClick={() => setTab('fcra-strategy')}
-                    className="inline-flex items-center gap-2 rounded-xl border border-border-gold bg-lux-gold/10 px-4 py-2 text-xs font-bold text-lux-gold hover:bg-lux-gold hover:text-canvas-base transition-colors shadow-glow-gold"
-                  >
-                    Launch 5-Step FCRA Engine
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
+              )}
 
-              {/* Dual-Action Pillar 2: Positive Tradelines & Simulator */}
-              <div className="relative overflow-hidden rounded-2xl bg-surface-subtle/80 backdrop-blur-lux border border-emerald-500/30 p-6 shadow-lux-md hover:border-emerald-500/60 transition-all duration-300 flex flex-col justify-between">
-                <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-emerald-500/[0.04] to-transparent"></div>
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-                    <TrendingUp className="w-3.5 h-3.5" />
-                    <span>Pillar 2: Positive Tradeline Acceleration</span>
-                  </div>
-                  <h3 className="text-base font-bold text-white">
-                    24-Mo Rent Reporting & 6-Month Score Simulator
-                  </h3>
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    Convert existing living expenses (Rent, Electric, Gas, Internet) into primary tradelines with up to 24 months of retroactive backdating to leapfrog into prime scores.
-                  </p>
+              {/* Tab: Auto Repair */}
+              {tab === 'repair' && (
+                <div className="rounded-xl bg-surface-subtle border border-white/[0.08] p-6">
+                  <AutoRepairEngine
+                    client={client}
+                    onComplete={(updated) => setClient(updated)}
+                    onNavigateToFcra={() => setTab('fcra-strategy')}
+                  />
                 </div>
-                <div className="pt-4 mt-2">
-                  <button
-                    onClick={() => setTab('positive-tradelines')}
-                    className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/50 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500 hover:text-canvas-base transition-colors"
-                  >
-                    Launch Positive Builder & Simulator
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
+              )}
 
-              {/* Pipeline Timeline */}
-              <div className="glass-card rounded-2xl p-6">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-white mb-4 flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-indigo-400" />
-                  <span>Pipeline Milestone Progression</span>
-                </h3>
-                <div className="space-y-4">
-                  {STAGE_ORDER.map((stage, i) => {
-                    const done = i <= currentStageIdx;
-                    const current = i === currentStageIdx;
-                    const meta = PIPELINE_STAGES[stage];
-                    return (
-                      <div key={stage} className="flex items-start gap-3">
-                        <div className={`w-7 h-7 rounded-xl flex items-center justify-center text-xs font-bold shrink-0 mt-0.5 ${
-                          current 
-                            ? 'bg-gradient-to-tr from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/40 ring-2 ring-indigo-400/40' 
-                            : done 
-                              ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' 
-                              : 'bg-slate-900 border border-slate-800 text-slate-500'
-                        }`}>
-                          {done && !current ? <Check className="w-3.5 h-3.5" /> : i + 1}
-                        </div>
-                        <div className="flex-1">
-                          <div className={`text-xs font-bold ${current ? 'text-indigo-300' : done ? 'text-white' : 'text-slate-500'}`}>
-                            {meta.label}
-                          </div>
-                          <div className="text-[11px] text-slate-400 mt-0.5">{meta.description}</div>
-                        </div>
-                        {current && (
-                          <span className="text-[10px] font-extrabold uppercase tracking-wider bg-indigo-500/20 text-indigo-300 px-2 py-0.5 rounded-full border border-indigo-500/30">
-                            Current
-                          </span>
-                        )}
+              {/* Tab: Overview */}
+              {tab === 'overview' && (
+                <div className="grid md:grid-cols-2 gap-5">
+                  {/* Pillar 1 */}
+                  <div className="rounded-xl bg-surface-subtle border border-white/[0.08] border-t-2 border-t-[#D4AF6A] p-6 flex flex-col justify-between">
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2 text-[10px] font-mono uppercase tracking-wider text-[#D4AF6A]">
+                        <ShieldAlert className="w-3.5 h-3.5" />
+                        <span>Pillar 1 · Forensic Derogatory Removal</span>
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Notes & Negative Items */}
-              <div className="space-y-6">
-                <div className="glass-card rounded-2xl p-6">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-white mb-3 flex items-center gap-2">
-                    <FileText className="w-4 h-4 text-violet-400" />
-                    <span>Case Consultant Notes</span>
-                  </h3>
-                  <p className="text-slate-400 text-xs whitespace-pre-wrap leading-relaxed">
-                    {client.notes || 'No specialized underwriting or audit notes registered for this profile.'}
-                  </p>
-                </div>
-
-                <div className="glass-card rounded-2xl p-6">
-                  <div className="flex items-center justify-between mb-4">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-2">
-                      <AlertCircle className="w-4 h-4 text-rose-400" />
-                      <span>Audited Derogatory Trade Lines ({client.creditProfile.negativeItems.length})</span>
-                    </h3>
-                  </div>
-                  
-                  {client.creditProfile.negativeItems.length === 0 ? (
-                    <p className="text-slate-500 text-xs">No derogatory items detected on file. Upload credit report text to execute parser.</p>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {client.creditProfile.negativeItems.slice(0, 5).map(item => (
-                        <div key={item.id} className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-between gap-4">
-                          <div>
-                            <div className="text-xs font-bold text-white">{item.creditor}</div>
-                            <div className="text-[10px] text-slate-400 uppercase font-semibold mt-0.5">{item.type.replace(/_/g, ' ')} · {item.bureau}</div>
-                          </div>
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-500/10 text-rose-300 border border-rose-500/20">
-                            Score Impact: {item.impactScore}/5
-                          </span>
-                        </div>
-                      ))}
+                      <h3 className="text-base font-semibold text-white">
+                        5-Step FCRA Deletion Engine &amp; LetterStream Dispatch
+                      </h3>
+                      <p className="text-xs text-lux-secondary leading-relaxed">
+                        Compare 15 Metro 2 fields across Equifax, Experian, and TransUnion. Stage factual non-template disputes and track 30/45-day clocks.
+                      </p>
                     </div>
-                  )}
+                    <div className="pt-4 mt-2">
+                      <button
+                        onClick={() => setTab('fcra-strategy')}
+                        className="inline-flex items-center gap-2 rounded-lg border border-[#D4AF6A]/40 bg-[#D4AF6A]/10 px-4 py-2 text-xs font-semibold text-[#E4C484] hover:bg-[#D4AF6A] hover:text-[#08090C] transition-colors"
+                      >
+                        <span>Launch 5-Step FCRA Engine</span>
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Pillar 2 */}
+                  <div className="rounded-xl bg-surface-subtle border border-white/[0.08] border-t-2 border-t-emerald-400 p-6 flex flex-col justify-between">
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2 text-[10px] font-mono uppercase tracking-wider text-emerald-400">
+                        <TrendingUp className="w-3.5 h-3.5" />
+                        <span>Pillar 2 · Positive Tradeline Acceleration</span>
+                      </div>
+                      <h3 className="text-base font-semibold text-white">
+                        24-Mo Rent Reporting &amp; 6-Month Score Simulator
+                      </h3>
+                      <p className="text-xs text-lux-secondary leading-relaxed">
+                        Convert rent, electric, gas, and internet payments into primary tradelines with up to 24 months of backdating alongside bank stacking readiness.
+                      </p>
+                    </div>
+                    <div className="pt-4 mt-2">
+                      <button
+                        onClick={() => setTab('positive-tradelines')}
+                        className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500 hover:text-[#08090C] transition-colors"
+                      >
+                        <span>Launch Positive Builder &amp; Simulator</span>
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Pipeline Timeline */}
+                  <div className="rounded-xl bg-surface-subtle border border-white/[0.08] p-6">
+                    <h3 className="text-xs font-mono uppercase tracking-wider text-[#D4AF6A] mb-4 flex items-center gap-2">
+                      <Clock className="w-4 h-4" />
+                      <span>Pipeline Milestone Progression</span>
+                    </h3>
+                    <div className="space-y-3.5">
+                      {STAGE_ORDER.map((stage, i) => {
+                        const done = i <= currentStageIdx;
+                        const current = i === currentStageIdx;
+                        const meta = PIPELINE_STAGES[stage];
+                        return (
+                          <div key={stage} className="flex items-start gap-3">
+                            <div
+                              className={`w-6 h-6 rounded-md flex items-center justify-center text-[11px] font-mono font-semibold shrink-0 mt-0.5 ${
+                                current
+                                  ? 'bg-[#D4AF6A] text-[#08090C]'
+                                  : done
+                                  ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35'
+                                  : 'bg-canvas-base border border-white/[0.08] text-slate-500'
+                              }`}
+                            >
+                              {done && !current ? <Check className="w-3 h-3" /> : i + 1}
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <div
+                                className={`text-xs font-semibold ${
+                                  current
+                                    ? 'text-[#E4C484]'
+                                    : done
+                                    ? 'text-white'
+                                    : 'text-slate-500'
+                                }`}
+                              >
+                                {meta.label}
+                              </div>
+                              <div className="text-[11px] text-lux-tertiary mt-0.5">
+                                {meta.description}
+                              </div>
+                            </div>
+                            {current && (
+                              <span className="text-[10px] font-mono uppercase tracking-wider bg-[#D4AF6A]/15 text-[#E4C484] px-2 py-0.5 rounded border border-[#D4AF6A]/35">
+                                Current
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Notes & Negative Items */}
+                  <div className="space-y-5">
+                    <div className="rounded-xl bg-surface-subtle border border-white/[0.08] p-6">
+                      <h3 className="text-xs font-mono uppercase tracking-wider text-[#D4AF6A] mb-3 flex items-center gap-2">
+                        <FileText className="w-4 h-4" />
+                        <span>Case Consultant Notes</span>
+                      </h3>
+                      <p className="text-lux-secondary text-xs whitespace-pre-wrap leading-relaxed">
+                        {client.notes ||
+                          'No specialized underwriting or audit notes registered for this profile.'}
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl bg-surface-subtle border border-white/[0.08] p-6">
+                      <div className="flex items-center justify-between mb-4">
+                        <h3 className="text-xs font-mono uppercase tracking-wider text-rose-300 flex items-center gap-2">
+                          <AlertCircle className="w-4 h-4 text-rose-400" />
+                          <span>
+                            Audited Derogatory Items ({client.creditProfile.negativeItems.length})
+                          </span>
+                        </h3>
+                      </div>
+
+                      {client.creditProfile.negativeItems.length === 0 ? (
+                        <p className="text-lux-tertiary text-xs">
+                          No derogatory items detected on file. Upload report text to parse automatically.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {client.creditProfile.negativeItems.slice(0, 5).map((item) => (
+                            <div
+                              key={item.id}
+                              className="p-3 rounded-lg bg-canvas-base border border-white/[0.07] flex items-center justify-between gap-4"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-white truncate">
+                                  {item.creditor}
+                                </div>
+                                <div className="text-[10px] font-mono text-lux-secondary uppercase mt-0.5">
+                                  {item.type.replace(/_/g, ' ')} · {item.bureau}
+                                </div>
+                              </div>
+                              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-rose-500/10 text-rose-300 border border-rose-500/25 shrink-0">
+                                Impact {item.impactScore}/5
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
-          )}
+              )}
 
           {/* Tab: Commercial Audit (5 Prompts) */}
           {tab === 'business-audit' && (
@@ -1382,11 +1479,13 @@ export function ClientDetail({ clientId, navigate }: Props) {
                 </button>
               </div>
 
-              <div className="rounded-2xl overflow-hidden border border-border-gold/30 shadow-2xl relative z-10" dangerouslySetInnerHTML={{ __html: buildAgreement(client) }} />
+              <div className="rounded-xl overflow-hidden border border-[#D4AF6A]/35 shadow-2xl relative z-10" dangerouslySetInnerHTML={{ __html: buildAgreement(client) }} />
             </div>
           )}
-        </motion.div>
-      </AnimatePresence>
+            </motion.div>
+          </AnimatePresence>
+        </div>
+      </div>
 
       {/* Configure Business Parameters Modal */}
       <AnimatePresence>

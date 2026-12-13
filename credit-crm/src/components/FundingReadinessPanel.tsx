@@ -140,32 +140,32 @@ export function FundingReadinessPanel({ client, onUpdate }: FundingReadinessPane
   }
 
   return (
-    <section className="space-y-6 rounded-2xl border border-slate-800 bg-slate-950 p-6 text-slate-100">
+    <section className="space-y-6 rounded-xl border border-white/[0.08] bg-surface-subtle p-6 text-lux-primary">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] pb-4">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10">
-            <Landmark className="h-5 w-5 text-emerald-400" />
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#D4AF6A]/35 bg-[#D4AF6A]/10">
+            <Landmark className="h-5 w-5 text-[#D4AF6A]" />
           </div>
           <div>
             <h2 className="text-lg font-semibold text-white">
               Funding Readiness &amp; Bank Stacking — {client.firstName} {client.lastName}
             </h2>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-lux-secondary">
               Tracks utilization / All-But-One (ABO), Chase 5/24 velocity, bank seasoning, and bureau pull notes
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-xs font-semibold text-white tabular-nums">
+          <span className="rounded-lg border border-[#D4AF6A]/35 bg-canvas-base px-3 py-1.5 text-xs font-mono font-semibold text-[#E4C484] tabular-nums">
             Fundability Score: {evaluation.fundabilityScore} / 100
           </span>
           <span
-            className={`rounded-full border px-3 py-1 text-xs font-semibold ${
+            className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${
               evaluation.benchmarkMet
-                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
             }`}
           >
             {evaluation.benchmarkMet ? 'Stacking Ready' : 'Optimization In Progress'}
@@ -173,7 +173,7 @@ export function FundingReadinessPanel({ client, onUpdate }: FundingReadinessPane
           <button
             type="button"
             onClick={() => setModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF6A] px-3.5 py-1.5 text-xs font-semibold text-[#08090C] transition hover:bg-[#E4C484]"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Bank / CU

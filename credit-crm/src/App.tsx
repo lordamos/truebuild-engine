@@ -5,17 +5,13 @@ import { NewClient } from './pages/NewClient';
 import { Settings } from './pages/Settings';
 import { IntakeForm } from './pages/IntakeForm';
 import { CovenantOfTransparency } from './components/CovenantOfTransparency';
-import { 
-  LayoutDashboard, 
-  UserPlus, 
-  Settings as SettingsIcon, 
-  ShieldCheck, 
-  Sparkles,
-  Zap,
+import {
+  LayoutDashboard,
+  UserPlus,
+  Settings as SettingsIcon,
+  Compass,
   Activity,
-  Layers,
-  Search,
-  Compass
+  WifiOff,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -29,6 +25,7 @@ export type Page =
 
 export default function App() {
   const [page, setPage] = useState<Page>({ name: 'dashboard' });
+  const [apiStatus, setApiStatus] = useState<'checking' | 'online' | 'offline'>('checking');
 
   // Simple hash-based routing
   useEffect(() => {
@@ -53,6 +50,24 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
+  // Verify live backend health cleanly instead of showing a synthetic indicator
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/health')
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((data) => {
+        if (!cancelled) {
+          setApiStatus(data?.status === 'healthy' ? 'online' : 'offline');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setApiStatus('offline');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const navigate = (p: Page) => {
     if (p.name === 'dashboard') window.location.hash = '#/';
     else if (p.name === 'client') window.location.hash = `#/client/${p.id}`;
@@ -62,59 +77,65 @@ export default function App() {
     setPage(p);
   };
 
-  // Intake route doesn't get the global nav
   if (page.name === 'intake') {
     return <IntakeForm token={page.token} />;
   }
 
   const navItems = [
-    { id: 'dashboard', label: 'Operations Dashboard', icon: LayoutDashboard },
-    { id: 'new-client', label: 'Client Intake', icon: UserPlus },
-    { id: 'covenant', label: 'Covenant of Transparency', icon: Compass },
-    { id: 'settings', label: 'Engine Config', icon: SettingsIcon },
+    { id: 'dashboard', label: 'Operations Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
+    { id: 'new-client', label: 'Client Intake', shortLabel: 'Intake', icon: UserPlus },
+    { id: 'covenant', label: 'Covenant of Transparency', shortLabel: 'Covenant', icon: Compass },
+    { id: 'settings', label: 'Engine Config', shortLabel: 'Config', icon: SettingsIcon },
   ];
 
   return (
-    <div className="relative min-h-screen bg-[#08080A] text-slate-100 selection:bg-amber-500/20 selection:text-amber-200 overflow-x-hidden flex flex-col">
-      {/* Dynamic Ambient Background Glows */}
-      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
-        <div className="absolute -top-32 -left-32 w-[600px] h-[600px] rounded-full bg-gradient-to-br from-amber-500/[0.07] via-indigo-600/[0.04] to-transparent blur-[120px]" />
-        <div className="absolute top-1/4 -right-32 w-[500px] h-[500px] rounded-full bg-gradient-to-bl from-indigo-500/[0.05] via-violet-600/[0.03] to-transparent blur-[120px]" />
-        <div className="absolute bottom-0 left-1/3 w-[700px] h-[400px] rounded-full bg-gradient-to-t from-emerald-500/[0.03] to-transparent blur-[140px]" />
-      </div>
+    <div className="relative min-h-screen bg-canvas-base text-lux-primary overflow-x-hidden flex flex-col">
+      {/* Subtle architectural ledger hairline grid + warm top zenith wash */}
+      <div className="pointer-events-none fixed inset-0 z-0 bg-ledger-grid opacity-80" />
+      <div
+        className="pointer-events-none fixed inset-x-0 top-0 h-72 z-0"
+        style={{
+          background:
+            'radial-gradient(ellipse 75% 60% at 50% -15%, rgba(212, 175, 106, 0.08), transparent 70%)',
+        }}
+      />
 
-      {/* Premium Glass Top Navigation Bar */}
-      <nav className="sticky top-0 z-50 bg-[#0E0E14]/80 backdrop-blur-lux border-b border-white/[0.08] px-4 md:px-8 py-3 transition-all shadow-lux-md">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
-          
-          {/* Brand & Subtitle */}
-          <button 
-            onClick={() => navigate({ name: 'dashboard' })} 
+      {/* Sovereign Header Rail */}
+      <header className="sticky top-0 z-50 border-b border-white/[0.08] bg-[#08090C]/90 backdrop-blur-lux">
+        <div className="max-w-7xl mx-auto px-4 md:px-8 h-16 flex items-center justify-between gap-4">
+          {/* Geometric Brass Monogram & Brand */}
+          <button
+            onClick={() => navigate({ name: 'dashboard' })}
             className="flex items-center gap-3.5 group text-left focus:outline-none shrink-0"
           >
-            <div className="relative w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-500/80 via-indigo-600 to-violet-600 p-[1px] shadow-lg shadow-amber-500/10 group-hover:shadow-amber-500/25 transition-all duration-300 group-hover:scale-105 flex items-center justify-center">
-              <div className="w-full h-full bg-[#0b0b10] rounded-[11px] flex items-center justify-center">
-                <Zap className="w-5 h-5 text-amber-400 fill-amber-400/20 group-hover:text-amber-300 transition-colors" />
-              </div>
+            <div className="w-9 h-9 rounded-lg border border-[#D4AF6A]/45 bg-[#101218] flex items-center justify-center shadow-lux-sm group-hover:border-[#D4AF6A] transition-colors">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M4 5.5H20M12 5.5V19M7.5 19H16.5"
+                  stroke="#D4AF6A"
+                  strokeWidth="2"
+                  strokeLinecap="square"
+                />
+                <circle cx="19" cy="18.5" r="1.5" fill="#34D399" />
+              </svg>
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <span className="font-extrabold text-base tracking-tight text-white group-hover:text-amber-200 transition-colors">
+                <span className="font-display text-2xl tracking-tight text-lux-primary leading-none group-hover:text-[#E4C484] transition-colors">
                   TrueBuild
                 </span>
-                <span className="px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-widest rounded-full bg-amber-500/15 text-[#d9b779] border border-amber-500/30">
-                  EXECUTIVE SUITE
+                <span className="px-2 py-0.5 text-[9px] font-mono font-semibold uppercase tracking-[0.16em] rounded border border-[#D4AF6A]/35 bg-[#D4AF6A]/10 text-[#D4AF6A]">
+                  Private Suite
                 </span>
               </div>
-              <div className="text-[11px] font-medium text-slate-400 flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                <span>Sumthin3lse Global · Personal Credit CRM</span>
+              <div className="text-[11px] text-lux-secondary mt-0.5 tracking-wide">
+                Sumthin3lse Global · Underwriting &amp; FCRA Ledger
               </div>
             </div>
           </button>
 
-          {/* Navigation Action Buttons with Framer Motion spring indicator */}
-          <div className="flex items-center gap-1 bg-[#12121A]/80 p-1.5 rounded-2xl border border-white/[0.08] backdrop-blur-md shadow-inner">
+          {/* Desktop Navigation with Crisp Brass Underline Rule */}
+          <nav className="hidden md:flex items-center gap-1 h-full" aria-label="Primary navigation">
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = page.name === item.id;
@@ -122,59 +143,84 @@ export default function App() {
                 <button
                   key={item.id}
                   onClick={() => navigate({ name: item.id as any })}
-                  className={`relative px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all duration-200 ${
+                  className={`relative h-full px-3.5 flex items-center gap-2 text-xs font-medium tracking-wide transition-colors ${
                     isActive
-                      ? 'text-white'
-                      : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
+                      ? 'text-[#E4C484]'
+                      : 'text-slate-400 hover:text-lux-primary'
                   }`}
                 >
+                  <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-[#D4AF6A]' : 'text-slate-500'}`} />
+                  <span>{item.label}</span>
                   {isActive && (
                     <motion.div
-                      layoutId="activeNavIndicator"
-                      className="absolute inset-0 bg-gradient-to-r from-amber-500/20 via-indigo-600/30 to-violet-600/25 border border-amber-500/40 rounded-xl shadow-lux-sm"
-                      transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+                      layoutId="activeNavUnderline"
+                      className="absolute bottom-0 left-2 right-2 h-[2px] bg-[#D4AF6A]"
+                      transition={{ type: 'spring', stiffness: 420, damping: 34 }}
                     />
                   )}
-                  <span className="relative z-10 flex items-center gap-2">
-                    <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-amber-400' : 'text-slate-400'}`} />
-                    <span>{item.label}</span>
-                  </span>
                 </button>
               );
             })}
-          </div>
+          </nav>
 
-          {/* Right Status Pill & Fast Action */}
-          <div className="hidden lg:flex items-center gap-3 shrink-0">
-            <button
-              onClick={() => navigate({ name: 'covenant' })}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500/15 via-indigo-600/15 to-amber-500/10 hover:from-amber-500/25 hover:to-indigo-600/25 border border-amber-500/30 text-[11px] font-bold text-amber-300 transition-all shadow-lux-sm hover:scale-105"
-              title="Open The Covenant of Transparency"
-            >
-              <Compass className="w-3.5 h-3.5 text-amber-400" />
-              <span>The Covenant</span>
-            </button>
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-surface-subtle/80 border border-white/[0.06] text-[11px] text-slate-300">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              <span>FCRA Telemetry Active</span>
-            </div>
+          {/* Real API Status Indicator */}
+          <div className="hidden lg:flex items-center gap-2.5 shrink-0">
+            {apiStatus === 'offline' ? (
+              <div
+                className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-[11px] font-mono text-amber-300"
+                title="Backend /api endpoints returned 404 or unreachable. Ensure Vercel Root Directory is set to credit-crm."
+              >
+                <WifiOff className="w-3.5 h-3.5 text-amber-400" />
+                <span>API Offline</span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-white/[0.08] bg-surface-subtle text-[11px] font-mono text-slate-300">
+                <Activity
+                  className={`w-3.5 h-3.5 ${
+                    apiStatus === 'online' ? 'text-emerald-400' : 'text-slate-400 animate-pulse'
+                  }`}
+                />
+                <span>{apiStatus === 'online' ? 'Engine Connected' : 'Connecting…'}</span>
+              </div>
+            )}
           </div>
-
         </div>
-      </nav>
 
-      {/* Main Content Viewport with Staggered View Transitions */}
+        {/* Mobile Navigation Strip */}
+        <nav className="flex md:hidden items-center gap-1 overflow-x-auto px-4 pb-2.5 pt-1 border-t border-white/[0.05] scrollbar-thin">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = page.name === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => navigate({ name: item.id as any })}
+                className={`px-3 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap flex items-center gap-1.5 border transition-colors ${
+                  isActive
+                    ? 'border-[#D4AF6A]/45 bg-[#D4AF6A]/10 text-[#E4C484]'
+                    : 'border-white/[0.06] bg-surface-subtle text-slate-400 hover:text-white'
+                }`}
+              >
+                <Icon className="w-3 h-3" />
+                <span>{item.shortLabel}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </header>
+
+      {/* Main Content Viewport */}
       <main className="relative z-10 flex-1 overflow-auto">
         <AnimatePresence mode="wait">
           <motion.div
             key={page.name + (page.name === 'client' ? page.id : '')}
-            initial={{ opacity: 0, y: 12, filter: 'blur(4px)' }}
-            animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-            exit={{ opacity: 0, y: -12, filter: 'blur(4px)' }}
-            transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             className="w-full h-full"
           >
-            {page.name === 'dashboard' && <Dashboard navigate={navigate} />}
+            {page.name === 'dashboard' && <Dashboard navigate={navigate} apiStatus={apiStatus} />}
             {page.name === 'client' && <ClientDetail clientId={page.id} navigate={navigate} />}
             {page.name === 'new-client' && <NewClient navigate={navigate} />}
             {page.name === 'settings' && <Settings />}

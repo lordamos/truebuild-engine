@@ -1,22 +1,24 @@
 import React, { useState } from 'react';
 import type { Page } from '../App';
-import { 
-  ArrowLeft, 
-  Check, 
-  User, 
-  Building2, 
-  CreditCard, 
-  FileCheck, 
+import {
+  ArrowLeft,
+  Check,
+  User,
+  Building2,
+  CreditCard,
+  FileCheck,
   Sparkles,
   ShieldAlert,
   Loader2,
-  ChevronRight
+  ChevronRight,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
 const API = '/api';
 
-interface Props { navigate: (p: Page) => void; }
+interface Props {
+  navigate: (p: Page) => void;
+}
 
 const STEPS = [
   { label: 'Client Identity', icon: User },
@@ -31,14 +33,30 @@ export function NewClient({ navigate }: Props) {
   const [error, setError] = useState('');
 
   const [form, setForm] = useState({
-    firstName: '', lastName: '', email: '', phone: '', address: '', city: '', state: '', zip: '',
-    companyName: '', ein: '', businessType: '', plan: 'A' as 'A' | 'B',
-    equifax: '', experian: '', transunion: '', targetScore: '750', reportText: '',
+    firstName: '',
+    lastName: '',
+    email: '',
+    phone: '',
+    address: '',
+    city: '',
+    state: '',
+    zip: '',
+    companyName: '',
+    ein: '',
+    businessType: '',
+    plan: 'A' as 'A' | 'B',
+    equifax: '',
+    experian: '',
+    transunion: '',
+    targetScore: '750',
+    reportText: '',
     notes: '',
   });
 
-  const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
-    setForm(f => ({ ...f, [k]: e.target.value }));
+  const set =
+    (k: string) =>
+    (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
+      setForm((f) => ({ ...f, [k]: e.target.value }));
 
   const canNext = () => {
     if (step === 0) return form.firstName && form.lastName && form.email && form.phone;
@@ -47,7 +65,8 @@ export function NewClient({ navigate }: Props) {
   };
 
   const submit = async () => {
-    setLoading(true); setError('');
+    setLoading(true);
+    setError('');
     try {
       const payload = {
         ...form,
@@ -63,52 +82,52 @@ export function NewClient({ navigate }: Props) {
           debtAccounts: [],
         },
       };
-      const res = await fetch(`${API}/clients`, { 
-        method: 'POST', 
-        headers: { 'Content-Type': 'application/json' }, 
-        body: JSON.stringify(payload) 
+      const res = await fetch(`${API}/clients`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
       });
       const json = await res.json();
       if (!json.success) throw new Error(json.error);
       navigate({ name: 'client', id: json.data.id });
     } catch (e: any) {
       setError(e.message ?? 'Failed to create client');
-    } finally { setLoading(false); }
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const inputCls = "w-full bg-surface-elevated/90 border border-white/[0.08] rounded-xl px-4 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-border-gold focus:ring-1 focus:ring-border-gold transition-all shadow-inner";
-  const labelCls = "block text-[10px] font-bold text-lux-secondary mb-1.5 uppercase tracking-wider";
+  const inputCls =
+    'w-full bg-canvas-base border border-white/[0.09] rounded-lg px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#D4AF6A]/65 transition-colors';
+  const labelCls =
+    'block text-[10px] font-mono font-medium text-lux-secondary mb-1.5 uppercase tracking-wider';
 
   return (
-    <div className="max-w-4xl mx-auto p-6 md:p-8">
-      {/* Header */}
-      <div className="mb-8">
-        <motion.button 
-          whileHover={{ x: -3 }}
-          onClick={() => navigate({ name: 'dashboard' })} 
-          className="inline-flex items-center gap-1.5 text-slate-400 hover:text-white text-xs font-semibold mb-4 transition-colors"
+    <div className="max-w-4xl mx-auto px-4 py-6 md:px-8 md:py-8">
+      <div className="mb-7 pb-5 border-b border-white/[0.08]">
+        <button
+          onClick={() => navigate({ name: 'dashboard' })}
+          className="inline-flex items-center gap-1.5 text-lux-secondary hover:text-white text-xs font-medium mb-4 transition-colors"
         >
-          <ArrowLeft className="w-3.5 h-3.5 text-lux-gold" />
+          <ArrowLeft className="w-3.5 h-3.5 text-[#D4AF6A]" />
           <span>Back to Operations Dashboard</span>
-        </motion.button>
-        
-        <div className="flex items-center gap-3 mb-1">
-          <div className="p-2.5 rounded-xl bg-amber-500/10 border border-border-gold text-lux-gold shadow-lux-sm">
-            <Sparkles className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold uppercase tracking-widest text-lux-gold">Intake Protocol</span>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">FCRA § 609 Docket</span>
-            </div>
-            <h1 className="text-2xl font-extrabold tracking-tight text-white mt-0.5">Guarantor Intake Engine</h1>
-          </div>
+        </button>
+
+        <div className="flex flex-wrap items-center gap-2.5 text-[11px] font-mono uppercase tracking-[0.16em] text-[#D4AF6A]">
+          <span>Intake Protocol</span>
+          <span className="text-slate-600">/</span>
+          <span className="text-slate-300">FCRA § 609 Docket</span>
         </div>
-        <p className="text-slate-400 text-xs mt-1">Register new commercial guarantor profile into autonomous tri-merge audit & dispute pipeline.</p>
+        <h1 className="font-display text-3xl md:text-4xl text-lux-primary mt-1">
+          Guarantor Intake Engine
+        </h1>
+        <p className="text-lux-secondary text-xs mt-1">
+          Register a new commercial guarantor profile into the tri-merge audit and dispute pipeline.
+        </p>
       </div>
 
-      {/* Modern Executive Stepper */}
-      <div className="p-4 rounded-2xl mb-8 bg-surface-subtle/90 backdrop-blur-lux border border-white/[0.08] shadow-lux-md lux-bevel">
+      {/* Architectural Stepper */}
+      <div className="p-4 rounded-xl mb-6 bg-surface-subtle border border-white/[0.08]">
         <div className="flex items-center justify-between">
           {STEPS.map((s, i) => {
             const Icon = s.icon;
@@ -117,24 +136,36 @@ export function NewClient({ navigate }: Props) {
             return (
               <React.Fragment key={s.label}>
                 <div className="flex items-center gap-3">
-                  <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold transition-all ${
-                    isCurrent 
-                      ? 'bg-gradient-to-tr from-amber-500 via-amber-600 to-indigo-600 text-slate-950 font-black shadow-glow-gold' 
-                      : isCompleted 
-                        ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' 
-                        : 'bg-surface-elevated border border-white/[0.06] text-slate-500'
-                  }`}>
-                    {isCompleted ? <Check className="w-4 h-4 stroke-[3]" /> : <Icon className="w-4 h-4" />}
+                  <div
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold transition-colors ${
+                      isCurrent
+                        ? 'bg-[#D4AF6A] text-[#08090C]'
+                        : isCompleted
+                        ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35'
+                        : 'bg-canvas-base border border-white/[0.08] text-slate-500'
+                    }`}
+                  >
+                    {isCompleted ? <Check className="w-4 h-4" /> : <Icon className="w-4 h-4" />}
                   </div>
                   <div className="hidden sm:block text-left">
-                    <div className="text-[9px] uppercase font-bold tracking-wider text-slate-500">Stage 0{i + 1}</div>
-                    <div className={`text-xs font-bold ${isCurrent ? 'text-white' : 'text-slate-400'}`}>{s.label}</div>
+                    <div className="text-[9px] font-mono uppercase tracking-wider text-lux-tertiary">
+                      Stage 0{i + 1}
+                    </div>
+                    <div
+                      className={`text-xs font-semibold ${
+                        isCurrent ? 'text-[#E4C484]' : 'text-slate-400'
+                      }`}
+                    >
+                      {s.label}
+                    </div>
                   </div>
                 </div>
                 {i < STEPS.length - 1 && (
-                  <div className={`flex-1 h-0.5 mx-3 rounded-full transition-colors ${
-                    i < step ? 'bg-gradient-to-r from-emerald-500 via-amber-500 to-indigo-500' : 'bg-surface-elevated'
-                  }`} />
+                  <div
+                    className={`flex-1 h-[1px] mx-3 ${
+                      i < step ? 'bg-[#D4AF6A]/60' : 'bg-white/[0.08]'
+                    }`}
+                  />
                 )}
               </React.Fragment>
             );
@@ -142,97 +173,162 @@ export function NewClient({ navigate }: Props) {
         </div>
       </div>
 
-      {/* Step Container Card */}
-      <div className="rounded-2xl p-6 md:p-8 space-y-6 bg-surface-subtle/90 backdrop-blur-lux border border-white/[0.08] shadow-lux-lg lux-bevel">
+      {/* Step Container */}
+      <div className="rounded-xl p-6 md:p-8 space-y-6 bg-surface-subtle border border-white/[0.08] shadow-lux-md">
         <AnimatePresence mode="wait">
           <motion.div
             key={step}
-            initial={{ opacity: 0, x: 12 }}
+            initial={{ opacity: 0, x: 10 }}
             animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: -12 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            exit={{ opacity: 0, x: -10 }}
+            transition={{ duration: 0.18 }}
             className="space-y-5"
           >
-            {/* Step 0: Contact Info */}
             {step === 0 && (
               <>
-                <div className="border-b border-border-hairline pb-4 mb-4">
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-lux-gold">Stage 01</span>
-                  <h2 className="text-base font-bold text-white tracking-wide mt-0.5">Personal Identity & Guarantor Record</h2>
-                  <p className="text-slate-400 text-xs mt-0.5">Mandatory identity fields for FCRA § 609 certified dispute dispatch.</p>
+                <div className="border-b border-white/[0.07] pb-3.5">
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-[#D4AF6A]">
+                    Stage 01
+                  </span>
+                  <h2 className="text-base font-semibold text-white mt-0.5">
+                    Personal Identity &amp; Guarantor Record
+                  </h2>
+                  <p className="text-lux-secondary text-xs mt-0.5">
+                    Mandatory identity fields for FCRA § 609 certified dispute dispatch.
+                  </p>
                 </div>
-                
-                <div className="grid grid-cols-2 gap-4">
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className={labelCls}>Legal First Name *</label>
-                    <input className={inputCls} placeholder="John" value={form.firstName} onChange={set('firstName')} />
+                    <input
+                      className={inputCls}
+                      placeholder="John"
+                      value={form.firstName}
+                      onChange={set('firstName')}
+                    />
                   </div>
                   <div>
                     <label className={labelCls}>Legal Last Name *</label>
-                    <input className={inputCls} placeholder="Smith" value={form.lastName} onChange={set('lastName')} />
+                    <input
+                      className={inputCls}
+                      placeholder="Smith"
+                      value={form.lastName}
+                      onChange={set('lastName')}
+                    />
                   </div>
                 </div>
-                
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className={labelCls}>Direct Email Address *</label>
-                    <input type="email" className={inputCls} placeholder="john@domain.com" value={form.email} onChange={set('email')} />
+                    <input
+                      type="email"
+                      className={inputCls}
+                      placeholder="john@domain.com"
+                      value={form.email}
+                      onChange={set('email')}
+                    />
                   </div>
                   <div>
                     <label className={labelCls}>Guarantor Phone *</label>
-                    <input className={inputCls} placeholder="(321) 555-0100" value={form.phone} onChange={set('phone')} />
+                    <input
+                      className={inputCls}
+                      placeholder="(321) 555-0100"
+                      value={form.phone}
+                      onChange={set('phone')}
+                    />
                   </div>
                 </div>
 
                 <div>
                   <label className={labelCls}>Residential Street Address</label>
-                  <input className={inputCls} placeholder="123 Ocean Palm Drive" value={form.address} onChange={set('address')} />
+                  <input
+                    className={inputCls}
+                    placeholder="123 Ocean Palm Drive"
+                    value={form.address}
+                    onChange={set('address')}
+                  />
                 </div>
 
                 <div className="grid grid-cols-3 gap-3">
                   <div>
                     <label className={labelCls}>City</label>
-                    <input className={inputCls} placeholder="Palm Bay" value={form.city} onChange={set('city')} />
+                    <input
+                      className={inputCls}
+                      placeholder="Palm Bay"
+                      value={form.city}
+                      onChange={set('city')}
+                    />
                   </div>
                   <div>
                     <label className={labelCls}>State</label>
-                    <input className={inputCls} placeholder="FL" value={form.state} onChange={set('state')} />
+                    <input
+                      className={inputCls}
+                      placeholder="FL"
+                      value={form.state}
+                      onChange={set('state')}
+                    />
                   </div>
                   <div>
                     <label className={labelCls}>ZIP Code</label>
-                    <input className={inputCls} placeholder="32905" value={form.zip} onChange={set('zip')} />
+                    <input
+                      className={inputCls}
+                      placeholder="32905"
+                      value={form.zip}
+                      onChange={set('zip')}
+                    />
                   </div>
                 </div>
               </>
             )}
 
-            {/* Step 1: Business & Program Plan */}
             {step === 1 && (
               <>
-                <div className="border-b border-border-hairline pb-4 mb-4">
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-lux-gold">Stage 02</span>
-                  <h2 className="text-base font-bold text-white tracking-wide mt-0.5">Commercial Entity & Underwriting Tier</h2>
-                  <p className="text-slate-400 text-xs mt-0.5">Associated business entity and service agreement compensation schedule.</p>
+                <div className="border-b border-white/[0.07] pb-3.5">
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-[#D4AF6A]">
+                    Stage 02
+                  </span>
+                  <h2 className="text-base font-semibold text-white mt-0.5">
+                    Commercial Entity &amp; Underwriting Tier
+                  </h2>
+                  <p className="text-lux-secondary text-xs mt-0.5">
+                    Associated business entity and service agreement schedule.
+                  </p>
                 </div>
 
                 <div>
                   <label className={labelCls}>Commercial Entity Name *</label>
-                  <input className={inputCls} placeholder="Apex Ventures LLC" value={form.companyName} onChange={set('companyName')} />
+                  <input
+                    className={inputCls}
+                    placeholder="Apex Ventures LLC"
+                    value={form.companyName}
+                    onChange={set('companyName')}
+                  />
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className={labelCls}>Federal EIN</label>
-                    <input className={inputCls} placeholder="XX-XXXXXXX" value={form.ein} onChange={set('ein')} />
+                    <input
+                      className={inputCls}
+                      placeholder="XX-XXXXXXX"
+                      value={form.ein}
+                      onChange={set('ein')}
+                    />
                   </div>
                   <div>
                     <label className={labelCls}>Entity Structure</label>
-                    <select className={inputCls} value={form.businessType} onChange={set('businessType')}>
-                      <option value="" className="bg-[#12121A]">Select Structure</option>
-                      <option value="LLC" className="bg-[#12121A]">Limited Liability Company (LLC)</option>
-                      <option value="C-Corp" className="bg-[#12121A]">C-Corporation</option>
-                      <option value="S-Corp" className="bg-[#12121A]">S-Corporation</option>
-                      <option value="Sole Proprietor" className="bg-[#12121A]">Sole Proprietorship</option>
+                    <select
+                      className={inputCls}
+                      value={form.businessType}
+                      onChange={set('businessType')}
+                    >
+                      <option value="">Select Structure</option>
+                      <option value="LLC">Limited Liability Company (LLC)</option>
+                      <option value="C-Corp">C-Corporation</option>
+                      <option value="S-Corp">S-Corporation</option>
+                      <option value="Sole Proprietor">Sole Proprietorship</option>
                     </select>
                   </div>
                 </div>
@@ -240,114 +336,169 @@ export function NewClient({ navigate }: Props) {
                 <div>
                   <label className={labelCls}>Engagement Plan Tier *</label>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-2">
-                    <motion.button
-                      whileHover={{ scale: 1.02 }}
-                      whileTap={{ scale: 0.98 }}
+                    <button
                       type="button"
-                      onClick={() => setForm(f => ({ ...f, plan: 'A' }))}
-                      className={`p-5 rounded-2xl text-left border transition-all ${
+                      onClick={() => setForm((f) => ({ ...f, plan: 'A' }))}
+                      className={`p-5 rounded-xl text-left border transition-colors ${
                         form.plan === 'A'
-                          ? 'border-border-gold bg-amber-500/10 shadow-glow-gold'
-                          : 'border-white/[0.08] bg-surface-elevated/70 hover:border-slate-700'
+                          ? 'border-[#D4AF6A] bg-[#D4AF6A]/10'
+                          : 'border-white/[0.08] bg-canvas-base hover:border-white/[0.2]'
                       }`}
                     >
                       <div className="flex items-center justify-between mb-1">
-                        <span className="font-bold text-sm text-white">Tier A: Standard Retainer</span>
-                        <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-amber-500/20 text-lux-gold border border-border-gold">$1,250 Total</span>
+                        <span className="font-semibold text-sm text-white">
+                          Tier A: Standard Retainer
+                        </span>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#D4AF6A]/15 text-[#E4C484] border border-[#D4AF6A]/35">
+                          $1,250 Total
+                        </span>
                       </div>
-                      <div className="text-[11px] text-slate-300 mt-2 font-medium">$250 Initial Retainer + $1,000 on First Facility Approval</div>
-                      <div className="text-[10px] text-lux-tertiary mt-1">Recommended for expedited 30-day bureaus</div>
-                    </motion.button>
+                      <div className="text-xs text-slate-300 mt-2">
+                        $250 Initial Retainer + $1,000 on First Facility Approval
+                      </div>
+                      <div className="text-[11px] text-lux-tertiary mt-1">
+                        Recommended for expedited 30-day bureaus
+                      </div>
+                    </button>
 
-                    <motion.button
-                      whileHover={{ scale: 1.02 }}
-                      whileTap={{ scale: 0.98 }}
+                    <button
                       type="button"
-                      onClick={() => setForm(f => ({ ...f, plan: 'B' }))}
-                      className={`p-5 rounded-2xl text-left border transition-all ${
+                      onClick={() => setForm((f) => ({ ...f, plan: 'B' }))}
+                      className={`p-5 rounded-xl text-left border transition-colors ${
                         form.plan === 'B'
-                          ? 'border-indigo-500 bg-indigo-500/15 shadow-glow-indigo'
-                          : 'border-white/[0.08] bg-surface-elevated/70 hover:border-slate-700'
+                          ? 'border-emerald-400 bg-emerald-500/10'
+                          : 'border-white/[0.08] bg-canvas-base hover:border-white/[0.2]'
                       }`}
                     >
                       <div className="flex items-center justify-between mb-1">
-                        <span className="font-bold text-sm text-white">Tier B: Deferred Success</span>
-                        <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">$1,500 Total</span>
+                        <span className="font-semibold text-sm text-white">
+                          Tier B: Deferred Success
+                        </span>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
+                          $1,500 Total
+                        </span>
                       </div>
-                      <div className="text-[11px] text-slate-300 mt-2 font-medium">$0 Upfront Retainer + $1,500 100% Deferred on Approval</div>
-                      <div className="text-[10px] text-lux-tertiary mt-1">Performance-contingent acceleration</div>
-                    </motion.button>
+                      <div className="text-xs text-slate-300 mt-2">
+                        $0 Upfront Retainer + $1,500 100% Deferred on Approval
+                      </div>
+                      <div className="text-[11px] text-lux-tertiary mt-1">
+                        Performance-contingent acceleration
+                      </div>
+                    </button>
                   </div>
                 </div>
               </>
             )}
 
-            {/* Step 2: Tri-Merge Credit Profile */}
             {step === 2 && (
               <>
-                <div className="border-b border-border-hairline pb-4 mb-4">
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-lux-gold">Stage 03</span>
-                  <h2 className="text-base font-bold text-white tracking-wide mt-0.5">Tri-Merge Bureau Audit Input</h2>
-                  <p className="text-slate-400 text-xs mt-0.5">Input starting bureau scores and raw report string for autonomous regex extraction.</p>
+                <div className="border-b border-white/[0.07] pb-3.5">
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-[#D4AF6A]">
+                    Stage 03
+                  </span>
+                  <h2 className="text-base font-semibold text-white mt-0.5">
+                    Tri-Merge Bureau Audit Input
+                  </h2>
+                  <p className="text-lux-secondary text-xs mt-0.5">
+                    Input starting bureau scores and raw report dump for automated parsing.
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-3 gap-3">
-                  <div className="p-3 rounded-xl bg-surface-elevated/80 border border-white/[0.06]">
+                  <div className="p-3 rounded-lg bg-canvas-base border border-white/[0.07]">
                     <label className={labelCls}>Equifax (EFX)</label>
-                    <input type="number" className={inputCls} placeholder="640" value={form.equifax} onChange={set('equifax')} />
+                    <input
+                      type="number"
+                      className={inputCls}
+                      placeholder="640"
+                      value={form.equifax}
+                      onChange={set('equifax')}
+                    />
                   </div>
-                  <div className="p-3 rounded-xl bg-surface-elevated/80 border border-white/[0.06]">
+                  <div className="p-3 rounded-lg bg-canvas-base border border-white/[0.07]">
                     <label className={labelCls}>Experian (EXP)</label>
-                    <input type="number" className={inputCls} placeholder="655" value={form.experian} onChange={set('experian')} />
+                    <input
+                      type="number"
+                      className={inputCls}
+                      placeholder="655"
+                      value={form.experian}
+                      onChange={set('experian')}
+                    />
                   </div>
-                  <div className="p-3 rounded-xl bg-surface-elevated/80 border border-white/[0.06]">
+                  <div className="p-3 rounded-lg bg-canvas-base border border-white/[0.07]">
                     <label className={labelCls}>TransUnion (TU)</label>
-                    <input type="number" className={inputCls} placeholder="635" value={form.transunion} onChange={set('transunion')} />
+                    <input
+                      type="number"
+                      className={inputCls}
+                      placeholder="635"
+                      value={form.transunion}
+                      onChange={set('transunion')}
+                    />
                   </div>
                 </div>
 
                 <div>
-                  <label className={labelCls}>Raw Tri-Merge Report Text (IdentityIQ / SmartCredit / Experian dump)</label>
-                  <textarea 
-                    rows={5} 
-                    className={`${inputCls} font-mono text-[11px]`} 
-                    placeholder="Paste entire text dump from credit monitoring report here. Autonomous regex engine will extract collections, charge-offs, late marks, and inquiries automatically." 
-                    value={form.reportText} 
-                    onChange={set('reportText')} 
+                  <label className={labelCls}>
+                    Raw Tri-Merge Report Text (IdentityIQ / SmartCredit / Experian dump)
+                  </label>
+                  <textarea
+                    rows={5}
+                    className={`${inputCls} font-mono text-[11px]`}
+                    placeholder="Paste entire text dump from credit monitoring report here. Automated parser extracts collections, charge-offs, late marks, and inquiries."
+                    value={form.reportText}
+                    onChange={set('reportText')}
                   />
                 </div>
               </>
             )}
 
-            {/* Step 3: Review & Activate */}
             {step === 3 && (
               <>
-                <div className="border-b border-border-hairline pb-4 mb-4">
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-lux-gold">Stage 04</span>
-                  <h2 className="text-base font-bold text-white tracking-wide mt-0.5">Executive Underwriting Brief</h2>
-                  <p className="text-slate-400 text-xs mt-0.5">Verify guarantor identity parameters prior to database commitment and contract issuance.</p>
+                <div className="border-b border-white/[0.07] pb-3.5">
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-[#D4AF6A]">
+                    Stage 04
+                  </span>
+                  <h2 className="text-base font-semibold text-white mt-0.5">
+                    Executive Underwriting Brief
+                  </h2>
+                  <p className="text-lux-secondary text-xs mt-0.5">
+                    Verify guarantor identity parameters prior to creating the client dossier.
+                  </p>
                 </div>
 
-                <div className="p-5 rounded-2xl bg-surface-elevated/90 border border-border-gold shadow-lux-sm space-y-3 text-xs">
-                  <div className="flex justify-between py-1.5 border-b border-border-hairline">
+                <div className="p-5 rounded-xl bg-canvas-base border border-[#D4AF6A]/35 space-y-3 text-xs">
+                  <div className="flex justify-between py-1.5 border-b border-white/[0.06]">
                     <span className="text-lux-secondary">Guarantor Principal:</span>
-                    <span className="font-bold text-white">{form.firstName} {form.lastName}</span>
+                    <span className="font-semibold text-white">
+                      {form.firstName} {form.lastName}
+                    </span>
                   </div>
-                  <div className="flex justify-between py-1.5 border-b border-border-hairline">
+                  <div className="flex justify-between py-1.5 border-b border-white/[0.06]">
                     <span className="text-lux-secondary">Corporate Entity:</span>
-                    <span className="font-bold text-lux-gold">{form.companyName || 'Private Asset File'}</span>
+                    <span className="font-semibold text-[#E4C484]">
+                      {form.companyName || 'Private Asset File'}
+                    </span>
                   </div>
-                  <div className="flex justify-between py-1.5 border-b border-border-hairline">
+                  <div className="flex justify-between py-1.5 border-b border-white/[0.06]">
                     <span className="text-lux-secondary">Verified Email:</span>
-                    <span className="font-bold text-white font-mono">{form.email}</span>
+                    <span className="font-mono text-white">{form.email}</span>
                   </div>
-                  <div className="flex justify-between py-1.5 border-b border-border-hairline">
+                  <div className="flex justify-between py-1.5 border-b border-white/[0.06]">
                     <span className="text-lux-secondary">Underwriting Agreement:</span>
-                    <span className="font-bold text-lux-gold">Tier {form.plan} ({form.plan === 'A' ? '$1,250 Retainer Accord' : '$1,500 Performance Accord'})</span>
+                    <span className="font-semibold text-[#E4C484]">
+                      Tier {form.plan} (
+                      {form.plan === 'A'
+                        ? '$1,250 Retainer Accord'
+                        : '$1,500 Performance Accord'}
+                      )
+                    </span>
                   </div>
                   <div className="flex justify-between py-1.5">
                     <span className="text-lux-secondary">Bureau Baseline:</span>
-                    <span className="font-bold text-emerald-400 font-mono">EQ: {form.equifax || 'Pending'} · EX: {form.experian || 'Pending'} · TU: {form.transunion || 'Pending'}</span>
+                    <span className="font-mono text-emerald-400 tabular-nums">
+                      EQ: {form.equifax || 'Pending'} · EX: {form.experian || 'Pending'} · TU:{' '}
+                      {form.transunion || 'Pending'}
+                    </span>
                   </div>
                 </div>
               </>
@@ -355,52 +506,50 @@ export function NewClient({ navigate }: Props) {
           </motion.div>
         </AnimatePresence>
 
-        {/* Error message */}
         {error && (
-          <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+          <div className="p-3.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>
         )}
 
-        {/* Navigation Actions */}
-        <div className="flex items-center justify-between pt-4 border-t border-border-hairline">
+        <div className="flex items-center justify-between pt-4 border-t border-white/[0.07]">
           {step > 0 ? (
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
+            <button
               type="button"
-              onClick={() => setStep(s => s - 1)}
-              className="px-4 py-2.5 rounded-xl bg-surface-elevated border border-white/[0.08] text-slate-300 hover:text-white text-xs font-semibold transition-all hover:bg-slate-800"
+              onClick={() => setStep((s) => s - 1)}
+              className="px-4 py-2 rounded-lg bg-canvas-base border border-white/[0.1] text-slate-300 hover:text-white text-xs font-medium transition-colors"
             >
               Previous Stage
-            </motion.button>
-          ) : <div />}
+            </button>
+          ) : (
+            <div />
+          )}
 
           {step < STEPS.length - 1 ? (
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
+            <button
               type="button"
               disabled={!canNext()}
-              onClick={() => setStep(s => s + 1)}
-              className="flex items-center gap-1.5 px-6 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 text-xs font-extrabold shadow-lux-md shadow-amber-500/20 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              onClick={() => setStep((s) => s + 1)}
+              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg bg-[#D4AF6A] hover:bg-[#E4C484] text-[#08090C] text-xs font-semibold transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <span>Continue Stage</span>
               <ChevronRight className="w-3.5 h-3.5" />
-            </motion.button>
+            </button>
           ) : (
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
+            <button
               type="button"
               disabled={loading}
               onClick={submit}
-              className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 via-emerald-600 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 text-xs font-black shadow-glow-emerald transition-all disabled:opacity-50"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#08090C] text-xs font-bold transition-colors disabled:opacity-50"
             >
-              {loading ? <Loader2 className="w-4 h-4 animate-spin text-slate-950" /> : <Sparkles className="w-4 h-4 text-slate-950" />}
-              <span>Commit & Launch File</span>
-            </motion.button>
+              {loading ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Sparkles className="w-4 h-4" />
+              )}
+              <span>Commit &amp; Launch File</span>
+            </button>
           )}
         </div>
       </div>

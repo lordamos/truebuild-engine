@@ -24,11 +24,11 @@ export function TacticPlaybookChecklist({
 
   return (
     <div
-      className={`rounded-xl border border-purple-500/30 bg-purple-950/20 p-4 text-xs ${className}`.trim()}
+      className={`rounded-xl border border-[#D4AF6A]/35 bg-[#D4AF6A]/[0.05] p-4 text-xs ${className}`.trim()}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="font-semibold text-purple-200">{playbook.summary}</p>
-        <span className="text-[11px] font-medium text-purple-300 tabular-nums">
+        <p className="font-semibold text-[#E4C484]">{playbook.summary}</p>
+        <span className="font-mono text-[11px] font-medium text-[#D4AF6A] tabular-nums">
           {readyCount} / {playbook.checklist.length} ready
         </span>
       </div>
@@ -40,15 +40,15 @@ export function TacticPlaybookChecklist({
               key={step}
               className={`flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-1.5 transition ${
                 isChecked
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
-                  : 'border-slate-800/80 bg-slate-950/60 text-slate-300 hover:border-slate-700'
+                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                  : 'border-white/[0.08] bg-canvas-base text-slate-300 hover:border-[#D4AF6A]/40'
               }`}
             >
               <input
                 type="checkbox"
                 checked={isChecked}
                 onChange={() => onToggleStep(angle, step)}
-                className="mt-0.5 rounded border-slate-600 bg-slate-900 text-emerald-500"
+                className="mt-0.5 rounded border-white/20 bg-surface-subtle text-emerald-500"
               />
               <span className={isChecked ? 'line-through opacity-80' : ''}>{step}</span>
             </label>

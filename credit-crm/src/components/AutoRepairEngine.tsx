@@ -61,11 +61,15 @@ export function AutoRepairEngine({ client, onComplete, onNavigateToFcra }: Props
   return (
     <div className="space-y-4">
       {/* Header */}
-      <div className="flex items-center gap-3">
-        <div className="w-10 h-10 rounded-full bg-purple-600 flex items-center justify-center text-xl">🤖</div>
+      <div className="flex items-center gap-3 border-b border-white/[0.07] pb-4">
+        <div className="w-10 h-10 rounded-lg border border-[#D4AF6A]/40 bg-[#D4AF6A]/10 flex items-center justify-center text-sm font-mono font-bold text-[#E4C484]">
+          AI
+        </div>
         <div>
-          <h2 className="text-lg font-bold text-white">Automated Credit Repair Engine</h2>
-          <p className="text-slate-400 text-sm">Paste the credit report → AI parses → 8 agents run → letters generated. Zero manual work.</p>
+          <h2 className="text-base font-semibold text-white">Automated Credit Repair Engine</h2>
+          <p className="text-lux-secondary text-xs">
+            Paste credit report dump → structured parser → 8 strategy engines → tailored dispute letters
+          </p>
         </div>
       </div>
 

@@ -544,6 +544,7 @@ def serve_dashboard():
   .view-section{display:none}.view-section.active{display:block;animation:fadeIn .3s}
   @keyframes fadeIn{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
   .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.75);display:flex;align-items:center;justify-content:center;z-index:50}
+  .hidden{display:none!important}
   .modal-box{background:#0f172a;border:1px solid #1e293b;border-radius:1rem;padding:2rem;width:100%;max-width:420px}
 </style>
 </head>

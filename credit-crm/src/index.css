@@ -2,100 +2,144 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Surface Elevation & Border Tokens */
 :root {
-  /* Hairline highlight along top edge to mimic beveling */
-  --lux-inner-bevel: inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
-
-  /* Subtle backdrops */
-  --lux-glass-blur: blur(16px);
-  --lux-surface-glass: rgba(17, 17, 21, 0.72);
-
-  /* Elevation Shadows */
-  --lux-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.4);
-  --lux-shadow-md: 0 8px 24px -4px rgba(0, 0, 0, 0.6), var(--lux-inner-bevel);
-  --lux-shadow-lg: 0 16px 40px -8px rgba(0, 0, 0, 0.8), var(--lux-inner-bevel);
-
-  /* Metallic Radial Glows */
-  --lux-glow-gold: 0 0 32px -4px rgba(217, 183, 121, 0.18);
-  --lux-glow-indigo: 0 0 32px -4px rgba(99, 102, 241, 0.22);
+  --ledger-bevel: inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
+  --ledger-surface: rgba(15, 17, 23, 0.88);
+  --ledger-elevated: rgba(21, 24, 33, 0.94);
+  --ledger-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --ledger-shadow-md: 0 10px 28px -8px rgba(0, 0, 0, 0.65), var(--ledger-bevel);
+  --ledger-shadow-lg: 0 20px 44px -12px rgba(0, 0, 0, 0.78), var(--ledger-bevel);
+  --brass-glow: 0 0 26px -6px rgba(212, 175, 106, 0.22);
 }
 
 @layer base {
-  body {
-    @apply bg-slate-950 text-slate-100 antialiased selection:bg-indigo-500/30 selection:text-indigo-200;
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  html {
+    background-color: #08090C;
+    color-scheme: dark;
   }
-  * { box-sizing: border-box; }
+
+  body {
+    @apply bg-canvas-base text-lux-primary antialiased selection:bg-[#D4AF6A]/25 selection:text-[#F3F1EC];
+    font-family: 'DM Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  * {
+    box-sizing: border-box;
+  }
 }
 
 @layer utilities {
-  /* Glassmorphism surfaces enhanced with Luxury Elevation Tokens */
-  .glass-panel {
-    background: var(--lux-surface-glass);
-    backdrop-filter: var(--lux-glass-blur);
-    -webkit-backdrop-filter: var(--lux-glass-blur);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: var(--lux-shadow-md);
-  }
-  
-  .glass-card {
-    background: linear-gradient(145deg, rgba(26, 26, 34, 0.7), rgba(15, 15, 20, 0.85));
-    backdrop-filter: var(--lux-glass-blur);
-    -webkit-backdrop-filter: var(--lux-glass-blur);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    box-shadow: var(--lux-shadow-md);
+  /* Architectural Ledger Hairline Grid Backdrop */
+  .bg-ledger-grid {
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.024) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.024) 1px, transparent 1px);
+    background-size: 48px 48px;
   }
 
-  .glass-card-hover {
-    transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-  }
-  .glass-card-hover:hover {
-    border-color: rgba(99, 102, 241, 0.35);
-    transform: translateY(-2px);
-    box-shadow: var(--lux-shadow-lg), var(--lux-glow-indigo);
+  .glass-panel,
+  .ledger-panel {
+    background: var(--ledger-surface);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    box-shadow: var(--ledger-shadow-md);
   }
 
-  /* Luxury utility classes */
+  .glass-card,
+  .ledger-card {
+    background: linear-gradient(180deg, rgba(21, 24, 33, 0.9), rgba(13, 15, 20, 0.96));
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    box-shadow: var(--ledger-shadow-md);
+  }
+
+  .glass-card-hover,
+  .ledger-card-hover {
+    transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+  }
+  .glass-card-hover:hover,
+  .ledger-card-hover:hover {
+    border-color: rgba(212, 175, 106, 0.34);
+    transform: translateY(-1px);
+    box-shadow: var(--ledger-shadow-lg), var(--brass-glow);
+  }
+
   .lux-bevel {
-    box-shadow: var(--lux-inner-bevel);
+    box-shadow: var(--ledger-bevel);
   }
   .lux-shadow-sm {
-    box-shadow: var(--lux-shadow-sm);
+    box-shadow: var(--ledger-shadow-sm);
   }
   .lux-shadow-md {
-    box-shadow: var(--lux-shadow-md);
+    box-shadow: var(--ledger-shadow-md);
   }
   .lux-shadow-lg {
-    box-shadow: var(--lux-shadow-lg);
+    box-shadow: var(--ledger-shadow-lg);
   }
 
-  .glow-indigo {
-    box-shadow: var(--lux-glow-indigo);
-  }
   .glow-gold {
-    box-shadow: var(--lux-glow-gold);
+    box-shadow: var(--brass-glow);
   }
   .glow-emerald {
-    box-shadow: 0 0 32px -4px rgba(16, 185, 129, 0.22);
+    box-shadow: 0 0 24px -6px rgba(52, 211, 153, 0.22);
   }
 
-  .scrollbar-thin::-webkit-scrollbar { width: 5px; height: 5px; }
-  .scrollbar-thin::-webkit-scrollbar-track { @apply bg-slate-950; }
-  .scrollbar-thin::-webkit-scrollbar-thumb { @apply bg-slate-700/60 rounded-full hover:bg-slate-600; }
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .scrollbar-thin::-webkit-scrollbar-track {
+    background: #08090C;
+  }
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.14);
+    border-radius: 9999px;
+  }
+  .scrollbar-thin::-webkit-scrollbar-thumb:hover {
+    background: rgba(212, 175, 106, 0.45);
+  }
 
-  .prose-crm { @apply text-sm text-slate-300 leading-relaxed; }
-  .prose-crm h1 { @apply text-xl font-bold text-white mb-4 mt-6 tracking-tight; }
-  .prose-crm h2 { @apply text-lg font-semibold text-indigo-300 mb-3 mt-5; }
-  .prose-crm h3 { @apply text-base font-semibold text-slate-200 mb-2 mt-4; }
-  .prose-crm p { @apply mb-3 text-slate-300; }
-  .prose-crm ul { @apply list-disc pl-5 mb-3 space-y-1 text-slate-300; }
-  .prose-crm li { @apply text-slate-300; }
-  .prose-crm strong { @apply text-white font-semibold; }
-  .prose-crm table { @apply w-full text-sm mb-4 border-collapse; }
-  .prose-crm th { @apply bg-slate-900/90 text-slate-300 font-semibold px-3 py-2 text-left border border-slate-800; }
-  .prose-crm td { @apply px-3 py-2 border border-slate-900 text-slate-300; }
-  .prose-crm code { @apply bg-slate-800/80 text-indigo-300 px-1.5 py-0.5 rounded text-xs border border-indigo-500/20; }
-  .prose-crm hr { @apply border-slate-800/80 my-4; }
-  .prose-crm blockquote { @apply border-l-4 border-indigo-500 pl-4 text-slate-400 italic my-3 bg-indigo-500/5 py-2 rounded-r; }
+  .prose-crm {
+    @apply text-sm text-slate-300 leading-relaxed;
+  }
+  .prose-crm h1 {
+    @apply font-display text-2xl text-lux-primary mb-4 mt-6 tracking-normal;
+  }
+  .prose-crm h2 {
+    @apply text-base font-semibold text-[#D4AF6A] mb-3 mt-5 tracking-tight;
+  }
+  .prose-crm h3 {
+    @apply text-sm font-semibold text-white mb-2 mt-4;
+  }
+  .prose-crm p {
+    @apply mb-3 text-slate-300;
+  }
+  .prose-crm ul {
+    @apply list-disc pl-5 mb-3 space-y-1 text-slate-300;
+  }
+  .prose-crm li {
+    @apply text-slate-300;
+  }
+  .prose-crm strong {
+    @apply text-white font-semibold;
+  }
+  .prose-crm table {
+    @apply w-full text-sm mb-4 border-collapse;
+  }
+  .prose-crm th {
+    @apply bg-[#0A0B0F] text-[#D4AF6A] font-semibold px-3 py-2 text-left border border-white/[0.08];
+  }
+  .prose-crm td {
+    @apply px-3 py-2 border border-white/[0.06] text-slate-300;
+  }
+  .prose-crm code {
+    @apply bg-[#0A0B0F] text-[#E4C484] px-1.5 py-0.5 rounded text-xs font-mono border border-[#D4AF6A]/25;
+  }
+  .prose-crm hr {
+    @apply border-white/[0.08] my-4;
+  }
+  .prose-crm blockquote {
+    @apply border-l-2 border-[#D4AF6A] pl-4 text-slate-300 italic my-3 bg-[#D4AF6A]/[0.04] py-2 rounded-r;
+  }
 }

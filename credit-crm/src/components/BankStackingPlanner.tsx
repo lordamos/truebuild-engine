@@ -61,13 +61,16 @@ export function BankStackingPlanner({
   }, [accounts, bankRelationships]);
 
   return (
-    <section className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/40 p-5 text-slate-100">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
+    <section className="space-y-4 rounded-xl border border-white/[0.08] bg-surface-subtle p-5 text-lux-primary">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] pb-4">
         <div>
-          <h3 className="text-base font-semibold text-white">
+          <span className="text-[10px] font-mono uppercase tracking-[0.14em] text-[#D4AF6A]">
+            Capital Allocation Sequence
+          </span>
+          <h3 className="text-base font-semibold text-white mt-0.5">
             Multi-Bank Stacking Sequence Planner
           </h3>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-lux-secondary">
             Order of operations for 5/24 velocity, bank seasoning (3–6+ mos / 5+ products), and multi-lender stacking
           </p>
         </div>
@@ -76,7 +79,7 @@ export function BankStackingPlanner({
           <button
             type="button"
             onClick={onOpenAddBank}
-            className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/25"
+            className="rounded-lg border border-[#D4AF6A]/40 bg-[#D4AF6A]/10 px-3 py-1.5 text-xs font-semibold text-[#E4C484] transition hover:bg-[#D4AF6A] hover:text-[#08090C]"
           >
             + Log Bank Relationship
           </button>
@@ -84,7 +87,7 @@ export function BankStackingPlanner({
       </div>
 
       <div className="grid gap-3 sm:grid-cols-3">
-        <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5">
+        <div className="rounded-lg border border-white/[0.07] bg-canvas-base p-3.5">
           <span className="text-[11px] text-slate-400">24-Month Revolving Count (5/24)</span>
           <p className="mt-1 text-xl font-bold text-white tabular-nums">
             {metrics.revolving24m} / 5{' '}

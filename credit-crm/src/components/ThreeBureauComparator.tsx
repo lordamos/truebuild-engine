@@ -29,30 +29,33 @@ export function ThreeBureauComparator({
   );
 
   return (
-    <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-950 p-5 text-slate-100">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
+    <section className="space-y-4 rounded-xl border border-white/[0.08] bg-surface-subtle p-5 text-lux-primary">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] pb-4">
         <div>
-          <h2 className="text-lg font-semibold text-white">
+          <span className="text-[10px] font-mono uppercase tracking-[0.14em] text-[#D4AF6A]">
+            Tri-Merge Audit Matrix
+          </span>
+          <h2 className="text-base font-semibold text-white mt-0.5">
             3-Bureau Tradeline Discrepancy Comparator
           </h2>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-lux-secondary">
             Side-by-side comparison across Equifax, Experian, and TransUnion for balances, limits, dates, DOFD, and statuses
           </p>
         </div>
 
-        <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-slate-200">
+        <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-white/[0.09] bg-canvas-base px-3 py-1.5 text-xs text-slate-200">
           <input
             type="checkbox"
             checked={onlyDiscrepant}
             onChange={(e) => setOnlyDiscrepant(e.target.checked)}
-            className="rounded border-slate-600 bg-slate-950 text-emerald-500"
+            className="rounded border-white/20 bg-surface-subtle text-[#D4AF6A]"
           />
           <span>Show only accounts with mismatches ({grouped.length})</span>
         </label>
       </div>
 
       {grouped.length === 0 && (
-        <p className="rounded-lg border border-slate-800 bg-slate-900/50 p-4 text-xs text-slate-400">
+        <p className="rounded-lg border border-white/[0.07] bg-canvas-base p-4 text-xs text-lux-secondary">
           No 3-bureau tradeline mismatches found for the current filter.
         </p>
       )}
@@ -61,16 +64,16 @@ export function ThreeBureauComparator({
         {grouped.map((acct) => (
           <div
             key={acct.groupKey}
-            className="rounded-lg border border-slate-800 bg-slate-900/70 p-4"
+            className="rounded-lg border border-white/[0.08] bg-canvas-base p-4"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] pb-3">
               <div>
                 <span className="text-sm font-semibold text-white">{acct.furnisherName}</span>
-                <span className="ml-2 rounded bg-slate-800 px-2 py-0.5 text-[11px] uppercase text-slate-300">
+                <span className="ml-2 rounded bg-surface-elevated border border-white/[0.07] px-2 py-0.5 text-[10px] font-mono uppercase text-lux-secondary">
                   {acct.itemCategory}
                 </span>
               </div>
-              <span className="rounded bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-300 tabular-nums">
+              <span className="rounded bg-[#D4AF6A]/15 border border-[#D4AF6A]/35 px-2.5 py-0.5 text-xs font-mono font-semibold text-[#E4C484] tabular-nums">
                 {acct.discrepancies.length} mismatch
                 {acct.discrepancies.length === 1 ? '' : 'es'}
               </span>
