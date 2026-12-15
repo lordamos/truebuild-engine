@@ -807,7 +807,6 @@ export interface ProviderSettings {
   // LetterStream API Integration
   letterstreamApiKey?: string;
   letterstreamApiSecret?: string;
-  letterstreamSandbox?: boolean;
   // Credit Monitoring Integration
   monitoringProvider?: string;
   monitoringApiKey?: string;

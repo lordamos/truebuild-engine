@@ -420,19 +420,7 @@ export function Settings() {
             </div>
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={settings.letterstreamSandbox !== false}
-                  onChange={(e) =>
-                    setSettings((s) => (s ? { ...s, letterstreamSandbox: e.target.checked } : s))
-                  }
-                  className="rounded border-white/20 bg-canvas-base text-[#D4AF6A] focus:ring-[#D4AF6A]"
-                />
-                <span className="text-xs text-slate-300">
-                  Enable Sandbox Mode (Simulated USPS CASS certified dispatch)
-                </span>
-              </label>
+              <span className="text-xs text-slate-300">Live dispatch only. Missing or invalid LetterStream credentials fail with an error. No simulated mail is ever sent.</span>
 
               <button
                 type="button"

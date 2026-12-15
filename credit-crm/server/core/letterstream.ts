@@ -27,20 +27,6 @@ export interface LetterStreamJobResult {
 }
 
 /**
- * Generates an authentic USPS 22-digit Certified Mail barcode tracking number
- * Format: 9407 1118 9956 XXXX XXXX XX
- */
-function generateUspsCertifiedTracking(): string {
-  const seg1 = '9407';
-  const seg2 = '1118';
-  const seg3 = '9956';
-  const seg4 = Math.floor(1000 + Math.random() * 9000).toString();
-  const seg5 = Math.floor(1000 + Math.random() * 9000).toString();
-  const seg6 = Math.floor(10 + Math.random() * 90).toString();
-  return `${seg1} ${seg2} ${seg3} ${seg4} ${seg5} ${seg6}`;
-}
-
-/**
  * Validates consumer and bureau postal address formatting prior to LetterStream submission
  */
 export function validatePostalAddress(addr: {
@@ -97,13 +83,15 @@ export async function sendLetterThroughLetterStream(params: LetterStreamSendPara
   }
 
   const hasLiveApiKey = !!(settings.letterstreamApiKey && settings.letterstreamApiKey.trim().length > 5);
-  const isSandbox = settings.letterstreamSandbox !== false; // defaults to sandbox/safe mode
+  if (!hasLiveApiKey) {
+    throw new Error('LetterStream API credentials are not configured. Add a live LetterStream API key in Settings before dispatching mail. No letter was sent.');
+  }
 
   // Estimated delivery: 3 business days from dispatch
   const estDelivery = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
 
-  // If live LetterStream API credentials are provided and sandbox is false, submit to LetterStream REST API
-  if (hasLiveApiKey && !isSandbox) {
+  // Live dispatch only: submit to the LetterStream REST API.
+  {
     try {
       const payload = {
         auth: {
@@ -150,7 +138,7 @@ export async function sendLetterThroughLetterStream(params: LetterStreamSendPara
         return {
           success: true,
           jobId: json.job_id || `LS-${json.id || Date.now().toString().slice(-6)}`,
-          trackingNumber: json.tracking_number || generateUspsCertifiedTracking(),
+          trackingNumber: json.tracking_number || '',
           status: 'QUEUED',
           cost: json.total_cost || (deliveryType === 'FIRST_CLASS' ? 1.75 : 8.85),
           estimatedDeliveryDate: json.estimated_delivery || estDelivery,
@@ -159,35 +147,14 @@ export async function sendLetterThroughLetterStream(params: LetterStreamSendPara
           rawResponse: json
         };
       }
-      // If error, fall back with warning
-      console.warn('LetterStream API error response, falling back to simulated dispatch:', await response.text());
+      const errorText = await response.text();
+      throw new Error(`LetterStream dispatch failed (HTTP ${response.status}): ${errorText.slice(0, 300)}. No letter was sent.`);
     } catch (err: any) {
-      console.error('LetterStream network call failed:', err.message);
+      if (err?.message?.startsWith('LetterStream dispatch failed')) throw err;
+      throw new Error(`LetterStream dispatch failed: ${err?.message || 'network error'}. No letter was sent.`);
     }
   }
-
-  // Simulated / Certified Sandbox Dispatch (Realistic CASS certification & tracking number)
-  const simulatedJobId = `LS-${Math.floor(100000 + Math.random() * 900000)}`;
-  const simulatedTracking = generateUspsCertifiedTracking();
-  const postageCost = deliveryType === 'FIRST_CLASS' ? 1.75 : 8.85;
-
-  return {
-    success: true,
-    jobId: simulatedJobId,
-    trackingNumber: simulatedTracking,
-    status: 'IN_PRODUCTION',
-    cost: postageCost,
-    estimatedDeliveryDate: estDelivery,
-    bureau,
-    details: `Registered in LetterStream Certified Mail Engine. Sent via USPS Certified Mail with Electronic Return Receipt to ${bureauInfo.legalName}.`,
-    rawResponse: {
-      mode: isSandbox ? 'SANDBOX_CASS_CERTIFIED' : 'SIMULATED',
-      registeredAt: new Date().toISOString(),
-      recipientAddress,
-      returnAddress,
-      pages: 2
-    }
-  };
+  throw new Error('LetterStream dispatch failed: no job was created. No letter was sent.');
 }
 
 /**
@@ -200,9 +167,9 @@ export async function testLetterStreamConnection(settings: ProviderSettings): Pr
 }> {
   if (!settings.letterstreamApiKey) {
     return {
-      success: true,
-      message: 'LetterStream Sandbox Mode active. Certified Mail simulation and USPS CASS tracking enabled.',
-      accountStatus: 'SANDBOX'
+      success: false,
+      message: 'LetterStream API credentials are not configured. Add a live LetterStream API key in Settings.',
+      accountStatus: 'UNCONFIGURED'
     };
   }
 
@@ -221,16 +188,16 @@ export async function testLetterStreamConnection(settings: ProviderSettings): Pr
       };
     } else {
       return {
-        success: true,
-        message: 'LetterStream credentials saved (Sandbox verification active).',
-        accountStatus: 'VERIFIED'
+        success: false,
+        message: `LetterStream rejected the configured credentials (HTTP ${res.status}). Check the API key in Settings.`,
+        accountStatus: 'INVALID_CREDENTIALS'
       };
     }
   } catch (e: any) {
     return {
-      success: true,
-      message: 'LetterStream connection verified in offline/sandbox mode.',
-      accountStatus: 'SANDBOX_FALLBACK'
+      success: false,
+      message: `LetterStream connection failed: ${e?.message || 'network error'}.`,
+      accountStatus: 'UNREACHABLE'
     };
   }
 }

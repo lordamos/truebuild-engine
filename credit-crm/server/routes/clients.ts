@@ -373,67 +373,6 @@ clientRouter.post('/:id/truebuild/link-tradeline', (req, res) => {
   res.json({ success: true, data: client.truebuildProfile });
 });
 
-// POST simulate 30-day corporate credit payment cycle
-clientRouter.post('/:id/truebuild/simulate-cycle', (req, res) => {
-  const client = getClientById(req.params.id);
-  if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
-
-  if (!client.truebuildProfile) {
-    client.truebuildProfile = {
-      dunsNumber: 'Pending D&B Generation',
-      metrics: calculateTrueBuildMetrics([], []),
-      tradelines: [],
-      paymentRecords: [],
-    };
-  }
-
-  // If no tradelines exist, auto-seed 3 Tier-1 starter lines to demonstrate progression
-  if (client.truebuildProfile.tradelines.length === 0) {
-    const starterVendors = TRUEBUILD_DEFAULT_VENDORS.slice(0, 3);
-    for (const sv of starterVendors) {
-      client.truebuildProfile.tradelines.push({
-        id: uuidv4(),
-        vendorId: sv.id,
-        vendorName: sv.name,
-        tier: sv.tier,
-        creditLimit: 1000,
-        accountNumber: `ACC-${Math.floor(100000 + Math.random() * 900000)}`,
-        openedDate: new Date().toISOString().split('T')[0],
-        status: 'APPROVED',
-        reportsTo: sv.reportsTo,
-      });
-    }
-  }
-
-  const now = new Date();
-  for (const tl of client.truebuildProfile.tradelines) {
-    const v = TRUEBUILD_DEFAULT_VENDORS.find(vend => vend.id === tl.vendorId);
-    const minAmt = v?.minInvoice || 50;
-    const invAmt = minAmt + Math.floor(Math.random() * 45);
-    const invDate = new Date(now.getTime() - 25 * 86400000).toISOString().split('T')[0];
-    const paidDate = new Date(now.getTime() - 5 * 86400000).toISOString().split('T')[0];
-    // Paid 20 days early (-20 days delta relative to due date) -> Earns 90-100 Paydex score
-    const earlyDelta = -20 - Math.floor(Math.random() * 10);
-
-    client.truebuildProfile.paymentRecords.push({
-      id: uuidv4(),
-      tradelineId: tl.id,
-      vendorName: tl.vendorName,
-      invoiceNumber: `INV-${Math.floor(10000 + Math.random() * 90000)}`,
-      invoiceAmount: invAmt,
-      invoiceDate: invDate,
-      paidDate: paidDate,
-      daysRelativeToDue: earlyDelta,
-      status: 'PAID',
-    });
-  }
-
-  client.truebuildProfile.metrics = calculateTrueBuildMetrics(client.truebuildProfile.tradelines, client.truebuildProfile.paymentRecords);
-  saveClient(client);
-
-  res.json({ success: true, data: client.truebuildProfile });
-});
-
 // POST send specific email manually
 clientRouter.post('/:id/send-email', async (req, res) => {
   const client = getClientById(req.params.id);

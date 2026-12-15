@@ -27,7 +27,6 @@ const DEFAULT_SETTINGS: ProviderSettings = {
   fromName: 'Credit Acceleration Team',
   letterstreamApiKey: '',
   letterstreamApiSecret: '',
-  letterstreamSandbox: true,
   monitoringProvider: '',
   monitoringApiKey: '',
   monitoringApiSecret: '',
@@ -100,7 +99,7 @@ export function deleteClient(id: string): boolean {
 
 // ── Settings ─────────────────────────────────────────────────
 export function getSettings(): ProviderSettings {
-  const stored = readStore().settings || DEFAULT_SETTINGS;
+  const { letterstreamSandbox: _legacySandbox, ...stored } = (readStore().settings || DEFAULT_SETTINGS) as ProviderSettings & { letterstreamSandbox?: boolean };
   const env = getEnvRuntimeConfig();
 
   return {
@@ -117,10 +116,6 @@ export function getSettings(): ProviderSettings {
     fromName: env.mailjetFromName || stored.fromName || DEFAULT_SETTINGS.fromName,
     letterstreamApiKey: env.letterstreamApiKey || stored.letterstreamApiKey || '',
     letterstreamApiSecret: env.letterstreamApiSecret || stored.letterstreamApiSecret || '',
-    letterstreamSandbox:
-      env.letterstreamSandbox !== undefined
-        ? env.letterstreamSandbox
-        : stored.letterstreamSandbox,
     monitoringProvider: env.monitoringProvider || stored.monitoringProvider || '',
     monitoringApiKey: env.monitoringApiKey || stored.monitoringApiKey || '',
     monitoringApiSecret: env.monitoringApiSecret || stored.monitoringApiSecret || '',
@@ -130,7 +125,8 @@ export function getSettings(): ProviderSettings {
 
 export function saveSettings(settings: ProviderSettings): ProviderSettings {
   const store = readStore();
-  store.settings = settings;
+  const { letterstreamSandbox: _legacySandbox, ...clean } = settings as ProviderSettings & { letterstreamSandbox?: boolean };
+  store.settings = clean;
   writeStore(store);
-  return settings;
+  return clean;
 }

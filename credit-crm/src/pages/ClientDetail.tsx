@@ -55,7 +55,6 @@ import {
   Unlock,
   ExternalLink,
   PlusCircle,
-  FastForward,
   ShieldAlert,
   Compass,
   Landmark
@@ -160,7 +159,6 @@ export function ClientDetail({ clientId, navigate }: Props) {
 
   // TrueBuild Corporate Credit Tradeline State
   const [truebuildData, setTruebuildData] = useState<{ profile?: TrueBuildProfile; vendors?: TrueBuildVendor[]; metrics?: TrueBuildMetrics } | null>(null);
-  const [simulatingCycle, setSimulatingCycle] = useState(false);
   const [showLinkTradelineModal, setShowLinkTradelineModal] = useState(false);
   const [linkVendorId, setLinkVendorId] = useState<number>(1);
   const [linkAccountNumber, setLinkAccountNumber] = useState('');
@@ -194,15 +192,6 @@ export function ClientDetail({ clientId, navigate }: Props) {
 
   useEffect(() => { load(); }, [clientId]);
 
-  const simulateCycle = async () => {
-    setSimulatingCycle(true);
-    try {
-      await fetch(`${API}/clients/${clientId}/truebuild/simulate-cycle`, { method: 'POST' });
-      await load();
-    } finally {
-      setSimulatingCycle(false);
-    }
-  };
 
   const submitLinkTradeline = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1065,7 +1054,7 @@ export function ClientDetail({ clientId, navigate }: Props) {
                     </p>
                   </div>
 
-                  {/* Actions: Link Tradeline & Simulate Cycle */}
+                  {/* Actions: Link Tradeline */}
                   <div className="flex flex-wrap items-center gap-3">
                     <button
                       onClick={() => setShowLinkTradelineModal(true)}
@@ -1075,14 +1064,6 @@ export function ClientDetail({ clientId, navigate }: Props) {
                       <span>Link Tradeline</span>
                     </button>
 
-                    <button
-                      onClick={simulateCycle}
-                      disabled={simulatingCycle}
-                      className="flex items-center gap-2 px-5 py-2.5 rounded-xl border border-border-gold bg-lux-gold/15 hover:bg-lux-gold hover:text-canvas-base text-lux-gold text-xs font-bold shadow-lux-sm transition-all disabled:opacity-50"
-                    >
-                      {simulatingCycle ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <FastForward className="w-3.5 h-3.5 fill-current" />}
-                      <span>{simulatingCycle ? 'Simulating Early Payments...' : 'Simulate 30-Day Paydex Cycle'}</span>
-                    </button>
                   </div>
                 </div>
 
@@ -1257,7 +1238,7 @@ export function ClientDetail({ clientId, navigate }: Props) {
 
                 {(truebuildData?.profile?.paymentRecords?.length ?? 0) === 0 ? (
                   <div className="text-center py-8 text-slate-500">
-                    <p className="text-xs">No commercial payment records yet. Click &quot;Simulate 30-Day Paydex Cycle&quot; to generate early payment settlements.</p>
+                    <p className="text-xs">No commercial payment records yet. Records appear here once real vendor invoices are paid and verified.</p>
                   </div>
                 ) : (
                   <div className="space-y-2.5 max-h-60 overflow-y-auto scrollbar-thin">

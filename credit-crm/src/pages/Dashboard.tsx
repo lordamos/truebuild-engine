@@ -25,7 +25,6 @@ import {
   AlertTriangle,
   ChevronRight,
   Filter,
-  Sparkles,
   ArrowUpRight,
   X,
   FileSpreadsheet,
@@ -87,7 +86,6 @@ export function Dashboard({ navigate, apiStatus = 'checking' }: Props) {
   const [stageFilter, setStageFilter] = useState<PipelineStage | 'ALL'>('ALL');
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
   const [showLedger, setShowLedger] = useState(false);
-  const [seedingDemo, setSeedingDemo] = useState(false);
   const [ledgerSearch, setLedgerSearch] = useState('');
   const [monitoringStatus, setMonitoringStatus] = useState<MonitoringSyncStatus | null>(null);
   const [syncingMonitoring, setSyncingMonitoring] = useState(false);
@@ -115,35 +113,6 @@ export function Dashboard({ navigate, apiStatus = 'checking' }: Props) {
       }
     } finally {
       setSyncingMonitoring(false);
-    }
-  };
-
-  const loadDemoClient = async () => {
-    setSeedingDemo(true);
-    setApiError(null);
-    try {
-      const res = await fetch(`${API}/clients/seed-demo`, { method: 'POST' });
-      const text = await res.text();
-      let json: any = null;
-      try {
-        json = JSON.parse(text);
-      } catch {
-        throw new Error(
-          res.status === 404
-            ? 'API backend unavailable (404). In Vercel Project Settings, set Root Directory to "credit-crm" so /api/* routes are deployed.'
-            : `Unexpected API response (HTTP ${res.status}).`
-        );
-      }
-      if (!res.ok || !json?.success) {
-        throw new Error(json?.error || `HTTP ${res.status}`);
-      }
-      if (json.data?.id) {
-        navigate({ name: 'client', id: json.data.id });
-      }
-    } catch (err: any) {
-      setApiError(err?.message || 'Failed to seed demo client');
-    } finally {
-      setSeedingDemo(false);
     }
   };
 
@@ -307,15 +276,6 @@ export function Dashboard({ navigate, apiStatus = 'checking' }: Props) {
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-[#D4AF6A]" />
             <span>Open Executive Ledger</span>
-          </button>
-
-          <button
-            onClick={loadDemoClient}
-            disabled={seedingDemo}
-            className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 transition-colors"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>{seedingDemo ? 'Loading Demo...' : 'Load Demo Client'}</span>
           </button>
 
           <button
@@ -490,21 +450,13 @@ export function Dashboard({ navigate, apiStatus = 'checking' }: Props) {
                 Workspace Ready
               </div>
               <h2 className="font-display text-2xl md:text-3xl text-lux-primary">
-                Start with a full demo dossier or onboard your first guarantor
+                Onboard your first guarantor
               </h2>
               <p className="text-xs md:text-sm text-lux-secondary max-w-xl leading-relaxed">
-                Load Marcus Vance&apos;s pre-populated case file to inspect the 3-Bureau Discrepancy Comparator, 30/45-day FCRA clocks, Bank Stacking Sequence Planner, and Corporate Credit simulation immediately—or create a live client record.
+                Create a live client record to use the 3-Bureau Discrepancy Comparator, 30/45-day FCRA clocks, and Bank Stacking Sequence Planner on real client data.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3 pt-1">
-              <button
-                onClick={loadDemoClient}
-                disabled={seedingDemo}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#D4AF6A] hover:bg-[#E4C484] text-[#08090C] font-semibold px-4 py-2.5 text-xs transition-colors disabled:opacity-50"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>{seedingDemo ? 'Loading Demo...' : 'Preview Marcus Vance Dossier'}</span>
-              </button>
               <button
                 onClick={() => navigate({ name: 'new-client' })}
                 className="inline-flex items-center gap-2 rounded-lg border border-white/[0.12] bg-surface-elevated hover:border-[#D4AF6A]/40 px-4 py-2.5 text-xs font-medium text-white transition-colors"
@@ -1027,7 +979,7 @@ export function Dashboard({ navigate, apiStatus = 'checking' }: Props) {
                   {approved === 0 && (
                     <tr>
                       <td colSpan={6} className="py-8 text-center text-lux-tertiary">
-                        No approved facilities yet. Advance a client pipeline or load the demo dossier to inspect.
+                        No approved facilities yet. Advance a client pipeline to inspect.
                       </td>
                     </tr>
                   )}

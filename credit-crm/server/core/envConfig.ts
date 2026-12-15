@@ -48,7 +48,6 @@ export interface EnvRuntimeConfig {
   mailjetFromName: string;
   letterstreamApiKey: string;
   letterstreamApiSecret: string;
-  letterstreamSandbox?: boolean;
   monitoringProvider: string;
   monitoringApiKey: string;
   monitoringApiSecret: string;
@@ -66,10 +65,6 @@ export function getEnvRuntimeConfig(): EnvRuntimeConfig {
   const explicitAuth = process.env.CRM_AUTH_REQUIRED === 'true';
   const authRequired = explicitAuth || Boolean(adminPassword);
 
-  const sandboxEnv = process.env.LETTERSTREAM_SANDBOX;
-  let letterstreamSandbox: boolean | undefined;
-  if (sandboxEnv === 'false') letterstreamSandbox = false;
-  else if (sandboxEnv === 'true') letterstreamSandbox = true;
 
   return {
     companyEin: (process.env.COMPANY_EIN || process.env.AGENCY_EIN || process.env.EIN || '').trim(),
@@ -83,7 +78,6 @@ export function getEnvRuntimeConfig(): EnvRuntimeConfig {
     mailjetFromName: (process.env.MAILJET_FROM_NAME || '').trim(),
     letterstreamApiKey: (process.env.LETTERSTREAM_API_KEY || '').trim(),
     letterstreamApiSecret: (process.env.LETTERSTREAM_API_SECRET || '').trim(),
-    letterstreamSandbox,
     monitoringProvider: (
       process.env.MONITORING_PROVIDER ||
       process.env.CREDIT_MONITORING_PROVIDER ||
