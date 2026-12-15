@@ -199,6 +199,7 @@ export async function seedDeterministicWorkspace(
       zip: spec.zip,
       companyName: spec.companyName,
       ein: spec.ein,
+      serviceConnections: { monitoring: { provider: 'IdentityIQ' } },
       businessType: 'LLC',
       plan: spec.plan,
       stage: spec.stage,
