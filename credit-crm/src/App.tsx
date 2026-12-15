@@ -5,6 +5,7 @@ import { NewClient } from './pages/NewClient';
 import { Settings } from './pages/Settings';
 import { IntakeForm } from './pages/IntakeForm';
 import { CovenantOfTransparency } from './components/CovenantOfTransparency';
+import { LoginGate } from './components/LoginGate';
 import {
   LayoutDashboard,
   UserPlus,
@@ -12,8 +13,10 @@ import {
   Compass,
   Activity,
   WifiOff,
+  LogOut,
+  RefreshCw,
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 
 export type Page =
   | { name: 'dashboard' }
@@ -26,6 +29,10 @@ export type Page =
 export default function App() {
   const [page, setPage] = useState<Page>({ name: 'dashboard' });
   const [apiStatus, setApiStatus] = useState<'checking' | 'online' | 'offline'>('checking');
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [authUser, setAuthUser] = useState<{ email: string; role: string } | null>(null);
 
   // Simple hash-based routing
   useEffect(() => {
@@ -50,7 +57,7 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  // Verify live backend health cleanly instead of showing a synthetic indicator
+  // Verify live backend health and auth session status
   useEffect(() => {
     let cancelled = false;
     fetch('/api/health')
@@ -63,22 +70,76 @@ export default function App() {
       .catch(() => {
         if (!cancelled) setApiStatus('offline');
       });
+
+    fetch('/api/auth/status')
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((json) => {
+        if (cancelled) return;
+        const data = json?.data;
+        const reqAuth = Boolean(data?.authRequired);
+        setAuthRequired(reqAuth);
+        setAuthenticated(reqAuth ? Boolean(data?.authenticated) : true);
+        setAuthUser(data?.user || null);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAuthRequired(false);
+          setAuthenticated(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setAuthChecking(false);
+      });
+
     return () => {
       cancelled = true;
     };
   }, []);
 
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore logout transport errors
+    }
+    setAuthenticated(false);
+    setAuthUser(null);
+  };
+
   const navigate = (p: Page) => {
-    if (p.name === 'dashboard') window.location.hash = '#/';
-    else if (p.name === 'client') window.location.hash = `#/client/${p.id}`;
-    else if (p.name === 'new-client') window.location.hash = '#/new';
-    else if (p.name === 'settings') window.location.hash = '#/settings';
-    else if (p.name === 'covenant') window.location.hash = '#/covenant';
+    let targetHash = '#/';
+    if (p.name === 'client') targetHash = `#/client/${p.id}`;
+    else if (p.name === 'new-client') targetHash = '#/new';
+    else if (p.name === 'settings') targetHash = '#/settings';
+    else if (p.name === 'covenant') targetHash = '#/covenant';
     setPage(p);
+    if (window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
+    }
   };
 
   if (page.name === 'intake') {
     return <IntakeForm token={page.token} />;
+  }
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-canvas-base bg-ledger-grid flex flex-col items-center justify-center gap-3 text-lux-secondary">
+        <RefreshCw className="w-5 h-5 animate-spin text-[#D4AF6A]" />
+        <span className="text-xs font-mono uppercase tracking-wider">Verifying session...</span>
+      </div>
+    );
+  }
+
+  if (authRequired && !authenticated) {
+    return (
+      <LoginGate
+        onSuccess={(user) => {
+          setAuthUser(user);
+          setAuthenticated(true);
+        }}
+      />
+    );
   }
 
   const navItems = [
@@ -163,7 +224,7 @@ export default function App() {
             })}
           </nav>
 
-          {/* Real API Status Indicator */}
+          {/* Real API Status Indicator & Sign Out */}
           <div className="hidden lg:flex items-center gap-2.5 shrink-0">
             {apiStatus === 'offline' ? (
               <div
@@ -182,6 +243,17 @@ export default function App() {
                 />
                 <span>{apiStatus === 'online' ? 'Engine Connected' : 'Connecting…'}</span>
               </div>
+            )}
+            {authRequired && (
+              <button
+                type="button"
+                onClick={handleLogout}
+                title={authUser?.email ? `Signed in as ${authUser.email}` : 'Sign Out'}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.08] bg-surface-subtle hover:border-[#D4AF6A]/45 text-[11px] font-mono text-slate-300 hover:text-white transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                <span>Sign Out</span>
+              </button>
             )}
           </div>
         </div>
@@ -211,26 +283,23 @@ export default function App() {
 
       {/* Main Content Viewport */}
       <main className="relative z-10 flex-1 overflow-auto">
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={page.name + (page.name === 'client' ? page.id : '')}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="w-full h-full"
-          >
-            {page.name === 'dashboard' && <Dashboard navigate={navigate} apiStatus={apiStatus} />}
-            {page.name === 'client' && <ClientDetail clientId={page.id} navigate={navigate} />}
-            {page.name === 'new-client' && <NewClient navigate={navigate} />}
-            {page.name === 'settings' && <Settings />}
-            {page.name === 'covenant' && (
-              <div className="max-w-6xl mx-auto p-6 md:p-8">
-                <CovenantOfTransparency />
-              </div>
-            )}
-          </motion.div>
-        </AnimatePresence>
+        <motion.div
+          key={page.name + (page.name === 'client' ? page.id : '')}
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+          className="w-full h-full"
+        >
+          {page.name === 'dashboard' && <Dashboard navigate={navigate} apiStatus={apiStatus} />}
+          {page.name === 'client' && <ClientDetail clientId={page.id} navigate={navigate} />}
+          {page.name === 'new-client' && <NewClient navigate={navigate} />}
+          {page.name === 'settings' && <Settings />}
+          {page.name === 'covenant' && (
+            <div className="max-w-6xl mx-auto p-6 md:p-8">
+              <CovenantOfTransparency />
+            </div>
+          )}
+        </motion.div>
       </main>
     </div>
   );

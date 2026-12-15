@@ -799,6 +799,7 @@ export interface ProviderSettings {
   state: string;
   zip: string;
   companyName: string;
+  ein?: string;
   mailjetApiKey: string;
   mailjetSecretKey: string;
   fromEmail: string;
@@ -807,6 +808,27 @@ export interface ProviderSettings {
   letterstreamApiKey?: string;
   letterstreamApiSecret?: string;
   letterstreamSandbox?: boolean;
+  // Credit Monitoring Integration
+  monitoringProvider?: string;
+  monitoringApiKey?: string;
+  monitoringApiSecret?: string;
+  monitoringSyncUrl?: string;
+  monitoringLastSyncAt?: string;
+}
+
+export interface MonitoringSyncStatus {
+  provider: string | null;
+  mode: 'API_LIVE' | 'REPORT_PARSER' | 'UNCONFIGURED';
+  credentialsConfigured: boolean;
+  einConfigured: boolean;
+  mailjetConfigured: boolean;
+  placeholderDetected: boolean;
+  placeholders: string[];
+  clientsTracked: number;
+  clientsWithReports: number;
+  lastSyncAt: string | null;
+  syncReady: boolean;
+  message: string;
 }
 
 export interface DataStore {

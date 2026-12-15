@@ -1,7 +1,11 @@
+import os
 import sqlite3
 from datetime import datetime, timezone
 
 DB_NAME = "truebuild_advanced.db"
+COMPANY_EIN = os.getenv("COMPANY_EIN", "").strip()
+if not COMPANY_EIN or COMPANY_EIN.upper() == "XX-XXXXXXX":
+    raise SystemExit("COMPANY_EIN environment variable must be set to a valid 9-digit EIN (no placeholder values).")
 
 company_payload = {
     "legal_name": "Sumthin3lse Global Solutions LLC",
@@ -9,7 +13,7 @@ company_payload = {
     "entity_type": "LLC",
     "state_of_inc": "Florida",
     "date_established": "2025-12-01",
-    "ein": "XX-XXXXXXX",  # Insert your 9-digit EIN
+    "ein": COMPANY_EIN,
     "duns_number": "Pending D&B Generation",
     "industry_naics": "541611",  # Management Consulting Services
     "primary_phone": "321-555-0199",

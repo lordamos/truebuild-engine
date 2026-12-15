@@ -1,4 +1,5 @@
 import os
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -14,7 +15,7 @@ from models import User
 # ---------------------------------------------------------------------------
 # Config — override via environment variables in production
 # ---------------------------------------------------------------------------
-SECRET_KEY = os.getenv("SECRET_KEY", "truebuild-super-secret-key-change-in-prod-2025")
+SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_urlsafe(32)
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7 days
 

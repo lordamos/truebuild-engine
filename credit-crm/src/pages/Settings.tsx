@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { ProviderSettings } from '../types/credit';
+import type { MonitoringSyncStatus, ProviderSettings } from '../types/credit';
 import {
   Mail,
   Building2,
@@ -11,6 +11,8 @@ import {
   Eye,
   EyeOff,
   Send,
+  Activity,
+  AlertTriangle,
 } from 'lucide-react';
 
 const API = '/api';
@@ -22,12 +24,25 @@ export function Settings() {
   const [showSecret, setShowSecret] = useState(false);
   const [testingPing, setTestingPing] = useState(false);
   const [pingSuccess, setPingSuccess] = useState(false);
+  const [monitoringStatus, setMonitoringStatus] = useState<MonitoringSyncStatus | null>(null);
+  const [syncingMonitoring, setSyncingMonitoring] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const fetchMonitoringStatus = () => {
+    fetch(`${API}/monitoring/status`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (j?.success && j?.data) setMonitoringStatus(j.data);
+      })
+      .catch(() => {});
+  };
 
   useEffect(() => {
     fetch(`${API}/settings`)
       .then((r) => r.json())
       .then((j) => setSettings(j.data))
       .catch(() => {});
+    fetchMonitoringStatus();
   }, []);
 
   const set = (k: keyof ProviderSettings) => (e: React.ChangeEvent<HTMLInputElement>) =>
@@ -45,14 +60,39 @@ export function Settings() {
   const save = async () => {
     if (!settings) return;
     setSaving(true);
-    await fetch(`${API}/settings`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(settings),
-    });
-    setSaving(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 3000);
+    setSaveError(null);
+    try {
+      const res = await fetch(`${API}/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(settings),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || `Save failed (HTTP ${res.status})`);
+      }
+      setSettings(json.data);
+      setSaved(true);
+      fetchMonitoringStatus();
+      setTimeout(() => setSaved(false), 3000);
+    } catch (err: any) {
+      setSaveError(err?.message || 'Failed to persist configuration');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const syncMonitoring = async () => {
+    setSyncingMonitoring(true);
+    try {
+      const res = await fetch(`${API}/monitoring/sync`, { method: 'POST' });
+      const json = await res.json();
+      if (res.ok && json?.success && json?.data) {
+        setMonitoringStatus(json.data);
+      }
+    } finally {
+      setSyncingMonitoring(false);
+    }
   };
 
   const inputCls =
@@ -129,6 +169,106 @@ export function Settings() {
                   value={settings.phone}
                   onChange={set('phone')}
                   placeholder="(321) 555-0100"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className={labelCls}>Agency Federal EIN (9 Digits)</label>
+                <input
+                  className={inputCls}
+                  value={settings.ein || ''}
+                  onChange={set('ein')}
+                  placeholder="9-digit EIN (from COMPANY_EIN env or enter here)"
+                />
+              </div>
+              <div className="flex items-end">
+                <div className="w-full rounded-lg border border-white/[0.08] bg-canvas-base px-3.5 py-2.5 text-[11px] font-mono flex items-center justify-between">
+                  <span className="text-lux-secondary">EIN Verification</span>
+                  <span
+                    className={
+                      monitoringStatus?.einConfigured ? 'text-emerald-400' : 'text-amber-300'
+                    }
+                  >
+                    {monitoringStatus?.einConfigured ? 'CONFIGURED' : 'REQUIRED'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Credit Monitoring & Sync Provider */}
+          <div className="rounded-xl p-6 space-y-4 bg-surface-subtle border border-white/[0.08]">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] pb-3">
+              <div className="flex items-center gap-2">
+                <Activity className="w-4 h-4 text-[#D4AF6A]" />
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-white">
+                  Credit Monitoring Provider &amp; Sync Engine
+                </h2>
+              </div>
+              <div className="flex items-center gap-2">
+                {monitoringStatus && (
+                  <span
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                      monitoringStatus.syncReady && !monitoringStatus.placeholderDetected
+                        ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
+                        : 'bg-amber-500/10 text-amber-300 border-amber-500/25'
+                    }`}
+                  >
+                    {monitoringStatus.mode}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={syncMonitoring}
+                  disabled={syncingMonitoring}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF6A]/40 bg-[#D4AF6A]/10 text-[#E4C484] text-[11px] font-semibold hover:bg-[#D4AF6A] hover:text-[#08090C] transition-colors disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${syncingMonitoring ? 'animate-spin' : ''}`} />
+                  <span>{syncingMonitoring ? 'Syncing...' : 'Sync Monitoring Status'}</span>
+                </button>
+              </div>
+            </div>
+
+            {monitoringStatus && (
+              <div className="p-3.5 rounded-lg bg-canvas-base border border-white/[0.08] text-xs text-slate-300 flex items-start gap-2.5">
+                {monitoringStatus.placeholderDetected ? (
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4 text-[#D4AF6A] shrink-0 mt-0.5" />
+                )}
+                <div className="space-y-1">
+                  <div>{monitoringStatus.message}</div>
+                  <div className="text-[11px] font-mono text-lux-tertiary">
+                    Tracked Dossiers: {monitoringStatus.clientsTracked} · With Reports:{' '}
+                    {monitoringStatus.clientsWithReports}
+                    {monitoringStatus.lastSyncAt
+                      ? ` · Last Sync: ${new Date(monitoringStatus.lastSyncAt).toLocaleString()}`
+                      : ''}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className={labelCls}>Monitoring Provider (MONITORING_PROVIDER)</label>
+                <input
+                  className={inputCls}
+                  value={settings.monitoringProvider || ''}
+                  onChange={set('monitoringProvider')}
+                  placeholder="IdentityIQ / SmartCredit / MyScoreIQ"
+                />
+              </div>
+              <div>
+                <label className={labelCls}>Monitoring API Key (MONITORING_API_KEY)</label>
+                <input
+                  type="password"
+                  className={inputCls}
+                  value={settings.monitoringApiKey || ''}
+                  onChange={set('monitoringApiKey')}
+                  placeholder="***masked***"
                 />
               </div>
             </div>
@@ -316,6 +456,12 @@ export function Settings() {
               </button>
             </div>
           </div>
+
+          {saveError && (
+            <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">
+              {saveError}
+            </div>
+          )}
 
           <button
             onClick={save}

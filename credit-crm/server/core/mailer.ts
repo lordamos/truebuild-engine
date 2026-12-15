@@ -3,10 +3,10 @@ import { getSettings } from './dataStore.js';
 
 function getMailjetClient() {
   const settings = getSettings();
-  return Mailjet.apiConnect(
-    settings.mailjetApiKey || '4898b704c0e9979a617c01327b2c5485',
-    settings.mailjetSecretKey || '94b374b7f2a3b7fa7f0bfed91d6d81ad'
-  );
+  if (!settings.mailjetApiKey || !settings.mailjetSecretKey) {
+    return null;
+  }
+  return Mailjet.apiConnect(settings.mailjetApiKey, settings.mailjetSecretKey);
 }
 
 export interface SendEmailParams {
@@ -36,6 +36,10 @@ export async function sendEmail(params: SendEmailParams): Promise<SendResult> {
 
   try {
     const mj = getMailjetClient();
+    if (!mj) {
+      console.warn('[Mailer] Mailjet credentials not configured – email logged in preview mode.');
+      return { success: true, messageId: 'PREVIEW_MODE' };
+    }
     const result = await mj.post('send', { version: 'v3.1' }).request({
       Messages: [
         {

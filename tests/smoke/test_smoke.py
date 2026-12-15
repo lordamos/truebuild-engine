@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import urllib.error
 import urllib.request
 
 from playwright.sync_api import Browser
@@ -302,3 +303,87 @@ def test_credit_crm_demo_client_preview(browser: Browser, credit_crm_url: str) -
             urllib.request.Request(f"{credit_crm_url}/api/clients/{demo_id}", method="DELETE"),
             timeout=5.0,
         ).close()
+
+
+def test_credit_crm_auth_login_and_monitoring_sync(
+    browser: Browser, auth_credit_crm_url: str
+) -> None:
+    # 1. Verify /api/health is public and protected endpoints reject unauthenticated calls
+    with urllib.request.urlopen(f"{auth_credit_crm_url}/api/health", timeout=5.0) as resp:
+        assert resp.status == 200
+        health = json.loads(resp.read().decode("utf-8"))
+        assert health["authRequired"] is True
+        assert health["einConfigured"] is True
+        assert health["monitoringMode"] == "REPORT_PARSER"
+
+    for path in ["/api/clients", "/api/monitoring/status"]:
+        try:
+            urllib.request.urlopen(f"{auth_credit_crm_url}{path}", timeout=5.0)
+            raise AssertionError(f"Expected 401 for unauthenticated GET {path}")
+        except urllib.error.HTTPError as err:
+            assert err.code == 401
+
+    context = browser.new_context()
+    page = context.new_page()
+    page_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    try:
+        page.goto(f"{auth_credit_crm_url}/#/", wait_until="networkidle", timeout=15000)
+        page.wait_for_selector("text=Sign In to Credit CRM", timeout=10000)
+
+        # Bad password rejected
+        page.fill("#crm-login-email", "smoke-admin@sumthin3lse-test.local")
+        page.fill("#crm-login-password", "wrong-password")
+        page.get_by_role("button", name="Sign In").click()
+        page.wait_for_selector("text=Invalid credentials", timeout=10000)
+
+        # Valid login unlocks dashboard and monitoring sync bar
+        page.fill("#crm-login-password", "smoke-pass-9481-verify")
+        page.get_by_role("button", name="Sign In").click()
+        page.wait_for_selector("text=Overseer Operations", timeout=10000)
+        page.wait_for_selector("text=IdentityIQ · REPORT_PARSER", timeout=10000)
+        page.wait_for_selector("text=EIN: Verified", timeout=10000)
+
+        # Trigger monitoring sync status update
+        page.get_by_role("button", name="Sync Status").click()
+        page.wait_for_selector("text=Last sync", timeout=10000)
+
+        # Single-click navigation to Engine Config works cleanly
+        page.get_by_role("button", name="Engine Config").click()
+        page.wait_for_selector("text=Credit Monitoring Provider & Sync Engine", timeout=10000)
+
+        # Return to Dashboard, seed demo client, generate custom dispute draft
+        page.get_by_role("button", name="Operations Dashboard").click()
+        page.get_by_role("button", name="Load Demo Client").click()
+        page.wait_for_url("**/client/demo-marcus-vance", timeout=10000)
+        page.get_by_role("button", name="FCRA 5-Step Engine").click()
+        page.get_by_role("button", name="Proceed to Step 2: Draft Documented Dispute").click()
+        page.get_by_role("button", name="Regenerate 100% Customized Letters").click()
+        page.wait_for_selector("text=Documented Consumer-Voice Dispute", timeout=10000)
+        assert not page_errors, f"Uncaught page errors: {page_errors}"
+    finally:
+        # Clean up demo client via authenticated API call if still present
+        try:
+            login_req = urllib.request.Request(
+                f"{auth_credit_crm_url}/api/auth/login",
+                data=json.dumps(
+                    {
+                        "email": "smoke-admin@sumthin3lse-test.local",
+                        "password": "smoke-pass-9481-verify",
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(login_req, timeout=5.0) as resp:
+                token = json.loads(resp.read().decode("utf-8"))["data"]["token"]
+            del_req = urllib.request.Request(
+                f"{auth_credit_crm_url}/api/clients/demo-marcus-vance",
+                headers={"Authorization": f"Bearer {token}"},
+                method="DELETE",
+            )
+            urllib.request.urlopen(del_req, timeout=5.0).close()
+        except Exception:
+            pass
+        context.close()

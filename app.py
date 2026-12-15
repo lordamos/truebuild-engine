@@ -1,4 +1,6 @@
+import html
 import json
+import os
 import random
 import asyncio
 from datetime import datetime, timezone, timedelta
@@ -20,6 +22,7 @@ from auth import (
 )
 
 app = FastAPI(title="TrueBuild Autonomous Credit Engine", version="6.0.0")
+CRM_URL = os.getenv("CRM_URL", "https://credit.sumthin3lse.com").strip() or "https://credit.sumthin3lse.com"
 
 # ---------------------------------------------------------------------------
 # Startup: Create tables & seed vendor data
@@ -531,6 +534,7 @@ def get_company_business_audit(company_id: int, current_user: User = Depends(get
 # ---------------------------------------------------------------------------
 @app.get("/", response_class=HTMLResponse)
 def serve_dashboard():
+    crm_href = html.escape(CRM_URL, quote=True)
     return """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -619,7 +623,7 @@ def serve_dashboard():
     </div>
     <nav class="flex-1 p-4 space-y-1">
       <button onclick="switchTab('dashboard')" id="tab-dashboard" class="tab-btn active w-full text-left px-4 py-3 rounded-lg text-sm font-medium text-slate-400 hover:text-white transition flex items-center gap-3"><i class="fa-solid fa-rocket w-4"></i> Auto-Fill Engine</button>
-      <a href="http://localhost:3002" target="_blank" class="tab-btn w-full text-left px-4 py-3 rounded-lg text-sm font-medium text-emerald-400 hover:text-emerald-300 transition flex items-center gap-3 mt-8"><i class="fa-solid fa-users-viewfinder w-4"></i> Personal Credit CRM <i class="fa-solid fa-arrow-up-right-from-square text-xs ml-auto"></i></a>
+      <a href="__CRM_URL__" target="_blank" rel="noopener noreferrer" class="tab-btn w-full text-left px-4 py-3 rounded-lg text-sm font-medium text-emerald-400 hover:text-emerald-300 transition flex items-center gap-3 mt-8"><i class="fa-solid fa-users-viewfinder w-4"></i> Personal Credit CRM <i class="fa-solid fa-arrow-up-right-from-square text-xs ml-auto"></i></a>
       <button onclick="switchTab('portfolio')" id="tab-portfolio" class="tab-btn w-full text-left px-4 py-3 rounded-lg text-sm font-medium text-slate-400 hover:text-white transition flex items-center gap-3"><i class="fa-solid fa-wallet w-4"></i> Credit Portfolio</button>
       <button onclick="switchTab('admin')" id="tab-admin" class="tab-btn hidden w-full text-left px-4 py-3 rounded-lg text-sm font-medium text-slate-400 hover:text-white transition flex items-center gap-3"><i class="fa-solid fa-shield-halved w-4"></i> Admin Panel</button>
       <button onclick="switchTab('matrix')" id="tab-matrix" class="tab-btn w-full text-left px-4 py-3 rounded-lg text-sm font-medium text-slate-400 hover:text-white transition flex items-center gap-3"><i class="fa-solid fa-sitemap w-4"></i> Vendor Matrix</button>
@@ -943,4 +947,4 @@ document.getElementById('payments-list').innerHTML = port.recent_payments.map(p 
   }
 </script>
 </body>
-</html>"""
+</html>""".replace("__CRM_URL__", crm_href)

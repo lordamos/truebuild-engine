@@ -10,6 +10,8 @@ services:
     envVars:
       - key: PORT
         value: 10000
+      - key: CRM_URL
+        value: https://credit.sumthin3lse.com
 
   - type: web
     name: credit-acceleration-crm
@@ -29,3 +31,5 @@ services:
         value: 10000
       - key: NODE_ENV
         value: production
+      - key: CRM_AUTH_REQUIRED
+        value: "true"

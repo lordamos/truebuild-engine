@@ -641,14 +641,12 @@ export function ClientDetail({ clientId, navigate }: Props) {
 
         {/* Active Panel Content */}
         <div className="flex-1 min-w-0 w-full">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={tab}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.16 }}
-            >
+          <motion.div
+            key={tab}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.14 }}
+          >
               {/* Tab: FCRA 5-Step Deletion Engine */}
               {tab === 'fcra-strategy' && (
                 <FcraWalkthroughEngine client={client} onUpdate={(updated) => setClient(updated)} />
@@ -1482,8 +1480,7 @@ export function ClientDetail({ clientId, navigate }: Props) {
               <div className="rounded-xl overflow-hidden border border-[#D4AF6A]/35 shadow-2xl relative z-10" dangerouslySetInnerHTML={{ __html: buildAgreement(client) }} />
             </div>
           )}
-            </motion.div>
-          </AnimatePresence>
+          </motion.div>
         </div>
       </div>
 

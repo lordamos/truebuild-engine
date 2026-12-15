@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { Client, PipelineStage } from '../types/credit';
+import type { Client, MonitoringSyncStatus, PipelineStage } from '../types/credit';
 import { PIPELINE_STAGES } from '../types/credit';
 import type { Page } from '../App';
 import { motion } from 'framer-motion';
@@ -33,6 +33,8 @@ import {
   Compass,
   Columns3,
   List,
+  Activity,
+  ShieldCheck,
 } from 'lucide-react';
 
 const API = '/api';
@@ -87,6 +89,34 @@ export function Dashboard({ navigate, apiStatus = 'checking' }: Props) {
   const [showLedger, setShowLedger] = useState(false);
   const [seedingDemo, setSeedingDemo] = useState(false);
   const [ledgerSearch, setLedgerSearch] = useState('');
+  const [monitoringStatus, setMonitoringStatus] = useState<MonitoringSyncStatus | null>(null);
+  const [syncingMonitoring, setSyncingMonitoring] = useState(false);
+
+  const loadMonitoringStatus = async () => {
+    try {
+      const res = await fetch(`${API}/monitoring/status`);
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json?.success && json?.data) {
+        setMonitoringStatus(json.data);
+      }
+    } catch {
+      // ignore non-fatal monitoring status fetch failure
+    }
+  };
+
+  const triggerMonitoringSync = async () => {
+    setSyncingMonitoring(true);
+    try {
+      const res = await fetch(`${API}/monitoring/sync`, { method: 'POST' });
+      const json = await res.json();
+      if (res.ok && json?.success && json?.data) {
+        setMonitoringStatus(json.data);
+      }
+    } finally {
+      setSyncingMonitoring(false);
+    }
+  };
 
   const loadDemoClient = async () => {
     setSeedingDemo(true);
@@ -141,6 +171,7 @@ export function Dashboard({ navigate, apiStatus = 'checking' }: Props) {
     } finally {
       setLoading(false);
     }
+    void loadMonitoringStatus();
   };
 
   useEffect(() => {
@@ -310,6 +341,67 @@ export function Dashboard({ navigate, apiStatus = 'checking' }: Props) {
               {apiError ||
                 'Health check to /api/health returned offline. Verify Vercel Root Directory is set to credit-crm so Express API routes run alongside the frontend.'}
             </p>
+          </div>
+        </motion.div>
+      )}
+
+      {/* Monitoring & Compliance Sync Status Strip */}
+      {monitoringStatus && (
+        <motion.div
+          variants={itemVariants}
+          className="rounded-xl border border-white/[0.08] bg-surface-subtle px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3"
+        >
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <div className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-wider text-[#D4AF6A]">
+              <Activity className="w-3.5 h-3.5" />
+              <span>Monitoring Sync</span>
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+                monitoringStatus.syncReady && !monitoringStatus.placeholderDetected
+                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                  : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+              }`}
+            >
+              {monitoringStatus.provider || 'Unconfigured'} · {monitoringStatus.mode}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono text-[10px] border ${
+                monitoringStatus.einConfigured
+                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
+                  : 'bg-amber-500/10 text-amber-300 border-amber-500/25'
+              }`}
+            >
+              <ShieldCheck className="w-3 h-3" />
+              <span>EIN: {monitoringStatus.einConfigured ? 'Verified' : 'Missing'}</span>
+            </span>
+            <span className="text-[11px] text-lux-secondary">
+              {monitoringStatus.message}
+              {monitoringStatus.lastSyncAt
+                ? ` · Last sync ${new Date(monitoringStatus.lastSyncAt).toLocaleString()}`
+                : ''}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {(!monitoringStatus.einConfigured || !monitoringStatus.provider || monitoringStatus.placeholderDetected) && (
+              <button
+                type="button"
+                onClick={() => navigate({ name: 'settings' })}
+                className="px-3 py-1.5 rounded-lg border border-[#D4AF6A]/40 bg-[#D4AF6A]/10 text-[#E4C484] hover:bg-[#D4AF6A] hover:text-[#08090C] text-[11px] font-semibold transition-colors"
+              >
+                Configure
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={triggerMonitoringSync}
+              disabled={syncingMonitoring}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.1] bg-canvas-base hover:border-[#D4AF6A]/45 text-slate-200 text-[11px] font-medium transition-colors disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 text-[#D4AF6A] ${syncingMonitoring ? 'animate-spin' : ''}`} />
+              <span>{syncingMonitoring ? 'Syncing...' : 'Sync Status'}</span>
+            </button>
           </div>
         </motion.div>
       )}

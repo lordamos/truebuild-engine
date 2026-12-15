@@ -106,6 +106,47 @@ def truebuild_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
 
 
 @pytest.fixture(scope="session")
+def auth_credit_crm_url() -> Iterator[str]:
+    """Start an authenticated Credit Acceleration CRM server for login & monitoring smoke tests."""
+    dist_index = CREDIT_CRM_DIR / "dist" / "index.html"
+    if not dist_index.exists():
+        raise FileNotFoundError(
+            f"Missing built Credit CRM frontend at {dist_index}. "
+            "Run `npm --prefix credit-crm run build` before smoke tests."
+        )
+
+    npm_cmd = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+    if not npm_cmd:
+        raise RuntimeError("npm executable not found on PATH")
+
+    port = _find_free_port()
+    env = os.environ.copy()
+    env["PORT"] = str(port)
+    env["NODE_ENV"] = "production"
+    env["CRM_AUTH_REQUIRED"] = "true"
+    env["CRM_ADMIN_EMAIL"] = "smoke-admin@sumthin3lse-test.local"
+    env["CRM_ADMIN_PASSWORD"] = "smoke-pass-9481-verify"
+    env["CRM_SESSION_SECRET"] = "smoke-session-secret-9481-verify"
+    env["MONITORING_PROVIDER"] = "IdentityIQ"
+    env["COMPANY_EIN"] = "88-4192041"
+
+    proc = subprocess.Popen(
+        [npm_cmd, "start"],
+        cwd=CREDIT_CRM_DIR,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        _wait_for_health(f"{base_url}/api/health", proc)
+        yield base_url
+    finally:
+        _terminate_process(proc)
+
+
+@pytest.fixture(scope="session")
 def credit_crm_url() -> Iterator[str]:
     """Start the Credit Acceleration CRM server serving the built frontend."""
     dist_index = CREDIT_CRM_DIR / "dist" / "index.html"
@@ -123,6 +164,47 @@ def credit_crm_url() -> Iterator[str]:
     env = os.environ.copy()
     env["PORT"] = str(port)
     env["NODE_ENV"] = "production"
+
+    proc = subprocess.Popen(
+        [npm_cmd, "start"],
+        cwd=CREDIT_CRM_DIR,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        _wait_for_health(f"{base_url}/api/health", proc)
+        yield base_url
+    finally:
+        _terminate_process(proc)
+
+
+@pytest.fixture(scope="session")
+def auth_credit_crm_url() -> Iterator[str]:
+    """Start an authenticated Credit Acceleration CRM server for login & monitoring smoke tests."""
+    dist_index = CREDIT_CRM_DIR / "dist" / "index.html"
+    if not dist_index.exists():
+        raise FileNotFoundError(
+            f"Missing built Credit CRM frontend at {dist_index}. "
+            "Run `npm --prefix credit-crm run build` before smoke tests."
+        )
+
+    npm_cmd = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+    if not npm_cmd:
+        raise RuntimeError("npm executable not found on PATH")
+
+    port = _find_free_port()
+    env = os.environ.copy()
+    env["PORT"] = str(port)
+    env["NODE_ENV"] = "production"
+    env["CRM_AUTH_REQUIRED"] = "true"
+    env["CRM_ADMIN_EMAIL"] = "smoke-admin@sumthin3lse-test.local"
+    env["CRM_ADMIN_PASSWORD"] = "smoke-pass-9481-verify"
+    env["CRM_SESSION_SECRET"] = "smoke-session-secret-9481-verify"
+    env["MONITORING_PROVIDER"] = "IdentityIQ"
+    env["COMPANY_EIN"] = "88-4192041"
 
     proc = subprocess.Popen(
         [npm_cmd, "start"],

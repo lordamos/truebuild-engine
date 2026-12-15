@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import type { DataStore, Client, ProviderSettings } from '../../shared/types/credit.js';
+import { getEnvRuntimeConfig } from './envConfig.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_DATA_DIR = path.join(__dirname, '../../data');
@@ -19,10 +20,18 @@ const DEFAULT_SETTINGS: ProviderSettings = {
   state: 'FL',
   zip: '32905',
   companyName: 'Credit Acceleration Services',
-  mailjetApiKey: '4898b704c0e9979a617c01327b2c5485',
-  mailjetSecretKey: '94b374b7f2a3b7fa7f0bfed91d6d81ad',
+  ein: '',
+  mailjetApiKey: '',
+  mailjetSecretKey: '',
   fromEmail: '',
   fromName: 'Credit Acceleration Team',
+  letterstreamApiKey: '',
+  letterstreamApiSecret: '',
+  letterstreamSandbox: true,
+  monitoringProvider: '',
+  monitoringApiKey: '',
+  monitoringApiSecret: '',
+  monitoringSyncUrl: '',
 };
 
 const DEFAULT_STORE: DataStore = {
@@ -91,7 +100,32 @@ export function deleteClient(id: string): boolean {
 
 // ── Settings ─────────────────────────────────────────────────
 export function getSettings(): ProviderSettings {
-  return readStore().settings;
+  const stored = readStore().settings || DEFAULT_SETTINGS;
+  const env = getEnvRuntimeConfig();
+
+  return {
+    ...DEFAULT_SETTINGS,
+    ...stored,
+    name: env.agencyName || stored.name || DEFAULT_SETTINGS.name,
+    email: env.agencyEmail || stored.email || DEFAULT_SETTINGS.email,
+    phone: env.agencyPhone || stored.phone || DEFAULT_SETTINGS.phone,
+    companyName: env.companyName || stored.companyName || DEFAULT_SETTINGS.companyName,
+    ein: env.companyEin || stored.ein || '',
+    mailjetApiKey: env.mailjetApiKey || stored.mailjetApiKey || '',
+    mailjetSecretKey: env.mailjetSecretKey || stored.mailjetSecretKey || '',
+    fromEmail: env.mailjetFromEmail || stored.fromEmail || '',
+    fromName: env.mailjetFromName || stored.fromName || DEFAULT_SETTINGS.fromName,
+    letterstreamApiKey: env.letterstreamApiKey || stored.letterstreamApiKey || '',
+    letterstreamApiSecret: env.letterstreamApiSecret || stored.letterstreamApiSecret || '',
+    letterstreamSandbox:
+      env.letterstreamSandbox !== undefined
+        ? env.letterstreamSandbox
+        : stored.letterstreamSandbox,
+    monitoringProvider: env.monitoringProvider || stored.monitoringProvider || '',
+    monitoringApiKey: env.monitoringApiKey || stored.monitoringApiKey || '',
+    monitoringApiSecret: env.monitoringApiSecret || stored.monitoringApiSecret || '',
+    monitoringSyncUrl: env.monitoringSyncUrl || stored.monitoringSyncUrl || '',
+  };
 }
 
 export function saveSettings(settings: ProviderSettings): ProviderSettings {

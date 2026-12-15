@@ -6,6 +6,10 @@ import { clientRouter } from './routes/clients.js';
 import { fundingReadinessRouter } from './routes/fundingReadiness.js';
 import { fcraWorkflowRouter } from './routes/fcraWorkflow.js';
 import { settingsRouter } from './routes/settings.js';
+import { authRouter } from './routes/auth.js';
+import { monitoringRouter } from './routes/monitoring.js';
+import { isAuthRequired, requireClientRouteAuth, requireCrmAuth } from './core/auth.js';
+import { getMonitoringSyncStatus } from './core/monitoring.js';
 import { getAllClients, saveClient } from './core/dataStore.js';
 import {
   getClientsNeedingOverdueAlert,
@@ -22,21 +26,29 @@ export const app = express();
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 
-// Routes
-app.use('/api/clients', fcraWorkflowRouter);
-app.use('/api/clients', fundingReadinessRouter);
-app.use('/api/clients', clientRouter);
-app.use('/api/settings', settingsRouter);
+// Public Auth & Health Routes
+app.use('/api/auth', authRouter);
 
 // Health
 app.get('/api/health', (_req, res) => {
+  const monitoring = getMonitoringSyncStatus();
   res.json({
     status: 'healthy',
     service: 'Credit Acceleration CRM',
     version: '1.0.0',
+    authRequired: isAuthRequired(),
+    monitoringMode: monitoring.mode,
+    einConfigured: monitoring.einConfigured,
     timestamp: new Date().toISOString(),
   });
 });
+
+// Protected CRM API Routes (public intake token routes exempted inside requireClientRouteAuth)
+app.use('/api/clients', requireClientRouteAuth, fcraWorkflowRouter);
+app.use('/api/clients', requireClientRouteAuth, fundingReadinessRouter);
+app.use('/api/clients', requireClientRouteAuth, clientRouter);
+app.use('/api/settings', requireCrmAuth, settingsRouter);
+app.use('/api/monitoring', requireCrmAuth, monitoringRouter);
 
 /** Run overdue, 45-day post-care, and 30-day follow-up email checks once. */
 export async function runScheduledEmailChecks() {
