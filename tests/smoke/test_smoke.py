@@ -372,6 +372,7 @@ def test_credit_crm_auth_login_and_monitoring_sync(
                 "email": "prod.client@vanceadvisory.com",
                 "companyName": "Prod Logistics LLC",
                 "ein": "88-4192041",
+                "serviceConnections": {"monitoring": {"provider": "IdentityIQ"}},
                 "plan": "A",
             }
         ).encode("utf-8"),
@@ -475,8 +476,8 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         page.get_by_role("button", name="Sign In").click()
         page.wait_for_selector("text=Overseer Operations", timeout=10000)
         assert page.get_by_role("button", name="Load Demo Client").count() == 0
-        page.wait_for_selector("text=IdentityIQ · REPORT_PARSER", timeout=10000)
-        page.wait_for_selector("text=EIN: Verified", timeout=10000)
+        page.wait_for_selector("text=1/1 monitoring connected · REPORT_PARSER", timeout=10000)
+        page.wait_for_selector("text=Client EINs: 1/1", timeout=10000)
         page.wait_for_selector("text=Integrity: Passed", timeout=10000)
 
         # Trigger monitoring sync status update
@@ -485,7 +486,7 @@ def test_credit_crm_auth_login_and_monitoring_sync(
 
         # Single-click navigation to Engine Config works cleanly
         page.get_by_role("button", name="Engine Config").click()
-        page.wait_for_selector("text=Credit Monitoring Provider & Sync Engine", timeout=10000)
+        page.wait_for_selector("text=Per-Client Services", timeout=10000)
 
         # Return to Dashboard: production build has no demo seeding UI
         page.get_by_role("button", name="Operations Dashboard").click()
