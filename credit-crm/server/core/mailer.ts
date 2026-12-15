@@ -1,21 +1,18 @@
 import Mailjet from 'node-mailjet';
-import { getSettings } from './dataStore.js';
+import type { Client } from '../../shared/types/credit.js';
+import { missingServiceMessage } from '../../shared/clientReadiness.js';
 import { isPlaceholderValue } from './envConfig.js';
 
-function getMailjetClient() {
-  const settings = getSettings();
-  if (
-    !settings.mailjetApiKey ||
-    !settings.mailjetSecretKey ||
-    isPlaceholderValue(settings.mailjetApiKey) ||
-    isPlaceholderValue(settings.mailjetSecretKey)
-  ) {
+function getMailjetClient(client?: Client) {
+  const conn = client?.serviceConnections?.mailjet;
+  if (!conn?.apiKey || !conn?.secretKey || isPlaceholderValue(conn.apiKey) || isPlaceholderValue(conn.secretKey)) {
     return null;
   }
-  return Mailjet.apiConnect(settings.mailjetApiKey, settings.mailjetSecretKey);
+  return Mailjet.apiConnect(conn.apiKey, conn.secretKey);
 }
 
 export interface SendEmailParams {
+  client?: Client;
   toEmail: string;
   toName: string;
   subject: string;
@@ -30,23 +27,19 @@ export interface SendResult {
 }
 
 export async function sendEmail(params: SendEmailParams): Promise<SendResult> {
-  const settings = getSettings();
-  const fromEmail = settings.fromEmail || settings.email;
-  const fromName = settings.fromName || 'Credit Acceleration Team';
+  const conn = params.client?.serviceConnections?.mailjet;
+  const fromEmail = conn?.fromEmail || '';
+  const fromName = conn?.fromName || 'Credit Acceleration Team';
+  const notConnected = params.client
+    ? missingServiceMessage(params.client, 'Mailjet')
+    : 'No client Mailjet account is connected. The client must sign up for Mailjet themselves and connect their own account.';
 
   if (!fromEmail || isPlaceholderValue(fromEmail)) {
-    return {
-      success: false,
-      error: 'Verified dispatch fromEmail (MAILJET_FROM_EMAIL) is not configured.',
-    };
+    return { success: false, error: notConnected };
   }
-
-  const mj = getMailjetClient();
+  const mj = getMailjetClient(params.client);
   if (!mj) {
-    return {
-      success: false,
-      error: 'Mailjet API key and secret key (MAILJET_API_KEY / MAILJET_SECRET_KEY) are not configured.',
-    };
+    return { success: false, error: notConnected };
   }
 
   try {
@@ -70,27 +63,18 @@ export async function sendEmail(params: SendEmailParams): Promise<SendResult> {
   }
 }
 
-export async function testMailjetConnection(): Promise<{
+export async function testMailjetConnection(client?: Client): Promise<{
   success: boolean;
   message: string;
   status: 'CONNECTED' | 'UNCONFIGURED' | 'ERROR';
 }> {
-  const settings = getSettings();
-  const fromEmail = settings.fromEmail || settings.email;
-  const mj = getMailjetClient();
-  if (!mj) {
-    return {
-      success: false,
-      message: 'Mailjet API key and secret key are not configured.',
-      status: 'UNCONFIGURED',
-    };
-  }
-  if (!fromEmail || isPlaceholderValue(fromEmail)) {
-    return {
-      success: false,
-      message: 'Verified dispatch sender email (MAILJET_FROM_EMAIL) is not configured.',
-      status: 'UNCONFIGURED',
-    };
+  const fromEmail = client?.serviceConnections?.mailjet?.fromEmail || '';
+  const mj = getMailjetClient(client);
+  const notConnected = client
+    ? missingServiceMessage(client, 'Mailjet')
+    : 'Mailjet is connected per client. The client must sign up for Mailjet themselves and connect their own account on their client record.';
+  if (!mj || !fromEmail || isPlaceholderValue(fromEmail)) {
+    return { success: false, message: notConnected, status: 'UNCONFIGURED' };
   }
 
   try {

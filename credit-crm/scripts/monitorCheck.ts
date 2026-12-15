@@ -42,7 +42,8 @@ function main() {
     monitoring: {
       provider: status.provider,
       mode: status.mode,
-      einConfigured: status.einConfigured,
+      clientsWithEin: status.clientsWithEin,
+      clientsWithMonitoring: status.clientsWithMonitoring,
       syncReady: status.syncReady,
       productionReady: status.productionReady,
       blockers: status.blockers,

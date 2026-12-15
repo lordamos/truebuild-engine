@@ -36,21 +36,10 @@ export function isValidEin(value?: string | null): boolean {
 }
 
 export interface EnvRuntimeConfig {
-  companyEin: string;
   companyName: string;
   agencyName: string;
   agencyEmail: string;
   agencyPhone: string;
-  mailjetApiKey: string;
-  mailjetSecretKey: string;
-  mailjetFromEmail: string;
-  mailjetFromName: string;
-  letterstreamApiKey: string;
-  letterstreamApiSecret: string;
-  monitoringProvider: string;
-  monitoringApiKey: string;
-  monitoringApiSecret: string;
-  monitoringSyncUrl: string;
   adminEmail: string;
   adminPassword: string;
   sessionSecret: string;
@@ -80,25 +69,10 @@ export function getEnvRuntimeConfig(): EnvRuntimeConfig {
 
 
   return {
-    companyEin: (process.env.COMPANY_EIN || process.env.AGENCY_EIN || process.env.EIN || '').trim(),
     companyName: (process.env.COMPANY_NAME || '').trim(),
     agencyName: (process.env.AGENCY_NAME || '').trim(),
     agencyEmail: (process.env.AGENCY_EMAIL || '').trim(),
     agencyPhone: (process.env.AGENCY_PHONE || '').trim(),
-    mailjetApiKey: (process.env.MAILJET_API_KEY || '').trim(),
-    mailjetSecretKey: (process.env.MAILJET_SECRET_KEY || '').trim(),
-    mailjetFromEmail: (process.env.MAILJET_FROM_EMAIL || process.env.FROM_EMAIL || '').trim(),
-    mailjetFromName: (process.env.MAILJET_FROM_NAME || '').trim(),
-    letterstreamApiKey: (process.env.LETTERSTREAM_API_KEY || '').trim(),
-    letterstreamApiSecret: (process.env.LETTERSTREAM_API_SECRET || '').trim(),
-    monitoringProvider: (
-      process.env.MONITORING_PROVIDER ||
-      process.env.CREDIT_MONITORING_PROVIDER ||
-      ''
-    ).trim(),
-    monitoringApiKey: (process.env.MONITORING_API_KEY || '').trim(),
-    monitoringApiSecret: (process.env.MONITORING_API_SECRET || '').trim(),
-    monitoringSyncUrl: (process.env.MONITORING_SYNC_URL || '').trim(),
     adminEmail,
     adminPassword,
     sessionSecret,
@@ -113,22 +87,10 @@ export function getEnvRuntimeConfig(): EnvRuntimeConfig {
  */
 export function detectEnvPlaceholders(): string[] {
   const checkedKeys = [
-    'COMPANY_EIN',
-    'AGENCY_EIN',
-    'EIN',
-    'MONITORING_PROVIDER',
-    'CREDIT_MONITORING_PROVIDER',
-    'MONITORING_API_KEY',
-    'MONITORING_API_SECRET',
     'CRM_ADMIN_EMAIL',
     'CRM_ADMIN_PASSWORD',
     'CRM_SESSION_SECRET',
     'SECRET_KEY',
-    'MAILJET_API_KEY',
-    'MAILJET_SECRET_KEY',
-    'MAILJET_FROM_EMAIL',
-    'LETTERSTREAM_API_KEY',
-    'LETTERSTREAM_API_SECRET',
   ];
 
   const flagged: string[] = [];

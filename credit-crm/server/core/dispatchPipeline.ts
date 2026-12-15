@@ -6,9 +6,8 @@ import type {
   DispatchTransportMode,
   DisputeLetter,
   EmailStage,
-  ProviderSettings,
 } from '../../shared/types/credit.js';
-import { getSettings, recordDispatchEvent } from './dataStore.js';
+import { recordDispatchEvent } from './dataStore.js';
 import { isSimulatedDispatchAllowed } from './envConfig.js';
 import { sendEmail, type SendEmailParams, type SendResult } from './mailer.js';
 import {
@@ -59,6 +58,7 @@ export function resolveDispatchTransportMode(requestedSimulation?: boolean): {
 
 export interface EmailDispatchPipelineInput {
   clientId: string;
+  client?: Client;
   stage: EmailStage;
   email: SendEmailParams;
   simulate?: boolean;
@@ -152,7 +152,7 @@ export async function dispatchEmailThroughPipeline(
     };
   }
 
-  const sendResult = await sendEmail(input.email);
+  const sendResult = await sendEmail({ ...input.email, client: input.client });
   events.push(
     emitDispatchEvent({
       id: uuidv4(),
@@ -183,7 +183,6 @@ export interface MailDispatchPipelineInput {
   client: Client;
   letter: DisputeLetter;
   bureau: 'Equifax' | 'Experian' | 'TransUnion';
-  settings?: ProviderSettings;
   deliveryType?: 'CERTIFIED_ERR' | 'CERTIFIED_RR' | 'FIRST_CLASS';
   simulate?: boolean;
   correlationId?: string;
@@ -201,7 +200,6 @@ export interface MailDispatchPipelineOutput {
 export async function dispatchCertifiedMailThroughPipeline(
   input: MailDispatchPipelineInput
 ): Promise<MailDispatchPipelineOutput> {
-  const settings = input.settings || getSettings();
   const correlationId =
     input.correlationId || `corr-mail-${input.client.id.slice(0, 8)}-${input.bureau.toLowerCase()}`;
   const requestedSimulation = Boolean(input.simulate);
@@ -344,7 +342,6 @@ export async function dispatchCertifiedMailThroughPipeline(
       client: input.client,
       letter: input.letter,
       bureau: input.bureau,
-      settings,
       deliveryType: input.deliveryType,
       correlationId,
     });

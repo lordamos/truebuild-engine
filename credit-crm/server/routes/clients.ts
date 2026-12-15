@@ -1,6 +1,6 @@
 import express from 'express';
 import { v4 as uuidv4 } from 'uuid';
-import { getAllClients, getClientById, saveClient, deleteClient, getClientByToken, getSettings } from '../core/dataStore.js';
+import { getAllClients, getClientById, saveClient, deleteClient, getClientByToken } from '../core/dataStore.js';
 import { dispatchEmail, getClientsNeedingOverdueAlert, getClientsNeedingPostCare } from '../core/emailScheduler.js';
 import { runAllAgents, runAllBusinessAudits, runAgent } from '../core/agentRunner.js';
 import { parseReport } from '../core/reportParser.js';
@@ -25,6 +25,7 @@ import { generateClientCustomDisputeLetters } from '../core/letterCustomizer.js'
 import { dispatchCertifiedMailThroughPipeline } from '../core/dispatchPipeline.js';
 import { isDemoModeEnabled } from '../core/envConfig.js';
 import { validateEin } from '../../shared/einGenerator.js';
+import { getClientReadiness, maskEin } from '../../shared/clientReadiness.js';
 import { scheduleDisputeTimers } from '../../shared/disputeTimers.js';
 import {
   initializePositiveReportingSuite,
@@ -36,16 +37,46 @@ import type { PositiveTradeline, RentReportingProfile } from '../../shared/types
 
 export const clientRouter = express.Router();
 
+const MASKED = '***masked***';
+function maskClient(client: Client) {
+  const copy: any = JSON.parse(JSON.stringify(client));
+  if (copy.ein) copy.ein = maskEin(copy.ein);
+  const c = copy.serviceConnections;
+  if (c?.monitoring?.apiKey) c.monitoring.apiKey = MASKED;
+  if (c?.monitoring?.apiSecret) c.monitoring.apiSecret = MASKED;
+  if (c?.mailjet?.apiKey) c.mailjet.apiKey = MASKED;
+  if (c?.mailjet?.secretKey) c.mailjet.secretKey = MASKED;
+  if (c?.letterstream?.apiKey) c.letterstream.apiKey = MASKED;
+  if (c?.letterstream?.apiSecret) c.letterstream.apiSecret = MASKED;
+  copy.readiness = getClientReadiness(client);
+  return copy;
+}
+function mergeConnections(existing: Client['serviceConnections'], incoming: any): Client['serviceConnections'] {
+  if (!incoming || typeof incoming !== 'object') return existing;
+  const merged: any = JSON.parse(JSON.stringify(existing || {}));
+  for (const svc of ['monitoring', 'mailjet', 'letterstream']) {
+    if (incoming[svc] && typeof incoming[svc] === 'object') {
+      merged[svc] = { ...(merged[svc] || {}) };
+      for (const [k, v] of Object.entries(incoming[svc])) {
+        if (v === MASKED) continue; // keep stored secret
+        merged[svc][k] = v;
+      }
+    }
+  }
+  return merged;
+}
+
+
 // GET all clients
 clientRouter.get('/', (_req, res) => {
-  res.json({ success: true, data: getAllClients() });
+  res.json({ success: true, data: getAllClients().map(maskClient) });
 });
 
 // GET client by ID
 clientRouter.get('/:id', (req, res) => {
   const client = getClientById(req.params.id);
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
-  res.json({ success: true, data: client });
+  res.json({ success: true, data: maskClient(client) });
 });
 
 // GET client by intake token (public)
@@ -83,6 +114,7 @@ clientRouter.post('/', async (req, res) => {
     zip: body.zip ?? '',
     companyName: body.companyName ?? '',
     ein: normalizedEin,
+    serviceConnections: mergeConnections(undefined, body.serviceConnections),
     businessType: body.businessType,
     plan,
     stage: 'NEW',
@@ -127,7 +159,7 @@ clientRouter.post('/', async (req, res) => {
     console.error('[clients] Welcome email failed:', e.message);
   }
 
-  res.status(201).json({ success: true, data: saved });
+  res.status(201).json({ success: true, data: maskClient(saved) });
 });
 
 // PATCH update client fields
@@ -135,6 +167,11 @@ clientRouter.patch('/:id', (req, res) => {
   const client = getClientById(req.params.id);
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
   const incoming = { ...(req.body || {}) };
+  if (incoming.ein !== undefined && String(incoming.ein).includes('*')) delete incoming.ein;
+  if (incoming.serviceConnections !== undefined) {
+    incoming.serviceConnections = mergeConnections(client.serviceConnections, incoming.serviceConnections);
+  }
+  delete incoming.readiness;
   if (incoming.ein !== undefined && String(incoming.ein).trim() !== '') {
     const einCheck = validateEin(String(incoming.ein));
     if (!einCheck.valid) {
@@ -144,7 +181,7 @@ clientRouter.patch('/:id', (req, res) => {
   }
   const updated = { ...client, ...incoming, id: client.id, updatedAt: new Date().toISOString() };
   saveClient(updated);
-  res.json({ success: true, data: updated });
+  res.json({ success: true, data: maskClient(updated) });
 });
 
 // POST advance pipeline stage + trigger email
@@ -804,7 +841,6 @@ clientRouter.post('/:id/letterstream/send', async (req, res) => {
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
 
   const { letterId, deliveryType = 'CERTIFIED_ERR', simulate = false } = req.body || {};
-  const settings = getSettings();
 
   // Determine which letters to dispatch
   let targetLetters: typeof client.disputes = [];
@@ -832,7 +868,6 @@ clientRouter.post('/:id/letterstream/send', async (req, res) => {
       client,
       letter,
       bureau,
-      settings,
       deliveryType,
       simulate: Boolean(simulate),
     });

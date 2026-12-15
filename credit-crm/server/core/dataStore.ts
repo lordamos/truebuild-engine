@@ -36,17 +36,6 @@ const DEFAULT_SETTINGS: ProviderSettings = {
   state: 'FL',
   zip: '32905',
   companyName: 'Credit Acceleration Services',
-  ein: '',
-  mailjetApiKey: '',
-  mailjetSecretKey: '',
-  fromEmail: '',
-  fromName: 'Credit Acceleration Team',
-  letterstreamApiKey: '',
-  letterstreamApiSecret: '',
-  monitoringProvider: '',
-  monitoringApiKey: '',
-  monitoringApiSecret: '',
-  monitoringSyncUrl: '',
 };
 
 const DEFAULT_STORE: DataStore = {
@@ -182,9 +171,20 @@ export function deleteClient(id: string): boolean {
   return store.clients.length < before;
 }
 
+const LEGACY_GLOBAL_SERVICE_FIELDS = [
+  'letterstreamSandbox', 'ein', 'mailjetApiKey', 'mailjetSecretKey', 'fromEmail', 'fromName',
+  'letterstreamApiKey', 'letterstreamApiSecret', 'monitoringProvider', 'monitoringApiKey',
+  'monitoringApiSecret', 'monitoringSyncUrl', 'monitoringLastSyncAt',
+] as const;
+function stripLegacyGlobalServices<T extends object>(settings: T): T {
+  const clean: Record<string, unknown> = { ...(settings as Record<string, unknown>) };
+  for (const field of LEGACY_GLOBAL_SERVICE_FIELDS) delete clean[field];
+  return clean as T;
+}
+
 // ── Settings ─────────────────────────────────────────────────
 export function getSettings(): ProviderSettings {
-  const { letterstreamSandbox: _legacySandbox, ...stored } = (readStore().settings || DEFAULT_SETTINGS) as ProviderSettings & { letterstreamSandbox?: boolean };
+  const stored = stripLegacyGlobalServices(readStore().settings || DEFAULT_SETTINGS);
   const env = getEnvRuntimeConfig();
 
   return {
@@ -194,23 +194,12 @@ export function getSettings(): ProviderSettings {
     email: env.agencyEmail || stored.email || DEFAULT_SETTINGS.email,
     phone: env.agencyPhone || stored.phone || DEFAULT_SETTINGS.phone,
     companyName: env.companyName || stored.companyName || DEFAULT_SETTINGS.companyName,
-    ein: env.companyEin || stored.ein || '',
-    mailjetApiKey: env.mailjetApiKey || stored.mailjetApiKey || '',
-    mailjetSecretKey: env.mailjetSecretKey || stored.mailjetSecretKey || '',
-    fromEmail: env.mailjetFromEmail || stored.fromEmail || '',
-    fromName: env.mailjetFromName || stored.fromName || DEFAULT_SETTINGS.fromName,
-    letterstreamApiKey: env.letterstreamApiKey || stored.letterstreamApiKey || '',
-    letterstreamApiSecret: env.letterstreamApiSecret || stored.letterstreamApiSecret || '',
-    monitoringProvider: env.monitoringProvider || stored.monitoringProvider || '',
-    monitoringApiKey: env.monitoringApiKey || stored.monitoringApiKey || '',
-    monitoringApiSecret: env.monitoringApiSecret || stored.monitoringApiSecret || '',
-    monitoringSyncUrl: env.monitoringSyncUrl || stored.monitoringSyncUrl || '',
   };
 }
 
 export function saveSettings(settings: ProviderSettings): ProviderSettings {
   const store = readStore();
-  const { letterstreamSandbox: _legacySandbox, ...clean } = settings as ProviderSettings & { letterstreamSandbox?: boolean };
+  const clean = stripLegacyGlobalServices(settings);
   store.settings = clean;
   writeStore(store);
   return clean;

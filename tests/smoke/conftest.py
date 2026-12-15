@@ -169,8 +169,6 @@ def auth_credit_crm_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[st
     env["CRM_ADMIN_EMAIL"] = "smoke-admin@sumthin3lse-test.local"
     env["CRM_ADMIN_PASSWORD"] = "smoke-pass-9481-verify"
     env["CRM_SESSION_SECRET"] = "smoke-session-secret-9481-verify"
-    env["MONITORING_PROVIDER"] = "IdentityIQ"
-    env["COMPANY_EIN"] = "88-4192041"
 
     proc = subprocess.Popen(
         [npm_cmd, "start"],

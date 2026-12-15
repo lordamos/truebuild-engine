@@ -37,8 +37,8 @@ monitoringRouter.get('/integrity', (req, res) => {
 });
 
 // POST /api/monitoring/sync
-monitoringRouter.post('/sync', async (_req, res) => {
-  const result = await runMonitoringSync();
+monitoringRouter.post('/sync', async (req, res) => {
+  const result = await runMonitoringSync(req.body?.clientId);
   res.status(result.httpStatus).json({
     success: result.ok,
     data: result.status,

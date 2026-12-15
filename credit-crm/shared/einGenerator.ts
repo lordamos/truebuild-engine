@@ -24,6 +24,7 @@ const DISALLOWED_EINS = new Set([
   '88-8888888',
   '99-9999999',
   '98-7654321',
+  '99-1234567',
 ]);
 
 const VALID_PREFIX_SET = new Set<string>(VALID_IRS_EIN_PREFIXES);

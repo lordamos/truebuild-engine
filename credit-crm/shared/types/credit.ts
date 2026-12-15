@@ -400,6 +400,13 @@ export interface DataIntegrityReport {
   issues: DataIntegrityIssue[];
 }
 
+export interface ClientServiceConnections {
+  // Each service is signed up for and connected by the client themselves.
+  monitoring?: { provider?: string; apiKey?: string; apiSecret?: string; syncUrl?: string; lastSyncAt?: string };
+  mailjet?: { apiKey?: string; secretKey?: string; fromEmail?: string; fromName?: string };
+  letterstream?: { apiKey?: string; apiSecret?: string };
+}
+
 export interface Client {
   id: string;
   shellId?: string;
@@ -416,6 +423,7 @@ export interface Client {
   // Business Info
   companyName: string;
   ein?: string;
+  serviceConnections?: ClientServiceConnections;
   businessType?: string;
   businessProfile?: BusinessProfile;
   truebuildProfile?: TrueBuildProfile;
@@ -887,29 +895,21 @@ export interface ProviderSettings {
   state: string;
   zip: string;
   companyName: string;
-  ein?: string;
-  mailjetApiKey: string;
-  mailjetSecretKey: string;
-  fromEmail: string;
-  fromName: string;
-  // LetterStream API Integration
-  letterstreamApiKey?: string;
-  letterstreamApiSecret?: string;
-  // Credit Monitoring Integration
-  monitoringProvider?: string;
-  monitoringApiKey?: string;
-  monitoringApiSecret?: string;
-  monitoringSyncUrl?: string;
-  monitoringLastSyncAt?: string;
+  // EIN, monitoring, Mailjet, and LetterStream are per-client connections
+  // (see Client.serviceConnections), never global agency settings.
 }
 
 export interface MonitoringSyncStatus {
   provider: string | null;
   mode: 'API_LIVE' | 'REPORT_PARSER' | 'UNCONFIGURED';
   credentialsConfigured: boolean;
-  einConfigured: boolean;
-  mailjetConfigured: boolean;
-  letterstreamConfigured: boolean;
+  // Per-client connection counts. Clients sign up for and connect
+  // monitoring, Mailjet, and LetterStream themselves; none of these
+  // is a global production blocker.
+  clientsWithEin: number;
+  clientsWithMonitoring: number;
+  clientsWithMailjet: number;
+  clientsWithLetterstream: number;
   placeholderDetected: boolean;
   placeholders: string[];
   clientsTracked: number;

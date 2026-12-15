@@ -558,6 +558,29 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
         </div>
       </div>
 
+      {/* Per-client service readiness: client signs up and connects their own accounts */}
+      <div className="rounded-xl border border-white/[0.08] bg-surface-subtle px-4 py-3 mb-6 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-semibold text-white">Client Services</span>
+          {(['ein','monitoring','mailjet','letterstream'] as const).map((k) => {
+            const ok = Boolean((client as any).readiness?.[k]);
+            const label = k === 'ein' ? `EIN ${client.ein || 'not entered'}` : k === 'monitoring' ? 'Monitoring' : k === 'mailjet' ? 'Mailjet' : 'LetterStream';
+            return (
+              <span key={k} className={`px-2 py-0.5 rounded font-mono text-[10px] border ${ok ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25' : 'bg-amber-500/10 text-amber-300 border-amber-500/25'}`}>
+                {label}: {ok ? 'Connected' : 'Client to connect'}
+              </span>
+            );
+          })}
+        </div>
+        <p className="text-[11px] text-lux-secondary">
+          The client signs up for credit monitoring, Mailjet, and LetterStream themselves and connects
+          their own accounts. Monitoring signup:{' '}
+          <a className="text-[#D4AF6A] underline" href="https://www.smartcredit.com/join/?pid=81764" target="_blank" rel="noreferrer">SmartCredit</a>
+          {' '}or IdentityIQ directly. Affiliate disclosure: the SmartCredit link is an affiliate link;
+          we may earn a commission when a client signs up through it, at no extra cost to the client.
+        </p>
+      </div>
+
       {/* Left Dossier Rail + Active Workspace */}
       <div className="flex flex-col lg:flex-row gap-6 items-start">
         {/* Mobile Horizontal Tabs */}

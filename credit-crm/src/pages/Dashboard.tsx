@@ -336,17 +336,17 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
                     : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
                 }`}
               >
-                {monitoringStatus.provider || 'Unconfigured'} · {monitoringStatus.mode}
+                {monitoringStatus.clientsWithMonitoring}/{monitoringStatus.clientsTracked} monitoring connected · {monitoringStatus.mode}
               </span>
               <span
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono text-[10px] border ${
-                  monitoringStatus.einConfigured
+                  monitoringStatus.clientsWithEin > 0
                     ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
                     : 'bg-amber-500/10 text-amber-300 border-amber-500/25'
                 }`}
               >
                 <ShieldCheck className="w-3 h-3" />
-                <span>EIN: {monitoringStatus.einConfigured ? 'Verified' : 'Missing'}</span>
+                <span>Client EINs: {monitoringStatus.clientsWithEin}/{monitoringStatus.clientsTracked}</span>
               </span>
               <span
                 className={`px-2 py-0.5 rounded font-mono text-[10px] border ${

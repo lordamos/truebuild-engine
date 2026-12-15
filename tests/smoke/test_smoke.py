@@ -296,9 +296,10 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         assert health["authRequired"] is True
         assert health["demoEnabled"] is False
         assert health["simulatedDispatchAllowed"] is False
-        assert health["einConfigured"] is True
+        assert health["productionReady"] is True
+        assert not any("COMPANY_EIN" in b or "MONITORING_PROVIDER" in b or "Mailjet" in b or "LetterStream" in b for b in health["blockers"])
         assert health["integrityPassed"] is True
-        assert health["monitoringMode"] == "REPORT_PARSER"
+        assert health["monitoringMode"] == "UNCONFIGURED"
 
     for path in ["/api/clients", "/api/monitoring/status"]:
         try:

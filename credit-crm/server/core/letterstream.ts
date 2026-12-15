@@ -1,5 +1,6 @@
 import crypto from 'crypto';
-import type { Client, DisputeLetter, ProviderSettings } from '../../shared/types/credit.js';
+import type { Client, DisputeLetter } from '../../shared/types/credit.js';
+import { missingServiceMessage } from '../../shared/clientReadiness.js';
 import { BUREAU_ADDRESSES } from './fcraEngine.js';
 import { isPlaceholderValue, isSimulatedDispatchAllowed } from './envConfig.js';
 
@@ -7,7 +8,6 @@ export interface LetterStreamSendParams {
   client: Client;
   letter: DisputeLetter;
   bureau: 'Equifax' | 'Experian' | 'TransUnion';
-  settings: ProviderSettings;
   deliveryType?: 'CERTIFIED_ERR' | 'CERTIFIED_RR' | 'FIRST_CLASS';
   correlationId?: string;
 }
@@ -89,17 +89,18 @@ export function prepareLetterStreamAddresses(client: Client, bureau: 'Equifax' |
 export async function sendLetterThroughLetterStream(
   params: LetterStreamSendParams
 ): Promise<LetterStreamJobResult> {
-  const { client, letter, bureau, settings, deliveryType = 'CERTIFIED_ERR' } = params;
+  const { client, letter, bureau, deliveryType = 'CERTIFIED_ERR' } = params;
+  const conn = client.serviceConnections?.letterstream;
   const { bureauInfo, returnAddress, recipientAddress } = prepareLetterStreamAddresses(client, bureau);
 
   const hasLiveApiKey = Boolean(
-    settings.letterstreamApiKey &&
-      settings.letterstreamApiKey.trim().length > 5 &&
-      !isPlaceholderValue(settings.letterstreamApiKey)
+    conn?.apiKey &&
+      conn?.apiKey.trim().length > 5 &&
+      !isPlaceholderValue(conn?.apiKey)
   );
   if (!hasLiveApiKey) {
     throw new Error(
-      'LetterStream API credentials (LETTERSTREAM_API_KEY) are not configured; simulated mail dispatch is disabled in live mode.'
+      missingServiceMessage(client, 'LetterStream')
     );
   }
 
@@ -107,8 +108,8 @@ export async function sendLetterThroughLetterStream(
 
   const payload = {
     auth: {
-      api_key: settings.letterstreamApiKey,
-      api_secret: settings.letterstreamApiSecret,
+      api_key: conn?.apiKey,
+      api_secret: conn?.apiSecret,
     },
     job: {
       type: deliveryType === 'FIRST_CLASS' ? 'first_class' : 'certified_err',
@@ -140,7 +141,7 @@ export async function sendLetterThroughLetterStream(
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${settings.letterstreamApiKey}`,
+      Authorization: `Bearer ${conn?.apiKey}`,
     },
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(15000),
@@ -171,15 +172,15 @@ export async function sendLetterThroughLetterStream(
 /**
  * Tests LetterStream API connectivity truthfully (no fake success on missing keys or failures).
  */
-export async function testLetterStreamConnection(settings: ProviderSettings): Promise<{
+export async function testLetterStreamConnection(client?: Client): Promise<{
   success: boolean;
   message: string;
   accountStatus: string;
 }> {
-  if (!settings.letterstreamApiKey || isPlaceholderValue(settings.letterstreamApiKey)) {
+  if (!conn?.apiKey || isPlaceholderValue(conn?.apiKey)) {
     return {
       success: false,
-      message: 'LetterStream API key (LETTERSTREAM_API_KEY) is not configured.',
+      message: client ? missingServiceMessage(client, 'LetterStream') : 'LetterStream is connected per client. The client must sign up for LetterStream themselves and connect their own account on their client record.',
       accountStatus: 'UNCONFIGURED',
     };
   }
@@ -187,7 +188,7 @@ export async function testLetterStreamConnection(settings: ProviderSettings): Pr
   try {
     const res = await fetch('https://api.letterstream.com/v1/account', {
       headers: {
-        Authorization: `Bearer ${settings.letterstreamApiKey}`,
+        Authorization: `Bearer ${conn?.apiKey}`,
       },
       signal: AbortSignal.timeout(10000),
     });

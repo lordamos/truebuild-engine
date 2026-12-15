@@ -51,10 +51,9 @@ describe('envConfig, auth, and monitoring', () => {
     assert.equal(isValidEin('12-3456789'), false);
     assert.equal(isValidEin('88-4192041'), true);
 
-    process.env.COMPANY_EIN = 'XX-XXXXXXX';
-    process.env.MONITORING_PROVIDER = 'IdentityIQ';
+    process.env.CRM_ADMIN_PASSWORD = 'changeme';
     const flagged = detectEnvPlaceholders();
-    assert.deepEqual(flagged, ['COMPANY_EIN']);
+    assert.deepEqual(flagged, ['CRM_ADMIN_PASSWORD']);
   });
 
   it('signs and verifies HMAC session tokens and rejects wrong or placeholder credentials', () => {
@@ -86,28 +85,43 @@ describe('envConfig, auth, and monitoring', () => {
     }
   });
 
-  it('computes monitoring sync readiness and production blockers from non-placeholder env config', () => {
+  it('health blockers exclude per-client EIN, monitoring, Mailjet, and LetterStream', async () => {
     isolateStore();
-    delete process.env.MONITORING_PROVIDER;
-    delete process.env.MONITORING_API_KEY;
-    delete process.env.COMPANY_EIN;
+    const { saveClient } = await import('../server/core/dataStore.js');
+    const { getClientReadiness, maskEin } = await import('../../shared/clientReadiness.js');
 
     const unconfigured = getMonitoringSyncStatus();
     assert.equal(unconfigured.mode, 'UNCONFIGURED');
-    assert.equal(unconfigured.einConfigured, false);
-    assert.equal(unconfigured.syncReady, false);
-    assert.equal(unconfigured.productionReady, false);
-    assert.ok(unconfigured.blockers.includes('COMPANY_EIN missing or invalid'));
-    assert.ok(unconfigured.blockers.includes('MONITORING_PROVIDER missing'));
+    assert.equal(unconfigured.clientsWithEin, 0);
+    assert.equal(unconfigured.clientsWithMonitoring, 0);
+    assert.equal(unconfigured.productionReady, true);
+    for (const b of unconfigured.blockers) {
+      assert.ok(!/COMPANY_EIN|MONITORING_PROVIDER|Mailjet|LetterStream/.test(b), b);
+    }
 
-    process.env.MONITORING_PROVIDER = 'IdentityIQ';
-    process.env.COMPANY_EIN = '88-4192041';
-    const parserReady = getMonitoringSyncStatus();
-    assert.equal(parserReady.provider, 'IdentityIQ');
-    assert.equal(parserReady.mode, 'REPORT_PARSER');
-    assert.equal(parserReady.einConfigured, true);
-    assert.equal(parserReady.syncReady, true);
-    assert.equal(parserReady.placeholderDetected, false);
-    assert.equal(parserReady.integrity.passed, true);
+    const client: any = {
+      id: 'client-test-1', firstName: 'Test', lastName: 'Client', email: 't@example.com',
+      phone: '', address: '', city: '', state: '', zip: '', companyName: 'Test LLC',
+      ein: '88-4192041', plan: 'A', stage: 'NEW', intakeToken: 'tok',
+      creditProfile: { currentScores: {}, targetScore: 750, reportText: '', negativeItems: [], debtAccounts: [] },
+      agentOutputs: {}, emailLog: [], disputes: [], notes: '',
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      serviceConnections: {
+        monitoring: { provider: 'IdentityIQ' },
+        mailjet: { apiKey: 'test-mailjet-key', secretKey: 'test-mailjet-secret', fromEmail: 't@example.com' },
+        letterstream: { apiKey: 'test-letterstream-key' },
+      },
+    };
+    saveClient(client);
+    const ready = getMonitoringSyncStatus();
+    assert.equal(ready.clientsWithEin, 1);
+    assert.equal(ready.clientsWithMonitoring, 1);
+    assert.equal(ready.clientsWithMailjet, 1);
+    assert.equal(ready.clientsWithLetterstream, 1);
+    assert.equal(ready.mode, 'REPORT_PARSER');
+    assert.equal(ready.productionReady, true);
+    assert.deepEqual(getClientReadiness(client).missing, []);
+    assert.equal(maskEin(client.ein), '**-***2041');
+    assert.equal(isValidEin('99-1234567'), false);
   });
 });

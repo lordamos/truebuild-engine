@@ -43,6 +43,13 @@ export function NewClient({ navigate }: Props) {
     zip: '',
     companyName: '',
     ein: '',
+    monitoringProvider: '',
+    monitoringApiKey: '',
+    mailjetApiKey: '',
+    mailjetSecretKey: '',
+    mailjetFromEmail: '',
+    letterstreamApiKey: '',
+    letterstreamApiSecret: '',
     businessType: '',
     plan: 'A' as 'A' | 'B',
     equifax: '',
@@ -74,8 +81,14 @@ export function NewClient({ navigate }: Props) {
           throw new Error('Federal EIN must be a valid 9-digit EIN (XX-XXXXXXX).');
         }
       }
+      const { monitoringProvider, monitoringApiKey, mailjetApiKey, mailjetSecretKey, mailjetFromEmail, letterstreamApiKey, letterstreamApiSecret, ...rest } = form;
       const payload = {
-        ...form,
+        ...rest,
+        serviceConnections: {
+          monitoring: { provider: monitoringProvider, apiKey: monitoringApiKey },
+          mailjet: { apiKey: mailjetApiKey, secretKey: mailjetSecretKey, fromEmail: mailjetFromEmail },
+          letterstream: { apiKey: letterstreamApiKey, apiSecret: letterstreamApiSecret },
+        },
         creditProfile: {
           currentScores: {
             equifax: form.equifax ? parseInt(form.equifax) : undefined,
@@ -315,7 +328,7 @@ export function NewClient({ navigate }: Props) {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className={labelCls}>Federal EIN</label>
+                    <label className={labelCls}>Client Federal EIN (entered by client)</label>
                     <input
                       className={inputCls}
                       placeholder="XX-XXXXXXX"
@@ -336,6 +349,39 @@ export function NewClient({ navigate }: Props) {
                       <option value="S-Corp">S-Corporation</option>
                       <option value="Sole Proprietor">Sole Proprietorship</option>
                     </select>
+                  </div>
+                </div>
+
+                <div className="rounded-xl p-4 space-y-3 border border-white/[0.08] bg-canvas-base">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-white">Client Service Signups</h3>
+                  <p className="text-xs text-lux-secondary">
+                    The client signs up for credit monitoring, Mailjet, and LetterStream themselves
+                    and connects their own accounts here. These are never agency accounts.
+                  </p>
+                  <p className="text-xs text-lux-secondary">
+                    Credit monitoring signup:{' '}
+                    <a className="text-[#D4AF6A] underline" href="https://www.smartcredit.com/join/?pid=81764" target="_blank" rel="noreferrer">SmartCredit</a>
+                    {' '}or sign up with IdentityIQ directly, then enter the provider below.
+                  </p>
+                  <p className="text-[11px] text-lux-tertiary">
+                    Affiliate disclosure: the SmartCredit link above is an affiliate link. We may earn
+                    a commission when a client signs up through it, at no extra cost to the client.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div><label className={labelCls}>Monitoring Provider (client account)</label>
+                      <input className={inputCls} placeholder="SmartCredit / IdentityIQ" value={form.monitoringProvider} onChange={set('monitoringProvider')} /></div>
+                    <div><label className={labelCls}>Monitoring API Key (optional)</label>
+                      <input type="password" className={inputCls} value={form.monitoringApiKey} onChange={set('monitoringApiKey')} /></div>
+                    <div><label className={labelCls}>Client Mailjet API Key</label>
+                      <input type="password" className={inputCls} value={form.mailjetApiKey} onChange={set('mailjetApiKey')} /></div>
+                    <div><label className={labelCls}>Client Mailjet Secret Key</label>
+                      <input type="password" className={inputCls} value={form.mailjetSecretKey} onChange={set('mailjetSecretKey')} /></div>
+                    <div><label className={labelCls}>Client Mailjet From Email</label>
+                      <input type="email" className={inputCls} value={form.mailjetFromEmail} onChange={set('mailjetFromEmail')} /></div>
+                    <div><label className={labelCls}>Client LetterStream API Key</label>
+                      <input type="password" className={inputCls} value={form.letterstreamApiKey} onChange={set('letterstreamApiKey')} /></div>
+                    <div><label className={labelCls}>Client LetterStream API Secret</label>
+                      <input type="password" className={inputCls} value={form.letterstreamApiSecret} onChange={set('letterstreamApiSecret')} /></div>
                   </div>
                 </div>
 

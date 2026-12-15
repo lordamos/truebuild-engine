@@ -10,15 +10,14 @@ import {
   getDispatchEvents,
   getRawStore,
   getSeedRuns,
-  getSettings,
   getShellRecord,
-  saveSettings,
+  saveClient,
 } from './dataStore.js';
 import { detectEnvPlaceholders, isPlaceholderValue } from './envConfig.js';
+import { getClientReadiness, missingServiceMessage } from '../../shared/clientReadiness.js';
 
 export function runDataIntegrityAudit(): DataIntegrityReport {
   const store = getRawStore();
-  const settings = getSettings();
   const shell = getShellRecord();
   const users = getAuthUsers();
   const clients = getAllClients();
@@ -36,7 +35,7 @@ export function runDataIntegrityAudit(): DataIntegrityReport {
     });
   }
 
-  if (shell) {
+  if (shell && shell.ein && shell.ein.trim() !== '') {
     const einRes = validateEin(shell.ein);
     if (!einRes.valid) {
       issues.push({
@@ -45,19 +44,6 @@ export function runDataIntegrityAudit(): DataIntegrityReport {
         entityId: shell.id,
         field: 'ein',
         message: einRes.reason || 'Invalid shell EIN',
-      });
-    }
-  }
-
-  if (settings.ein && settings.ein.trim() !== '') {
-    const einRes = validateEin(settings.ein);
-    if (!einRes.valid) {
-      issues.push({
-        severity: 'ERROR',
-        entity: 'Settings',
-        entityId: 'provider-settings',
-        field: 'ein',
-        message: einRes.reason || 'Invalid settings EIN',
       });
     }
   }
@@ -175,47 +161,30 @@ export function runDataIntegrityAudit(): DataIntegrityReport {
 }
 
 export function getMonitoringSyncStatus(): MonitoringSyncStatus {
-  const settings = getSettings();
   const clients = getAllClients();
   const seedRuns = getSeedRuns();
   const dispatchEvents = getDispatchEvents();
   const integrity = runDataIntegrityAudit();
 
-  const placeholders = new Set<string>(detectEnvPlaceholders());
-  if (settings.ein && isPlaceholderValue(settings.ein)) placeholders.add('ein');
-  if (settings.monitoringProvider && isPlaceholderValue(settings.monitoringProvider)) {
-    placeholders.add('monitoringProvider');
-  }
-  if (settings.monitoringApiKey && isPlaceholderValue(settings.monitoringApiKey)) {
-    placeholders.add('monitoringApiKey');
-  }
-  if (settings.mailjetApiKey && isPlaceholderValue(settings.mailjetApiKey)) {
-    placeholders.add('mailjetApiKey');
-  }
-  if (settings.letterstreamApiKey && isPlaceholderValue(settings.letterstreamApiKey)) {
-    placeholders.add('letterstreamApiKey');
-  }
+  const placeholders = detectEnvPlaceholders();
+  const placeholderDetected = placeholders.length > 0;
 
-  const provider =
-    settings.monitoringProvider && !isPlaceholderValue(settings.monitoringProvider)
-      ? settings.monitoringProvider.trim()
-      : null;
-  const credentialsConfigured = Boolean(
-    settings.monitoringApiKey && !isPlaceholderValue(settings.monitoringApiKey)
+  // EIN, monitoring, Mailjet, and LetterStream are per-client signups.
+  // Their absence for any client is never a global production blocker.
+  const readiness = clients.map(getClientReadiness);
+  const clientsWithEin = readiness.filter((r) => r.ein).length;
+  const clientsWithMonitoring = readiness.filter((r) => r.monitoring).length;
+  const clientsWithMailjet = readiness.filter((r) => r.mailjet).length;
+  const clientsWithLetterstream = readiness.filter((r) => r.letterstream).length;
+
+  const connected = clients.filter((c) => c.serviceConnections?.monitoring?.provider?.trim());
+  const provider = connected[0]?.serviceConnections?.monitoring?.provider?.trim() || null;
+  const credentialsConfigured = connected.some(
+    (c) => c.serviceConnections?.monitoring?.apiKey && !isPlaceholderValue(c.serviceConnections.monitoring.apiKey)
   );
-  const einConfigured = validateEin(settings.ein).valid;
-  const mailjetConfigured = Boolean(
-    settings.mailjetApiKey &&
-      !isPlaceholderValue(settings.mailjetApiKey) &&
-      settings.mailjetSecretKey &&
-      !isPlaceholderValue(settings.mailjetSecretKey) &&
-      settings.fromEmail &&
-      !isPlaceholderValue(settings.fromEmail)
-  );
-  const letterstreamConfigured = Boolean(
-    settings.letterstreamApiKey &&
-      !isPlaceholderValue(settings.letterstreamApiKey)
-  );
+  let mode: MonitoringSyncStatus['mode'] = 'UNCONFIGURED';
+  if (connected.length > 0 && credentialsConfigured) mode = 'API_LIVE';
+  else if (connected.length > 0) mode = 'REPORT_PARSER';
 
   const clientsWithReports = clients.filter(
     (c) =>
@@ -223,64 +192,39 @@ export function getMonitoringSyncStatus(): MonitoringSyncStatus {
       (c.creditProfile?.negativeItems?.length ?? 0) > 0
   ).length;
 
-  let mode: MonitoringSyncStatus['mode'] = 'UNCONFIGURED';
-  if (provider && credentialsConfigured) mode = 'API_LIVE';
-  else if (provider) mode = 'REPORT_PARSER';
-
-  const placeholderList = Array.from(placeholders);
-  const placeholderDetected = placeholderList.length > 0;
-  const syncReady = Boolean(provider && !placeholderDetected && integrity.passed);
-
   const blockers: string[] = [];
-  if (!einConfigured) blockers.push('COMPANY_EIN missing or invalid');
-  if (!provider) blockers.push('MONITORING_PROVIDER missing');
-  if (provider && !credentialsConfigured) blockers.push('MONITORING_API_KEY missing for live API sync');
-  if (!mailjetConfigured) blockers.push('Mailjet credentials / MAILJET_FROM_EMAIL missing');
-  if (!letterstreamConfigured) blockers.push('LetterStream live API credentials missing');
-  if (placeholderDetected) blockers.push(`Placeholder values detected: ${placeholderList.join(', ')}`);
+  if (placeholderDetected) blockers.push(`Placeholder values detected: ${placeholders.join(', ')}`);
   if (!integrity.passed) blockers.push(`Integrity audit flagged ${integrity.issues.length} issue(s)`);
 
-  const productionReady =
-    einConfigured &&
-    Boolean(provider) &&
-    mailjetConfigured &&
-    letterstreamConfigured &&
-    !placeholderDetected &&
-    integrity.passed;
+  const productionReady = blockers.length === 0;
+  const syncReady = connected.length > 0 && integrity.passed;
 
-  let message = 'Monitoring sync active.';
-  if (placeholderDetected) {
-    message = `Placeholder value detected in: ${placeholderList.join(', ')}.`;
-  } else if (!integrity.passed) {
-    message = `Data integrity check failed with ${integrity.issues.length} error(s).`;
-  } else if (!provider && !einConfigured) {
-    message =
-      'Configure MONITORING_PROVIDER and COMPANY_EIN in environment or System Settings.';
-  } else if (!provider) {
-    message = 'Configure MONITORING_PROVIDER in environment or System Settings.';
-  } else if (!einConfigured) {
-    message = `Monitoring provider (${provider}) active; COMPANY_EIN still needs a valid 9-digit EIN.`;
-  } else if (mode === 'REPORT_PARSER') {
-    message = `Provider ${provider} active in tri-merge report ingestion mode (add MONITORING_API_KEY for automated API pull).`;
-  } else {
-    message = `Provider ${provider} configured with live API credentials and valid EIN.`;
-  }
+  let message = 'App production checks pass. Each client connects their own EIN, monitoring, Mailjet, and LetterStream.';
+  if (placeholderDetected) message = `Placeholder value detected in: ${placeholders.join(', ')}.`;
+  else if (!integrity.passed) message = `Data integrity check failed with ${integrity.issues.length} error(s).`;
+  else if (connected.length === 0) message = 'No client has connected credit monitoring yet. Each client signs up for monitoring themselves and connects their own account.';
 
   const latestSeed = seedRuns[0] || null;
   const terminalEvents = dispatchEvents.filter((e) => e.eventType !== 'DISPATCH_QUEUED');
+  const lastSyncAt = connected
+    .map((c) => c.serviceConnections?.monitoring?.lastSyncAt)
+    .filter(Boolean)
+    .sort()
+    .pop() || null;
 
   return {
     provider,
     mode,
     credentialsConfigured,
-    einConfigured,
-    mailjetConfigured,
-    letterstreamConfigured,
+    clientsWithEin,
+    clientsWithMonitoring,
+    clientsWithMailjet,
+    clientsWithLetterstream,
     placeholderDetected,
-    placeholders: placeholderList,
+    placeholders,
     clientsTracked: clients.length,
     clientsWithReports,
-    lastSyncAt: settings.monitoringLastSyncAt || null,
+    lastSyncAt,
     syncReady,
     productionReady,
     blockers,
@@ -302,102 +246,65 @@ export function getMonitoringSyncStatus(): MonitoringSyncStatus {
   };
 }
 
-export async function runMonitoringSync(): Promise<{
+export async function runMonitoringSync(clientId?: string): Promise<{
   ok: boolean;
   httpStatus: number;
   status: MonitoringSyncStatus;
   remoteReachable: boolean | null;
   syncNote: string;
 }> {
-  const settings = getSettings();
   const statusBefore = getMonitoringSyncStatus();
+  if (statusBefore.placeholderDetected || !statusBefore.integrity.passed) {
+    return { ok: false, httpStatus: 422, status: statusBefore, remoteReachable: null, syncNote: statusBefore.message };
+  }
 
-  if (statusBefore.placeholderDetected) {
-    return {
-      ok: false,
-      httpStatus: 422,
-      status: statusBefore,
-      remoteReachable: null,
-      syncNote: statusBefore.message,
-    };
+  const clients = getAllClients();
+  const targets = clientId ? clients.filter((c) => c.id === clientId) : clients;
+  if (clientId && targets.length === 0) {
+    return { ok: false, httpStatus: 404, status: statusBefore, remoteReachable: null, syncNote: 'Client not found.' };
   }
-  if (!statusBefore.integrity.passed) {
+  const connected = targets.filter((c) => c.serviceConnections?.monitoring?.provider?.trim());
+  if (connected.length === 0) {
+    const who = targets[0];
     return {
       ok: false,
       httpStatus: 422,
       status: statusBefore,
       remoteReachable: null,
-      syncNote: statusBefore.message,
-    };
-  }
-  if (statusBefore.mode === 'UNCONFIGURED') {
-    return {
-      ok: false,
-      httpStatus: 422,
-      status: statusBefore,
-      remoteReachable: null,
-      syncNote: 'Monitoring provider is unconfigured. Set MONITORING_PROVIDER before syncing.',
+      syncNote: who
+        ? missingServiceMessage(who, 'monitoring')
+        : 'No client has connected credit monitoring yet. Each client signs up for monitoring themselves and connects their own account.',
     };
   }
 
   let remoteReachable: boolean | null = null;
-  let syncNote = statusBefore.message;
-
-  if (statusBefore.mode === 'API_LIVE') {
-    if (!settings.monitoringSyncUrl || !settings.monitoringSyncUrl.startsWith('https://')) {
-      return {
-        ok: false,
-        httpStatus: 422,
-        status: statusBefore,
-        remoteReachable: false,
-        syncNote: 'MONITORING_SYNC_URL (https://...) is required for live API monitoring sync.',
-      };
-    }
-
-    try {
-      const res = await fetch(settings.monitoringSyncUrl, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${settings.monitoringApiKey}`,
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(8000),
-      });
-      remoteReachable = res.ok;
-      if (!res.ok) {
-        return {
-          ok: false,
-          httpStatus: 502,
-          status: statusBefore,
-          remoteReachable: false,
-          syncNote: `Remote monitoring sync endpoint returned HTTP ${res.status}.`,
-        };
+  const notes: string[] = [];
+  for (const client of connected) {
+    const conn = client.serviceConnections!.monitoring!;
+    if (conn.apiKey && !isPlaceholderValue(conn.apiKey)) {
+      if (!conn.syncUrl || !conn.syncUrl.startsWith('https://')) {
+        return { ok: false, httpStatus: 422, status: statusBefore, remoteReachable: false, syncNote: `${missingServiceMessage(client, 'monitoring')} A https sync URL is required for live API sync.` };
       }
-      syncNote = `Remote monitoring sync succeeded (HTTP ${res.status}).`;
-    } catch (err: any) {
-      return {
-        ok: false,
-        httpStatus: 502,
-        status: statusBefore,
-        remoteReachable: false,
-        syncNote: `Remote monitoring sync failed: ${err?.message || 'network error'}`,
-      };
+      try {
+        const res = await fetch(conn.syncUrl, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${conn.apiKey}`, Accept: 'application/json' },
+          signal: AbortSignal.timeout(8000),
+        });
+        remoteReachable = res.ok;
+        if (!res.ok) {
+          return { ok: false, httpStatus: 502, status: statusBefore, remoteReachable: false, syncNote: `Remote monitoring sync endpoint returned HTTP ${res.status}.` };
+        }
+        notes.push(`Remote monitoring sync succeeded for client ${client.id} (HTTP ${res.status}).`);
+      } catch (err: any) {
+        return { ok: false, httpStatus: 502, status: statusBefore, remoteReachable: false, syncNote: `Remote monitoring sync failed: ${err?.message || 'network error'}` };
+      }
+    } else {
+      notes.push(`Verified client ${client.id} dossier under ${conn.provider} (report ingestion mode).`);
     }
-  } else {
-    syncNote = `Verified ${statusBefore.clientsWithReports} of ${statusBefore.clientsTracked} client dossier(s) under ${statusBefore.provider} (${statusBefore.mode}).`;
+    conn.lastSyncAt = new Date().toISOString();
+    saveClient(client);
   }
 
-  const now = new Date().toISOString();
-  saveSettings({
-    ...settings,
-    monitoringLastSyncAt: now,
-  });
-
-  return {
-    ok: true,
-    httpStatus: 200,
-    status: getMonitoringSyncStatus(),
-    remoteReachable,
-    syncNote,
-  };
+  return { ok: true, httpStatus: 200, status: getMonitoringSyncStatus(), remoteReachable, syncNote: notes.join(' ') };
 }

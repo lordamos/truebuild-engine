@@ -1,6 +1,5 @@
 import type { Client, EmailStage, EmailLogEntry, PricingPlan } from '../../shared/types/credit.js';
 import { dispatchEmailThroughPipeline } from './dispatchPipeline.js';
-import { getSettings } from './dataStore.js';
 import { v4 as uuidv4 } from 'uuid';
 
 // ── Shared Email Layout ───────────────────────────────────────
@@ -258,6 +257,7 @@ export async function dispatchEmail(
 
   const dispatchOut = await dispatchEmailThroughPipeline({
     clientId: client.id,
+    client,
     stage,
     simulate: options?.simulate,
     email: {

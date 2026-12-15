@@ -62,11 +62,9 @@ export async function seedDeterministicWorkspace(
     process.env.CRM_ADMIN_PASSWORD ||
     `SeedPass-${crypto.createHash('sha256').update(seedKey).digest('hex').slice(0, 12)}`;
 
-  // 1. Shell Entity Record + Validated Deterministic EIN
-  const shellEin =
-    process.env.COMPANY_EIN && validateEin(process.env.COMPANY_EIN).valid
-      ? validateEin(process.env.COMPANY_EIN).formatted!
-      : generateDeterministicEin(`${seedKey}:shell`);
+  // 1. Shell Entity Record. EIN is per-client, entered by the client;
+  // no agency EIN is embedded or seeded.
+  const shellEin = '';
 
   const shell: ShellEntityRecord = {
     id: 'shell-sumthin3lse-global',
@@ -117,10 +115,6 @@ export async function seedDeterministicWorkspace(
     state: shell.state,
     zip: shell.zip,
     companyName: shell.legalName,
-    ein: shell.ein,
-    fromName: 'Credit Acceleration Team',
-    fromEmail: shell.email,
-    monitoringProvider: process.env.MONITORING_PROVIDER || currentStore.settings.monitoringProvider || 'IdentityIQ',
   });
 
   // 3. Deterministic Client Records linked to Shell + Auth + Validated EINs
