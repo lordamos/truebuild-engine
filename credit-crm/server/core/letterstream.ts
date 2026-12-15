@@ -177,6 +177,7 @@ export async function testLetterStreamConnection(client?: Client): Promise<{
   message: string;
   accountStatus: string;
 }> {
+  const conn = client?.serviceConnections?.letterstream;
   if (!conn?.apiKey || isPlaceholderValue(conn?.apiKey)) {
     return {
       success: false,
