@@ -88,7 +88,7 @@ describe('envConfig, auth, and monitoring', () => {
   it('health blockers exclude per-client EIN, monitoring, Mailjet, and LetterStream', async () => {
     isolateStore();
     const { saveClient } = await import('../server/core/dataStore.js');
-    const { getClientReadiness, maskEin } = await import('../../shared/clientReadiness.js');
+    const { getClientReadiness, maskEin } = await import('../shared/clientReadiness.js');
 
     const unconfigured = getMonitoringSyncStatus();
     assert.equal(unconfigured.mode, 'UNCONFIGURED');
