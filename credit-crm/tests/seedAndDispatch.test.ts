@@ -69,7 +69,8 @@ describe('deterministic seed, EIN generation, dispatch pipeline, and monitoring'
     });
 
     assert.equal(first.seedRun.integrityPassed, true);
-    assert.equal(first.seedRun.counts.einsValidated, 3);
+    assert.equal(first.seedRun.counts.einsValidated, 2);
+    assert.equal(first.shell.ein, '');
     assert.equal(first.clients.length, 2);
     assert.equal(first.authUser.shellId, first.shell.id);
     for (const client of first.clients) {

@@ -276,7 +276,7 @@ export async function seedDeterministicWorkspace(
 
   // 5. Post-seed EIN + Relationship Integrity Verification
   const errors: string[] = [];
-  const einsToCheck = [shell.ein, ...seededClients.map((c) => c.ein || '')];
+  const einsToCheck = seededClients.map((c) => c.ein || ''); // shell/agency EIN is never embedded; EIN is per-client
   let einsValidated = 0;
   for (const ein of einsToCheck) {
     const res = validateEin(ein);
