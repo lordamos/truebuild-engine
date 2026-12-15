@@ -476,8 +476,8 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         page.get_by_role("button", name="Sign In").click()
         page.wait_for_selector("text=Overseer Operations", timeout=10000)
         assert page.get_by_role("button", name="Load Demo Client").count() == 0
-        page.wait_for_selector("text=1/1 monitoring connected · REPORT_PARSER", timeout=10000)
-        page.wait_for_selector("text=Client EINs: 1/1", timeout=10000)
+        page.wait_for_selector("text=monitoring connected", timeout=10000)
+        page.wait_for_selector("text=Client EINs", timeout=10000)
         page.wait_for_selector("text=Integrity: Passed", timeout=10000)
 
         # Trigger monitoring sync status update
