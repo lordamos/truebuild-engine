@@ -72,7 +72,6 @@ def test_credit_crm_core_routes_render(browser: Browser, credit_crm_url: str) ->
 
         for nav_label, expected_hash in [
             ("Client Intake", "#/new"),
-            ("Covenant of Transparency", "#/covenant"),
             ("Engine Config", "#/settings"),
             ("Operations Dashboard", "#/"),
         ]:

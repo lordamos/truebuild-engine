@@ -18,7 +18,6 @@ import type { Page } from '../App';
 import { AutoRepairEngine } from '../components/AutoRepairEngine';
 import { FcraWalkthroughEngine } from '../components/FcraWalkthroughEngine';
 import { PositiveTradelinesEngine } from '../components/PositiveTradelinesEngine';
-import { CovenantOfTransparency } from '../components/CovenantOfTransparency';
 import { FundingReadinessPanel } from '../components/FundingReadinessPanel';
 import { 
   ArrowLeft, 
@@ -56,7 +55,6 @@ import {
   ExternalLink,
   PlusCircle,
   ShieldAlert,
-  Compass,
   Landmark
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -70,7 +68,7 @@ const EMAIL_STAGES: EmailStage[] = ['WELCOME', 'DOCS_VERIFIED', 'SUBMITTED', 'AP
 
 interface Props { clientId: string; navigate: (p: Page) => void; demoEnabled?: boolean; }
 
-type Tab = 'overview' | 'fcra-strategy' | 'positive-tradelines' | 'funding-readiness' | 'repair' | 'covenant' | 'business-audit' | 'truebuild' | 'agents' | 'emails' | 'disputes' | 'agreement';
+type Tab = 'overview' | 'fcra-strategy' | 'positive-tradelines' | 'funding-readiness' | 'repair' | 'business-audit' | 'truebuild' | 'agents' | 'emails' | 'disputes' | 'agreement';
 
 function renderMarkdown(text: string): string {
   return text
@@ -345,7 +343,6 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
       group: 'Dossier',
       items: [
         { id: 'overview', label: 'Overview', icon: FileText },
-        { id: 'covenant', label: 'Covenant of Transparency', icon: Compass },
         { id: 'agreement', label: 'Legal Agreement', icon: FileCheck2 },
       ],
     },
@@ -678,13 +675,6 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                   client={client}
                   onUpdate={(updated) => setClient(updated)}
                 />
-              )}
-
-              {/* Tab: Covenant of Transparency */}
-              {tab === 'covenant' && (
-                <div className="rounded-xl bg-surface-subtle border border-[#D4AF6A]/25 p-6 md:p-8">
-                  <CovenantOfTransparency signatoryName={`${client.firstName} ${client.lastName}`} />
-                </div>
               )}
 
               {/* Tab: Auto Repair */}

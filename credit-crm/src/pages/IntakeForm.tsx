@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Lock, CheckCircle2, AlertCircle, RefreshCw, Compass } from 'lucide-react';
+import { Lock, CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
 
 const API = '/api';
 
@@ -15,7 +15,6 @@ export function IntakeForm({ token }: Props) {
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState('');
-  const [covenantAgreed, setCovenantAgreed] = useState(true);
 
   const submit = async () => {
     if (!reportText || reportText.trim().length < 50) {
@@ -132,30 +131,9 @@ export function IntakeForm({ token }: Props) {
             </div>
           )}
 
-          <div className="p-4 rounded-xl bg-[#D4AF6A]/[0.06] border border-[#D4AF6A]/25 space-y-2">
-            <div className="flex items-center gap-2 text-[#E4C484] text-xs font-semibold uppercase tracking-wider">
-              <Compass className="w-4 h-4 text-[#D4AF6A]" />
-              <span>The Covenant of Transparency</span>
-            </div>
-            <p className="text-[11px] text-slate-300 leading-relaxed italic">
-              &ldquo;Truth is established not by what you say, but by the safety of the container you create. We reward truth with the space to solve the problem together.&rdquo;
-            </p>
-            <label className="flex items-start gap-2.5 pt-1 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={covenantAgreed}
-                onChange={(e) => setCovenantAgreed(e.target.checked)}
-                className="mt-0.5 rounded border-white/20 bg-canvas-base text-[#D4AF6A] focus:ring-[#D4AF6A]"
-              />
-              <span className="text-[11px] text-slate-200 font-medium">
-                I commit to complete transparency—answering the intent, not just the literal words, so we can build together.
-              </span>
-            </label>
-          </div>
-
           <button
             onClick={submit}
-            disabled={submitting || reportText.trim().length < 50 || !covenantAgreed}
+            disabled={submitting || reportText.trim().length < 50}
             className="w-full py-3 bg-[#D4AF6A] hover:bg-[#E4C484] disabled:opacity-45 text-[#08090C] rounded-lg font-semibold text-xs uppercase tracking-wider transition-colors flex items-center justify-center gap-2"
           >
             {submitting ? (

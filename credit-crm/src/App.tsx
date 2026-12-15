@@ -4,13 +4,11 @@ import { ClientDetail } from './pages/ClientDetail';
 import { NewClient } from './pages/NewClient';
 import { Settings } from './pages/Settings';
 import { IntakeForm } from './pages/IntakeForm';
-import { CovenantOfTransparency } from './components/CovenantOfTransparency';
 import { LoginGate } from './components/LoginGate';
 import {
   LayoutDashboard,
   UserPlus,
   Settings as SettingsIcon,
-  Compass,
   Activity,
   WifiOff,
   LogOut,
@@ -23,7 +21,6 @@ export type Page =
   | { name: 'client'; id: string }
   | { name: 'new-client' }
   | { name: 'settings' }
-  | { name: 'covenant' }
   | { name: 'intake'; token: string };
 
 export default function App() {
@@ -48,8 +45,6 @@ export default function App() {
         setPage({ name: 'new-client' });
       } else if (hash === '#/settings') {
         setPage({ name: 'settings' });
-      } else if (hash === '#/covenant') {
-        setPage({ name: 'covenant' });
       } else {
         setPage({ name: 'dashboard' });
       }
@@ -115,7 +110,6 @@ export default function App() {
     if (p.name === 'client') targetHash = `#/client/${p.id}`;
     else if (p.name === 'new-client') targetHash = '#/new';
     else if (p.name === 'settings') targetHash = '#/settings';
-    else if (p.name === 'covenant') targetHash = '#/covenant';
     setPage(p);
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
@@ -149,7 +143,6 @@ export default function App() {
   const navItems = [
     { id: 'dashboard', label: 'Operations Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
     { id: 'new-client', label: 'Client Intake', shortLabel: 'Intake', icon: UserPlus },
-    { id: 'covenant', label: 'Covenant of Transparency', shortLabel: 'Covenant', icon: Compass },
     { id: 'settings', label: 'Engine Config', shortLabel: 'Config', icon: SettingsIcon },
   ];
 
@@ -307,11 +300,6 @@ export default function App() {
           {page.name === 'new-client' && <NewClient navigate={navigate} />}
           {page.name === 'settings' && (
             <Settings simulatedDispatchAllowed={simulatedDispatchAllowed} />
-          )}
-          {page.name === 'covenant' && (
-            <div className="max-w-6xl mx-auto p-6 md:p-8">
-              <CovenantOfTransparency />
-            </div>
           )}
         </motion.div>
       </main>

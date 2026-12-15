@@ -29,7 +29,6 @@ import {
   X,
   FileSpreadsheet,
   Award,
-  Compass,
   Columns3,
   List,
   Activity,
@@ -479,57 +478,33 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
       {clients.length === 0 ? (
         <motion.div
           variants={itemVariants}
-          className="grid lg:grid-cols-12 gap-5"
+          className="rounded-xl bg-surface-subtle border border-white/[0.08] p-6 md:p-7 flex flex-col md:flex-row md:items-center justify-between gap-6"
         >
-          <div className="lg:col-span-8 rounded-xl bg-surface-subtle border border-white/[0.08] p-6 md:p-7 flex flex-col justify-between gap-5">
-            <div className="space-y-2">
-              <div className="text-[11px] font-mono uppercase tracking-[0.14em] text-[#D4AF6A]">
-                Workspace Ready
-              </div>
-              <h2 className="font-display text-2xl md:text-3xl text-lux-primary">
-                Onboard your first commercial guarantor dossier
-              </h2>
-              <p className="text-xs md:text-sm text-lux-secondary max-w-xl leading-relaxed">
-                Create a live client record to run the 3-Bureau Discrepancy Comparator, 30/45-day FCRA clocks, Bank Stacking Sequence Planner, and corporate underwriting audit.
-              </p>
+          <div className="space-y-2">
+            <div className="text-[11px] font-mono uppercase tracking-[0.14em] text-[#D4AF6A]">
+              Workspace Ready
             </div>
-            <div className="flex flex-wrap items-center gap-3 pt-1">
-              <button
-                onClick={() => navigate({ name: 'new-client' })}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#D4AF6A] hover:bg-[#E4C484] text-[#08090C] font-semibold px-4 py-2.5 text-xs transition-colors"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>Create Live Client File</span>
-              </button>
-              <button
-                onClick={() => navigate({ name: 'settings' })}
-                className="inline-flex items-center gap-2 rounded-lg border border-white/[0.12] bg-surface-elevated hover:border-[#D4AF6A]/40 px-4 py-2.5 text-xs font-medium text-white transition-colors"
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-[#D4AF6A]" />
-                <span>System &amp; Env Readiness</span>
-              </button>
-            </div>
+            <h2 className="font-display text-2xl md:text-3xl text-lux-primary">
+              Onboard your first commercial guarantor dossier
+            </h2>
+            <p className="text-xs md:text-sm text-lux-secondary max-w-2xl leading-relaxed">
+              Create a live client record to run the 3-Bureau Discrepancy Comparator, 30/45-day FCRA clocks, Bank Stacking Sequence Planner, and corporate underwriting audit.
+            </p>
           </div>
-
-          <div className="lg:col-span-4 rounded-xl bg-surface-subtle border border-white/[0.08] p-6 flex flex-col justify-between gap-4">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-mono uppercase tracking-[0.14em] text-[#D4AF6A]">
-                  Governance Charter
-                </span>
-                <Compass className="w-4 h-4 text-[#D4AF6A]" />
-              </div>
-              <h3 className="font-display text-2xl text-lux-primary">Covenant of Transparency</h3>
-              <p className="text-xs text-lux-secondary leading-relaxed">
-                &ldquo;If you are a Judge, your partner will hide. If you are an Architect, your partner will build.&rdquo;
-              </p>
-            </div>
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
             <button
-              onClick={() => navigate({ name: 'covenant' })}
-              className="w-full inline-flex items-center justify-between rounded-lg border border-white/[0.1] bg-surface-elevated hover:border-[#D4AF6A]/45 px-3.5 py-2.5 text-xs font-medium text-[#E4C484] transition-colors"
+              onClick={() => navigate({ name: 'new-client' })}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#D4AF6A] hover:bg-[#E4C484] text-[#08090C] font-semibold px-4 py-2.5 text-xs transition-colors"
             >
-              <span>Review Covenant</span>
-              <ChevronRight className="w-4 h-4" />
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Create Live Client File</span>
+            </button>
+            <button
+              onClick={() => navigate({ name: 'settings' })}
+              className="inline-flex items-center gap-2 rounded-lg border border-white/[0.12] bg-surface-elevated hover:border-[#D4AF6A]/40 px-4 py-2.5 text-xs font-medium text-white transition-colors"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-[#D4AF6A]" />
+              <span>System &amp; Env Readiness</span>
             </button>
           </div>
         </motion.div>
@@ -863,29 +838,6 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
               </button>
             );
           })}
-        </motion.div>
-      )}
-
-      {/* Compact Governance Footer Bar */}
-      {clients.length > 0 && (
-        <motion.div
-          variants={itemVariants}
-          className="rounded-xl border border-[#D4AF6A]/25 bg-surface-subtle px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-        >
-          <div className="flex items-center gap-3 text-xs text-slate-300">
-            <Compass className="w-4 h-4 text-[#D4AF6A] shrink-0" />
-            <span>
-              <strong className="text-[#E4C484]">The Covenant of Transparency:</strong>{' '}
-              &ldquo;If you are a Judge, your partner will hide. If you are an Architect, your partner will build.&rdquo;
-            </span>
-          </div>
-          <button
-            onClick={() => navigate({ name: 'covenant' })}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4AF6A] hover:text-[#E4C484] shrink-0"
-          >
-            <span>Review Covenant</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
         </motion.div>
       )}
 
