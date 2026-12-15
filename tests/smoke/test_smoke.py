@@ -273,36 +273,17 @@ def test_credit_crm_fcra_rounds_tactics_and_diff_flow(browser: Browser, credit_c
         ).close()
 
 
-def test_credit_crm_demo_client_preview(browser: Browser, credit_crm_url: str) -> None:
-    context = browser.new_context()
-    page = context.new_page()
-    page_errors: list[str] = []
-    page.on("pageerror", lambda err: page_errors.append(str(err)))
-    demo_id = "demo-marcus-vance"
-
+def test_credit_crm_has_no_demo_client(credit_crm_url: str) -> None:
+    # Demo seeding was removed for production: the endpoint must not exist
+    # and must never create a client record.
+    req = urllib.request.Request(
+        f"{credit_crm_url}/api/clients/seed-demo", data=b"", method="POST"
+    )
     try:
-        page.goto(f"{credit_crm_url}/#/", wait_until="networkidle", timeout=15000)
-        page.get_by_role("button", name="Load Demo Client").click()
-        page.wait_for_url(f"**/#/client/{demo_id}", timeout=10000)
-        page.wait_for_selector("text=Marcus Vance (Demo)", timeout=10000)
-
-        page.get_by_role("button", name="FCRA 5-Step Engine").click()
-        page.wait_for_selector("text=3-Bureau Tradeline Discrepancy Comparator", timeout=10000)
-        page.get_by_role("button", name="Stage Factual Dispute").first.wait_for(
-            state="visible", timeout=10000
-        )
-
-        page.get_by_role("button", name="Funding & Bank Stacking").click()
-        page.wait_for_selector("text=Fundability Score: 65 / 100", timeout=10000)
-        page.wait_for_selector("text=Multi-Bank Stacking Sequence Planner", timeout=10000)
-        page.wait_for_selector("text=Navy Federal Credit Union", timeout=10000)
-        assert not page_errors, f"Uncaught page errors: {page_errors}"
-    finally:
-        context.close()
-        urllib.request.urlopen(
-            urllib.request.Request(f"{credit_crm_url}/api/clients/{demo_id}", method="DELETE"),
-            timeout=5.0,
-        ).close()
+        urllib.request.urlopen(req, timeout=5.0)
+        raise AssertionError("Expected seed-demo endpoint to be gone")
+    except urllib.error.HTTPError as err:
+        assert err.code in (404, 405)
 
 
 def test_credit_crm_auth_login_and_monitoring_sync(
@@ -353,37 +334,10 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         page.get_by_role("button", name="Engine Config").click()
         page.wait_for_selector("text=Credit Monitoring Provider & Sync Engine", timeout=10000)
 
-        # Return to Dashboard, seed demo client, generate custom dispute draft
+        # Return to Dashboard: production build has no demo seeding UI
         page.get_by_role("button", name="Operations Dashboard").click()
-        page.get_by_role("button", name="Load Demo Client").click()
-        page.wait_for_url("**/client/demo-marcus-vance", timeout=10000)
-        page.get_by_role("button", name="FCRA 5-Step Engine").click()
-        page.get_by_role("button", name="Proceed to Step 2: Draft Documented Dispute").click()
-        page.get_by_role("button", name="Regenerate 100% Customized Letters").click()
-        page.wait_for_selector("text=Documented Consumer-Voice Dispute", timeout=10000)
+        page.wait_for_selector("text=Overseer Operations", timeout=10000)
+        assert page.get_by_role("button", name="Load Demo Client").count() == 0
         assert not page_errors, f"Uncaught page errors: {page_errors}"
     finally:
-        # Clean up demo client via authenticated API call if still present
-        try:
-            login_req = urllib.request.Request(
-                f"{auth_credit_crm_url}/api/auth/login",
-                data=json.dumps(
-                    {
-                        "email": "smoke-admin@sumthin3lse-test.local",
-                        "password": "smoke-pass-9481-verify",
-                    }
-                ).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(login_req, timeout=5.0) as resp:
-                token = json.loads(resp.read().decode("utf-8"))["data"]["token"]
-            del_req = urllib.request.Request(
-                f"{auth_credit_crm_url}/api/clients/demo-marcus-vance",
-                headers={"Authorization": f"Bearer {token}"},
-                method="DELETE",
-            )
-            urllib.request.urlopen(del_req, timeout=5.0).close()
-        except Exception:
-            pass
         context.close()
