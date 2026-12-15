@@ -17,15 +17,17 @@ import {
 
 const API = '/api';
 
-export function Settings() {
+export function Settings({ simulatedDispatchAllowed = false }: { simulatedDispatchAllowed?: boolean }) {
   const [settings, setSettings] = useState<ProviderSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [showSecret, setShowSecret] = useState(false);
   const [testingPing, setTestingPing] = useState(false);
-  const [pingSuccess, setPingSuccess] = useState(false);
+  const [mailjetCheck, setMailjetCheck] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [letterstreamCheck, setLetterstreamCheck] = useState<{ ok: boolean; msg: string } | null>(null);
   const [monitoringStatus, setMonitoringStatus] = useState<MonitoringSyncStatus | null>(null);
   const [syncingMonitoring, setSyncingMonitoring] = useState(false);
+  const [monitoringSyncNotice, setMonitoringSyncNotice] = useState<{ ok: boolean; msg: string } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const fetchMonitoringStatus = () => {
@@ -50,11 +52,22 @@ export function Settings() {
 
   const testConnection = async () => {
     setTestingPing(true);
-    setTimeout(() => {
+    setMailjetCheck(null);
+    try {
+      const res = await fetch(`${API}/settings/test-mailjet`, { method: 'POST' });
+      const json = await res.json();
+      setMailjetCheck({
+        ok: Boolean(res.ok && json?.success),
+        msg: json?.message || `Mailjet test returned HTTP ${res.status}`,
+      });
+    } catch (e: any) {
+      setMailjetCheck({
+        ok: false,
+        msg: `Mailjet test failed: ${e?.message || 'network error'}`,
+      });
+    } finally {
       setTestingPing(false);
-      setPingSuccess(true);
-      setTimeout(() => setPingSuccess(false), 3500);
-    }, 800);
+    }
   };
 
   const save = async () => {
@@ -84,12 +97,22 @@ export function Settings() {
 
   const syncMonitoring = async () => {
     setSyncingMonitoring(true);
+    setMonitoringSyncNotice(null);
     try {
       const res = await fetch(`${API}/monitoring/sync`, { method: 'POST' });
       const json = await res.json();
-      if (res.ok && json?.success && json?.data) {
+      if (json?.data) {
         setMonitoringStatus(json.data);
       }
+      setMonitoringSyncNotice({
+        ok: Boolean(res.ok && json?.success),
+        msg: json?.message || json?.error || `Sync returned HTTP ${res.status}`,
+      });
+    } catch (e: any) {
+      setMonitoringSyncNotice({
+        ok: false,
+        msg: e?.message || 'Monitoring sync failed',
+      });
     } finally {
       setSyncingMonitoring(false);
     }
@@ -233,20 +256,28 @@ export function Settings() {
 
             {monitoringStatus && (
               <div className="p-3.5 rounded-lg bg-canvas-base border border-white/[0.08] text-xs text-slate-300 flex items-start gap-2.5">
-                {monitoringStatus.placeholderDetected ? (
+                {monitoringStatus.placeholderDetected || !monitoringStatus.integrity.passed ? (
                   <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                 ) : (
                   <ShieldCheck className="w-4 h-4 text-[#D4AF6A] shrink-0 mt-0.5" />
                 )}
-                <div className="space-y-1">
-                  <div>{monitoringStatus.message}</div>
+                <div className="space-y-1 flex-1">
+                  <div>{monitoringSyncNotice ? monitoringSyncNotice.msg : monitoringStatus.message}</div>
                   <div className="text-[11px] font-mono text-lux-tertiary">
                     Tracked Dossiers: {monitoringStatus.clientsTracked} · With Reports:{' '}
-                    {monitoringStatus.clientsWithReports}
+                    {monitoringStatus.clientsWithReports} · Seed Runs: {monitoringStatus.seedSummary.totalRuns} · Dispatch:{' '}
+                    {monitoringStatus.dispatchSummary.liveSent} live / {monitoringStatus.dispatchSummary.simulated} sim /{' '}
+                    {monitoringStatus.dispatchSummary.failed} fail · Integrity:{' '}
+                    {monitoringStatus.integrity.passed ? 'PASSED' : 'FAILED'}
                     {monitoringStatus.lastSyncAt
                       ? ` · Last Sync: ${new Date(monitoringStatus.lastSyncAt).toLocaleString()}`
                       : ''}
                   </div>
+                  {monitoringStatus.blockers.length > 0 && (
+                    <div className="text-[11px] font-mono text-amber-300">
+                      Production Blockers: {monitoringStatus.blockers.join(' · ')}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -284,9 +315,15 @@ export function Settings() {
                 </h2>
               </div>
               <div className="flex items-center gap-2">
-                {pingSuccess && (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
-                    Gateway Verified
+                {mailjetCheck && (
+                  <span
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                      mailjetCheck.ok
+                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
+                        : 'bg-rose-500/10 text-rose-300 border-rose-500/25'
+                    }`}
+                  >
+                    {mailjetCheck.ok ? 'Gateway Verified' : 'Not Configured / Error'}
                   </span>
                 )}
                 <button
@@ -299,10 +336,22 @@ export function Settings() {
                   ) : (
                     <Send className="w-3 h-3" />
                   )}
-                  <span>Test Ping</span>
+                  <span>Test Mailjet Connection</span>
                 </button>
               </div>
             </div>
+
+            {mailjetCheck && (
+              <div
+                className={`p-3 rounded-lg border text-xs ${
+                  mailjetCheck.ok
+                    ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200'
+                    : 'bg-rose-500/10 border-rose-500/25 text-rose-200'
+                }`}
+              >
+                {mailjetCheck.msg}
+              </div>
+            )}
 
             <div className="p-3.5 rounded-lg bg-[#D4AF6A]/[0.06] border border-[#D4AF6A]/25 text-slate-200 text-xs flex items-start gap-3">
               <ShieldCheck className="w-4 h-4 text-[#D4AF6A] shrink-0 mt-0.5" />
@@ -420,18 +469,29 @@ export function Settings() {
             </div>
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-              <span className="text-xs text-slate-300">Live dispatch only. Missing or invalid LetterStream credentials fail with an error. No simulated mail is ever sent.</span>
+              <span className="text-xs text-slate-300">
+                {simulatedDispatchAllowed
+                  ? 'Pipeline simulation enabled for non-production validation (ALLOW_SIMULATED_DISPATCH=true); live dispatch remains default.'
+                  : 'Live dispatch only. Missing or invalid LetterStream credentials fail with an error. No simulated mail is ever sent.'}
+              </span>
 
               <button
                 type="button"
                 onClick={async () => {
                   setTestingPing(true);
+                  setLetterstreamCheck(null);
                   try {
                     const res = await fetch(`${API}/settings/test-letterstream`, { method: 'POST' });
                     const j = await res.json();
-                    alert(j.message);
+                    setLetterstreamCheck({
+                      ok: Boolean(res.ok && j?.success),
+                      msg: j?.message || `LetterStream returned HTTP ${res.status}`,
+                    });
                   } catch (e: any) {
-                    alert('LetterStream connection test failed: ' + e.message);
+                    setLetterstreamCheck({
+                      ok: false,
+                      msg: 'LetterStream connection test failed: ' + e.message,
+                    });
                   } finally {
                     setTestingPing(false);
                   }
@@ -443,6 +503,18 @@ export function Settings() {
                 <span>Test LetterStream Connection</span>
               </button>
             </div>
+
+            {letterstreamCheck && (
+              <div
+                className={`p-3 rounded-lg border text-xs ${
+                  letterstreamCheck.ok
+                    ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200'
+                    : 'bg-rose-500/10 border-rose-500/25 text-rose-200'
+                }`}
+              >
+                {letterstreamCheck.msg}
+              </div>
+            )}
           </div>
 
           {saveError && (

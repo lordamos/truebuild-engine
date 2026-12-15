@@ -1,5 +1,5 @@
 import type { Client, EmailStage, EmailLogEntry, PricingPlan } from '../../shared/types/credit.js';
-import { sendEmail } from './mailer.js';
+import { dispatchEmailThroughPipeline } from './dispatchPipeline.js';
 import { getSettings } from './dataStore.js';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -223,7 +223,8 @@ export function buildPostCareEmail(client: Client): { subject: string; html: str
 export async function dispatchEmail(
   client: Client,
   stage: EmailStage,
-  extraData?: Record<string, any>
+  extraData?: Record<string, any>,
+  options?: { simulate?: boolean }
 ): Promise<EmailLogEntry> {
   let emailContent: { subject: string; html: string };
 
@@ -250,17 +251,27 @@ export async function dispatchEmail(
     mailjetMessageId: undefined,
   };
 
-  const result = await sendEmail({
-    toEmail: client.email,
-    toName: `${client.firstName} ${client.lastName}`,
-    subject: emailContent.subject,
-    htmlBody: emailContent.html,
+  if (!client.email) {
+    entry.status = 'FAILED';
+    return entry;
+  }
+
+  const dispatchOut = await dispatchEmailThroughPipeline({
+    clientId: client.id,
+    stage,
+    simulate: options?.simulate,
+    email: {
+      toEmail: client.email,
+      toName: `${client.firstName} ${client.lastName}`,
+      subject: emailContent.subject,
+      htmlBody: emailContent.html,
+    },
   });
 
-  if (result.success) {
+  if (dispatchOut.result.success) {
     entry.status = 'SENT';
     entry.sentAt = new Date().toISOString();
-    entry.mailjetMessageId = result.messageId;
+    entry.mailjetMessageId = dispatchOut.result.messageId;
   } else {
     entry.status = 'FAILED';
   }

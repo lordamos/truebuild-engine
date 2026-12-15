@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
+import { getAuthUsers } from './dataStore.js';
 import { getEnvRuntimeConfig, isPlaceholderValue } from './envConfig.js';
 
 export const SESSION_COOKIE_NAME = 'tb_crm_session';
@@ -34,8 +35,24 @@ export function timingSafeEqualString(a: string, b: string): boolean {
   return crypto.timingSafeEqual(sha256Buffer(a), sha256Buffer(b));
 }
 
+export function hashPasswordScrypt(password: string, deterministicSalt?: string): string {
+  const salt = deterministicSalt || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 32).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+export function verifyPasswordScrypt(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const derivedHex = crypto.scryptSync(password, salt, 32).toString('hex');
+  return timingSafeEqualString(derivedHex, expectedHex);
+}
+
 export function isAuthRequired(): boolean {
-  return getEnvRuntimeConfig().authRequired;
+  const env = getEnvRuntimeConfig();
+  return env.authRequired || getAuthUsers().length > 0;
 }
 
 export function verifyAdminCredentials(
@@ -43,7 +60,10 @@ export function verifyAdminCredentials(
   password: string
 ): { ok: true; email: string } | { ok: false; status: number; error: string } {
   const env = getEnvRuntimeConfig();
-  if (!env.adminPassword || isPlaceholderValue(env.adminPassword)) {
+  const storedUsers = getAuthUsers();
+  const hasEnvAdmin = Boolean(env.adminPassword) && !isPlaceholderValue(env.adminPassword);
+
+  if (!hasEnvAdmin && storedUsers.length === 0) {
     return {
       ok: false,
       status: 503,
@@ -63,17 +83,19 @@ export function verifyAdminCredentials(
     return { ok: false, status: 400, error: 'Email and password are required.' };
   }
 
-  if (env.adminEmail) {
-    if (!timingSafeEqualString(normalizedEmail, env.adminEmail.toLowerCase())) {
-      return { ok: false, status: 401, error: 'Invalid credentials.' };
+  if (hasEnvAdmin) {
+    const emailOk = !env.adminEmail || timingSafeEqualString(normalizedEmail, env.adminEmail.toLowerCase());
+    if (emailOk && timingSafeEqualString(password, env.adminPassword)) {
+      return { ok: true, email: env.adminEmail || normalizedEmail };
     }
   }
 
-  if (!timingSafeEqualString(password, env.adminPassword)) {
-    return { ok: false, status: 401, error: 'Invalid credentials.' };
+  const matchedUser = storedUsers.find((u) => u.email.toLowerCase() === normalizedEmail);
+  if (matchedUser && verifyPasswordScrypt(password, matchedUser.passwordHash)) {
+    return { ok: true, email: matchedUser.email };
   }
 
-  return { ok: true, email: env.adminEmail || normalizedEmail };
+  return { ok: false, status: 401, error: 'Invalid credentials.' };
 }
 
 export function signSessionToken(email: string): string | null {

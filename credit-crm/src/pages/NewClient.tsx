@@ -68,6 +68,12 @@ export function NewClient({ navigate }: Props) {
     setLoading(true);
     setError('');
     try {
+      if (form.ein && form.ein.trim() !== '') {
+        const cleaned = form.ein.trim().replace(/-/g, '');
+        if (!/^\d{9}$/.test(cleaned) || form.ein.toLowerCase().includes('xx')) {
+          throw new Error('Federal EIN must be a valid 9-digit EIN (XX-XXXXXXX).');
+        }
+      }
       const payload = {
         ...form,
         creditProfile: {

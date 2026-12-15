@@ -22,7 +22,9 @@ import {
   BUREAU_ADDRESSES
 } from '../core/fcraEngine.js';
 import { generateClientCustomDisputeLetters } from '../core/letterCustomizer.js';
-import { sendLetterThroughLetterStream } from '../core/letterstream.js';
+import { dispatchCertifiedMailThroughPipeline } from '../core/dispatchPipeline.js';
+import { isDemoModeEnabled } from '../core/envConfig.js';
+import { validateEin } from '../../shared/einGenerator.js';
 import { scheduleDisputeTimers } from '../../shared/disputeTimers.js';
 import {
   initializePositiveReportingSuite,
@@ -56,7 +58,16 @@ clientRouter.get('/intake/:token', (req, res) => {
 
 // POST create new client (internal onboarding)
 clientRouter.post('/', async (req, res) => {
-  const body = req.body;
+  const body = req.body || {};
+  let normalizedEin: string | undefined;
+  if (body.ein !== undefined && String(body.ein).trim() !== '') {
+    const einCheck = validateEin(String(body.ein));
+    if (!einCheck.valid) {
+      return res.status(400).json({ success: false, error: einCheck.reason });
+    }
+    normalizedEin = einCheck.formatted;
+  }
+
   const plan: PricingPlan = body.plan === 'B' ? 'B' : 'A';
   const invoiceAmount = plan === 'A' ? 1000 : 1500;
 
@@ -71,7 +82,7 @@ clientRouter.post('/', async (req, res) => {
     state: body.state ?? '',
     zip: body.zip ?? '',
     companyName: body.companyName ?? '',
-    ein: body.ein,
+    ein: normalizedEin,
     businessType: body.businessType,
     plan,
     stage: 'NEW',
@@ -123,7 +134,15 @@ clientRouter.post('/', async (req, res) => {
 clientRouter.patch('/:id', (req, res) => {
   const client = getClientById(req.params.id);
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
-  const updated = { ...client, ...req.body, id: client.id, updatedAt: new Date().toISOString() };
+  const incoming = { ...(req.body || {}) };
+  if (incoming.ein !== undefined && String(incoming.ein).trim() !== '') {
+    const einCheck = validateEin(String(incoming.ein));
+    if (!einCheck.valid) {
+      return res.status(400).json({ success: false, error: einCheck.reason });
+    }
+    incoming.ein = einCheck.formatted;
+  }
+  const updated = { ...client, ...incoming, id: client.id, updatedAt: new Date().toISOString() };
   saveClient(updated);
   res.json({ success: true, data: updated });
 });
@@ -377,11 +396,18 @@ clientRouter.post('/:id/truebuild/link-tradeline', (req, res) => {
 clientRouter.post('/:id/send-email', async (req, res) => {
   const client = getClientById(req.params.id);
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
-  const { stage, extraData } = req.body;
+  const { stage, extraData, simulate } = req.body || {};
   try {
-    const emailEntry = await dispatchEmail(client, stage, extraData);
+    const emailEntry = await dispatchEmail(client, stage, extraData, { simulate: Boolean(simulate) });
     client.emailLog.push(emailEntry);
     saveClient(client);
+    if (emailEntry.status === 'FAILED') {
+      return res.status(422).json({
+        success: false,
+        error: 'Email delivery failed. Verify Mailjet credentials, sender email, and client recipient address.',
+        data: emailEntry,
+      });
+    }
     res.json({ success: true, data: emailEntry });
   } catch (e: any) {
     res.status(500).json({ success: false, error: e.message });
@@ -777,7 +803,7 @@ clientRouter.post('/:id/letterstream/send', async (req, res) => {
   const client = getClientById(req.params.id);
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
 
-  const { letterId, deliveryType = 'CERTIFIED_ERR' } = req.body;
+  const { letterId, deliveryType = 'CERTIFIED_ERR', simulate = false } = req.body || {};
   const settings = getSettings();
 
   // Determine which letters to dispatch
@@ -793,79 +819,105 @@ clientRouter.post('/:id/letterstream/send', async (req, res) => {
     targetLetters = [found];
   }
 
+  if (targetLetters.length === 0) {
+    return res.status(400).json({ success: false, error: 'No dispute letters found to dispatch.' });
+  }
+
   const results = [];
+  let succeededCount = 0;
 
   for (const letter of targetLetters) {
     const bureau = letter.bureau || 'Experian';
-    try {
-      const jobResult = await sendLetterThroughLetterStream({
-        client,
-        letter,
-        bureau,
-        settings,
-        deliveryType
-      });
+    const dispatchOut = await dispatchCertifiedMailThroughPipeline({
+      client,
+      letter,
+      bureau,
+      settings,
+      deliveryType,
+      simulate: Boolean(simulate),
+    });
 
-      // Update Letter status & tracking
-      letter.status = 'SENT';
-      letter.sentAt = new Date().toISOString();
-      letter.letterstreamJobId = jobResult.jobId;
-      letter.trackingNumber = jobResult.trackingNumber;
-      letter.certifiedMailStatus = jobResult.status;
-      letter.mailingCost = jobResult.cost;
-      letter.deliveryType = deliveryType;
-
-      // 1. Automatically register into FCRA Evidence Vault (Step 4)
-      if (!client.fcraSession) {
-        client.fcraSession = initializeFcraSession(client);
-      }
-
-      client.fcraSession.evidenceFiles.push({
-        id: uuidv4(),
-        title: `LetterStream Certified Mail Dispatch (${bureau})`,
-        type: 'CERTIFIED_MAIL_RECEIPT',
-        bureau,
-        trackingNumber: jobResult.trackingNumber,
-        dateSentOrDelivered: new Date().toISOString().split('T')[0],
-        fileNotes: `Job ${jobResult.jobId} · USPS Certified Mail with ERR · Delivery to ${bureau}`,
-        verified: true,
-        createdAt: new Date().toISOString()
-      });
-
-      // 2. Automatically initialize or update 30-Day Statutory Clock (Step 3)
-      const existingDeadIdx = client.fcraSession.investigationDeadlines.findIndex(d => d.bureau === bureau);
-      const estDelivery = jobResult.estimatedDeliveryDate;
-      const d30 = new Date(estDelivery);
-      d30.setDate(d30.getDate() + 30);
-
-      const deadlineEntry = {
-        bureau,
-        trackingNumber: jobResult.trackingNumber,
-        deliveredDate: estDelivery,
-        day30Deadline: d30.toISOString().split('T')[0],
-        status: 'UNDER_INVESTIGATION' as const,
-        outcomeNotes: `Dispatched via LetterStream (Job ${jobResult.jobId}). 30-day investigation clock active.`
-      };
-
-      if (existingDeadIdx >= 0) {
-        client.fcraSession.investigationDeadlines[existingDeadIdx] = deadlineEntry;
-      } else {
-        client.fcraSession.investigationDeadlines.push(deadlineEntry);
-      }
-
-      if (!client.fcraSession.completedSteps.includes(2)) client.fcraSession.completedSteps.push(2);
-      if (!client.fcraSession.completedSteps.includes(3)) client.fcraSession.completedSteps.push(3);
-      if (!client.fcraSession.completedSteps.includes(4)) client.fcraSession.completedSteps.push(4);
-
-      results.push(jobResult);
-    } catch (err: any) {
-      console.error(`Failed to send letter to ${bureau}:`, err.message);
+    if (!dispatchOut.success || !dispatchOut.jobResult) {
       results.push({
         success: false,
         bureau,
-        error: err.message
+        transportMode: dispatchOut.transportMode,
+        error: dispatchOut.error || 'LetterStream dispatch failed',
       });
+      continue;
     }
+
+    const jobResult = dispatchOut.jobResult;
+    succeededCount++;
+
+    // Update Letter status & tracking
+    letter.status = 'SENT';
+    letter.sentAt = new Date().toISOString();
+    letter.letterstreamJobId = jobResult.jobId;
+    letter.trackingNumber = jobResult.trackingNumber;
+    letter.certifiedMailStatus = jobResult.status;
+    letter.mailingCost = jobResult.cost;
+    letter.deliveryType = deliveryType;
+
+    // 1. Register into FCRA Evidence Vault (Step 4)
+    if (!client.fcraSession) {
+      client.fcraSession = initializeFcraSession(client);
+    }
+
+    const modePrefix = jobResult.simulated ? '[SIMULATED] ' : '';
+    client.fcraSession.evidenceFiles.push({
+      id: uuidv4(),
+      title: `${modePrefix}LetterStream Certified Mail Dispatch (${bureau})`,
+      type: 'CERTIFIED_MAIL_RECEIPT',
+      bureau,
+      trackingNumber: jobResult.trackingNumber,
+      dateSentOrDelivered: new Date().toISOString().split('T')[0],
+      fileNotes: `${modePrefix}Job ${jobResult.jobId} · USPS Certified Mail with ERR · Delivery to ${bureau}`,
+      verified: !jobResult.simulated,
+      createdAt: new Date().toISOString(),
+    });
+
+    // 2. Initialize or update 30-Day Statutory Clock (Step 3)
+    const existingDeadIdx = client.fcraSession.investigationDeadlines.findIndex(d => d.bureau === bureau);
+    const estDelivery = jobResult.estimatedDeliveryDate;
+    const d30 = new Date(estDelivery);
+    d30.setDate(d30.getDate() + 30);
+
+    const deadlineEntry = {
+      bureau,
+      trackingNumber: jobResult.trackingNumber,
+      deliveredDate: estDelivery,
+      day30Deadline: d30.toISOString().split('T')[0],
+      status: 'UNDER_INVESTIGATION' as const,
+      outcomeNotes: `${modePrefix}Dispatched via LetterStream (Job ${jobResult.jobId}). 30-day investigation clock active.`,
+    };
+
+    if (existingDeadIdx >= 0) {
+      client.fcraSession.investigationDeadlines[existingDeadIdx] = deadlineEntry;
+    } else {
+      client.fcraSession.investigationDeadlines.push(deadlineEntry);
+    }
+
+    if (!client.fcraSession.completedSteps.includes(2)) client.fcraSession.completedSteps.push(2);
+    if (!client.fcraSession.completedSteps.includes(3)) client.fcraSession.completedSteps.push(3);
+    if (!client.fcraSession.completedSteps.includes(4)) client.fcraSession.completedSteps.push(4);
+
+    results.push(jobResult);
+  }
+
+  if (succeededCount === 0) {
+    const firstErr = results.find(
+      (r): r is { success: boolean; bureau: 'Equifax' | 'Experian' | 'TransUnion'; transportMode: any; error: string } =>
+        'error' in r && typeof r.error === 'string'
+    );
+    return res.status(422).json({
+      success: false,
+      error: firstErr?.error || 'LetterStream dispatch failed.',
+      data: {
+        dispatched: 0,
+        results,
+      },
+    });
   }
 
   // Set client stage to DISPUTE_ACTIVE if in earlier stage
@@ -879,10 +931,10 @@ clientRouter.post('/:id/letterstream/send', async (req, res) => {
   res.json({
     success: true,
     data: {
-      dispatched: results.length,
+      dispatched: succeededCount,
       results,
-      client
-    }
+      client,
+    },
   });
 });
 

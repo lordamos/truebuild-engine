@@ -116,6 +116,57 @@ jobs:
         run: |
           pytest tests/smoke -v --maxfail=3
 
+  seed-and-monitoring-audit:
+    name: Deterministic Seed, Dispatch & Integrity Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "credit-crm/package-lock.json"
+
+      - name: Install Credit CRM dependencies
+        run: npm --prefix credit-crm ci
+
+      - name: Run deterministic seed & simulated dispatch pipeline
+        env:
+          CREDIT_CRM_DATA_FILE: ${{ runner.temp }}/ci-seed-store.json
+          ALLOW_SIMULATED_DISPATCH: "true"
+          MONITORING_PROVIDER: "IdentityIQ"
+          SEED_KEY: ci-${{ github.run_id }}
+        run: |
+          npm --silent --prefix credit-crm run seed:ci > ${{ runner.temp }}/ci-seed-summary.json
+          cat ${{ runner.temp }}/ci-seed-summary.json
+
+      - name: Run monitoring & data integrity audit
+        env:
+          CREDIT_CRM_DATA_FILE: ${{ runner.temp }}/ci-seed-store.json
+          MONITORING_PROVIDER: "IdentityIQ"
+        run: |
+          npm --silent --prefix credit-crm run monitor:check -- --require-seed --require-dispatch --out ${{ runner.temp }}/ci-monitoring-audit.json
+          {
+            echo "### Seed & Monitoring Audit"
+            echo '```json'
+            cat ${{ runner.temp }}/ci-monitoring-audit.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload CI seed & monitoring audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: seed-monitoring-audit
+          path: |
+            ${{ runner.temp }}/ci-seed-summary.json
+            ${{ runner.temp }}/ci-monitoring-audit.json
+          retention-days: 14
+
   docker-builds:
     name: Docker Image Build Verification
     runs-on: ubuntu-latest
@@ -152,7 +203,7 @@ jobs:
 
   deploy-render:
     name: Confirm / Trigger Render Deploy
-    needs: [validate-blueprint, playwright-smoke-tests, docker-builds]
+    needs: [validate-blueprint, playwright-smoke-tests, seed-and-monitoring-audit, docker-builds]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 5

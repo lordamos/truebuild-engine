@@ -76,9 +76,10 @@ const STAGE_BADGE: Record<string, string> = {
 interface Props {
   navigate: (p: Page) => void;
   apiStatus?: 'checking' | 'online' | 'offline';
+  demoEnabled?: boolean;
 }
 
-export function Dashboard({ navigate, apiStatus = 'checking' }: Props) {
+export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = false }: Props) {
   const [clients, setClients] = useState<Client[]>([]);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -89,6 +90,7 @@ export function Dashboard({ navigate, apiStatus = 'checking' }: Props) {
   const [ledgerSearch, setLedgerSearch] = useState('');
   const [monitoringStatus, setMonitoringStatus] = useState<MonitoringSyncStatus | null>(null);
   const [syncingMonitoring, setSyncingMonitoring] = useState(false);
+  const [syncFeedback, setSyncFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const loadMonitoringStatus = async () => {
     try {
@@ -105,12 +107,22 @@ export function Dashboard({ navigate, apiStatus = 'checking' }: Props) {
 
   const triggerMonitoringSync = async () => {
     setSyncingMonitoring(true);
+    setSyncFeedback(null);
     try {
       const res = await fetch(`${API}/monitoring/sync`, { method: 'POST' });
       const json = await res.json();
-      if (res.ok && json?.success && json?.data) {
+      if (json?.data) {
         setMonitoringStatus(json.data);
       }
+      setSyncFeedback({
+        ok: Boolean(res.ok && json?.success),
+        text: json?.message || json?.error || `Sync returned HTTP ${res.status}`,
+      });
+    } catch (err: any) {
+      setSyncFeedback({
+        ok: false,
+        text: err?.message || 'Monitoring sync request failed',
+      });
     } finally {
       setSyncingMonitoring(false);
     }
@@ -309,59 +321,84 @@ export function Dashboard({ navigate, apiStatus = 'checking' }: Props) {
       {monitoringStatus && (
         <motion.div
           variants={itemVariants}
-          className="rounded-xl border border-white/[0.08] bg-surface-subtle px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3"
+          className="rounded-xl border border-white/[0.08] bg-surface-subtle px-4 py-3 space-y-2"
         >
-          <div className="flex flex-wrap items-center gap-3 text-xs">
-            <div className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-wider text-[#D4AF6A]">
-              <Activity className="w-3.5 h-3.5" />
-              <span>Monitoring Sync</span>
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
+              <div className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-wider text-[#D4AF6A]">
+                <Activity className="w-3.5 h-3.5" />
+                <span>Monitoring &amp; Integrity</span>
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+                  monitoringStatus.syncReady && !monitoringStatus.placeholderDetected
+                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                    : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                }`}
+              >
+                {monitoringStatus.provider || 'Unconfigured'} · {monitoringStatus.mode}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono text-[10px] border ${
+                  monitoringStatus.einConfigured
+                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
+                    : 'bg-amber-500/10 text-amber-300 border-amber-500/25'
+                }`}
+              >
+                <ShieldCheck className="w-3 h-3" />
+                <span>EIN: {monitoringStatus.einConfigured ? 'Verified' : 'Missing'}</span>
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+                  monitoringStatus.integrity.passed
+                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
+                    : 'bg-rose-500/10 text-rose-300 border-rose-500/25'
+                }`}
+              >
+                Integrity: {monitoringStatus.integrity.passed ? 'Passed' : `${monitoringStatus.integrity.issues.length} Issue(s)`}
+              </span>
+              <span className="px-2 py-0.5 rounded font-mono text-[10px] border border-white/[0.08] bg-canvas-base text-slate-300">
+                Dispatch: {monitoringStatus.dispatchSummary.liveSent} live · {monitoringStatus.dispatchSummary.simulated} sim · {monitoringStatus.dispatchSummary.failed} fail
+              </span>
+              <span className="px-2 py-0.5 rounded font-mono text-[10px] border border-white/[0.08] bg-canvas-base text-slate-300">
+                Seeds: {monitoringStatus.seedSummary.totalRuns}
+              </span>
             </div>
-            <span
-              className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
-                monitoringStatus.syncReady && !monitoringStatus.placeholderDetected
-                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                  : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
-              }`}
-            >
-              {monitoringStatus.provider || 'Unconfigured'} · {monitoringStatus.mode}
-            </span>
-            <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono text-[10px] border ${
-                monitoringStatus.einConfigured
-                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
-                  : 'bg-amber-500/10 text-amber-300 border-amber-500/25'
-              }`}
-            >
-              <ShieldCheck className="w-3 h-3" />
-              <span>EIN: {monitoringStatus.einConfigured ? 'Verified' : 'Missing'}</span>
-            </span>
-            <span className="text-[11px] text-lux-secondary">
-              {monitoringStatus.message}
-              {monitoringStatus.lastSyncAt
-                ? ` · Last sync ${new Date(monitoringStatus.lastSyncAt).toLocaleString()}`
-                : ''}
-            </span>
-          </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {(!monitoringStatus.einConfigured || !monitoringStatus.provider || monitoringStatus.placeholderDetected) && (
+            <div className="flex items-center gap-2 shrink-0">
+              {!monitoringStatus.productionReady && (
+                <button
+                  type="button"
+                  onClick={() => navigate({ name: 'settings' })}
+                  className="px-3 py-1.5 rounded-lg border border-[#D4AF6A]/40 bg-[#D4AF6A]/10 text-[#E4C484] hover:bg-[#D4AF6A] hover:text-[#08090C] text-[11px] font-semibold transition-colors"
+                >
+                  Configure
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => navigate({ name: 'settings' })}
-                className="px-3 py-1.5 rounded-lg border border-[#D4AF6A]/40 bg-[#D4AF6A]/10 text-[#E4C484] hover:bg-[#D4AF6A] hover:text-[#08090C] text-[11px] font-semibold transition-colors"
+                onClick={triggerMonitoringSync}
+                disabled={syncingMonitoring}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.1] bg-canvas-base hover:border-[#D4AF6A]/45 text-slate-200 text-[11px] font-medium transition-colors disabled:opacity-50"
               >
-                Configure
+                <RefreshCw className={`w-3 h-3 text-[#D4AF6A] ${syncingMonitoring ? 'animate-spin' : ''}`} />
+                <span>{syncingMonitoring ? 'Syncing...' : 'Sync Status'}</span>
               </button>
+            </div>
+          </div>
+
+          <div className="text-[11px] text-lux-secondary flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>{syncFeedback ? syncFeedback.text : monitoringStatus.message}</span>
+            {monitoringStatus.lastSyncAt && (
+              <span className="font-mono text-lux-tertiary">
+                · Last sync {new Date(monitoringStatus.lastSyncAt).toLocaleString()}
+              </span>
             )}
-            <button
-              type="button"
-              onClick={triggerMonitoringSync}
-              disabled={syncingMonitoring}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.1] bg-canvas-base hover:border-[#D4AF6A]/45 text-slate-200 text-[11px] font-medium transition-colors disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3 h-3 text-[#D4AF6A] ${syncingMonitoring ? 'animate-spin' : ''}`} />
-              <span>{syncingMonitoring ? 'Syncing...' : 'Sync Status'}</span>
-            </button>
+            {!monitoringStatus.productionReady && monitoringStatus.blockers.length > 0 && (
+              <span className="font-mono text-amber-300">
+                · Blockers: {monitoringStatus.blockers.join(' · ')}
+              </span>
+            )}
           </div>
         </motion.div>
       )}
@@ -450,19 +487,26 @@ export function Dashboard({ navigate, apiStatus = 'checking' }: Props) {
                 Workspace Ready
               </div>
               <h2 className="font-display text-2xl md:text-3xl text-lux-primary">
-                Onboard your first guarantor
+                Onboard your first commercial guarantor dossier
               </h2>
               <p className="text-xs md:text-sm text-lux-secondary max-w-xl leading-relaxed">
-                Create a live client record to use the 3-Bureau Discrepancy Comparator, 30/45-day FCRA clocks, and Bank Stacking Sequence Planner on real client data.
+                Create a live client record to run the 3-Bureau Discrepancy Comparator, 30/45-day FCRA clocks, Bank Stacking Sequence Planner, and corporate underwriting audit.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 onClick={() => navigate({ name: 'new-client' })}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#D4AF6A] hover:bg-[#E4C484] text-[#08090C] font-semibold px-4 py-2.5 text-xs transition-colors"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Create Live Client File</span>
+              </button>
+              <button
+                onClick={() => navigate({ name: 'settings' })}
                 className="inline-flex items-center gap-2 rounded-lg border border-white/[0.12] bg-surface-elevated hover:border-[#D4AF6A]/40 px-4 py-2.5 text-xs font-medium text-white transition-colors"
               >
-                <UserPlus className="w-3.5 h-3.5 text-[#D4AF6A]" />
-                <span>Create Live Client File</span>
+                <ShieldCheck className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                <span>System &amp; Env Readiness</span>
               </button>
             </div>
           </div>

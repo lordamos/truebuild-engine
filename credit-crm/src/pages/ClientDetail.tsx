@@ -68,7 +68,7 @@ const AGENT_ORDER: AgentId[] = ['COMPREHENSIVE_AUDIT', 'ROADMAP_90_DAY', 'DEBT_O
 export const BIZ_AGENT_ORDER: AgentId[] = ['BIZ_FORMATION_EIN', 'BIZ_ADDRESS_FOOTPRINT', 'BIZ_NAICS_CLASSIFICATION', 'BIZ_COMMINGLING_FINANCES', 'BIZ_FUNDING_READINESS'];
 const EMAIL_STAGES: EmailStage[] = ['WELCOME', 'DOCS_VERIFIED', 'SUBMITTED', 'APPROVED', 'PAYMENT_CONFIRMED', 'OVERDUE_48H', 'POST_CARE_45DAY'];
 
-interface Props { clientId: string; navigate: (p: Page) => void; }
+interface Props { clientId: string; navigate: (p: Page) => void; demoEnabled?: boolean; }
 
 type Tab = 'overview' | 'fcra-strategy' | 'positive-tradelines' | 'funding-readiness' | 'repair' | 'covenant' | 'business-audit' | 'truebuild' | 'agents' | 'emails' | 'disputes' | 'agreement';
 
@@ -142,7 +142,7 @@ function buildAgreement(client: Client): string {
     </div>`;
 }
 
-export function ClientDetail({ clientId, navigate }: Props) {
+export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props) {
   const [client, setClient] = useState<Client | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<Tab>('overview');
@@ -1063,7 +1063,6 @@ export function ClientDetail({ clientId, navigate }: Props) {
                       <PlusCircle className="w-3.5 h-3.5 text-indigo-400" />
                       <span>Link Tradeline</span>
                     </button>
-
                   </div>
                 </div>
 

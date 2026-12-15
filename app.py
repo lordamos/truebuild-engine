@@ -23,6 +23,7 @@ from auth import (
 
 app = FastAPI(title="TrueBuild Autonomous Credit Engine", version="6.0.0")
 CRM_URL = os.getenv("CRM_URL", "https://credit.sumthin3lse.com").strip() or "https://credit.sumthin3lse.com"
+ALLOW_DEMO_MODE = os.getenv("ALLOW_DEMO_MODE", "false").lower() == "true"
 
 # ---------------------------------------------------------------------------
 # Startup: Create tables & seed vendor data
@@ -102,7 +103,12 @@ class TradelineLink(BaseModel):
 # ---------------------------------------------------------------------------
 @app.get("/api/health")
 def health_check():
-    return {"status": "healthy", "service": "TrueBuild Corporate Credit Engine", "version": "1.0.0"}
+    return {
+        "status": "healthy",
+        "service": "TrueBuild Corporate Credit Engine",
+        "version": "1.0.0",
+        "demo_enabled": ALLOW_DEMO_MODE,
+    }
 
 # ---------------------------------------------------------------------------
 # Auth Endpoints
@@ -509,6 +515,8 @@ def link_tradeline(company_id: int, payload: TradelineLink, current_user: User =
 
 @app.post("/api/engine/simulate-month/{company_id}")
 def simulate_month(company_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if not ALLOW_DEMO_MODE:
+        raise HTTPException(status_code=403, detail="Simulated payment cycles are disabled in production.")
     co = db.query(CompanyDossier).filter(CompanyDossier.id == company_id, CompanyDossier.owner_id == current_user.id).first()
     if not co: raise HTTPException(status_code=403, detail="Access denied.")
     now, count = datetime.now(timezone.utc), 0
@@ -693,7 +701,7 @@ def serve_dashboard():
 
     <!-- Portfolio Tab -->
     <div id="view-portfolio" class="view-section space-y-6">
-      <div class="bg-indigo-950/30 border border-indigo-900/50 rounded-xl p-6 flex justify-between items-center">
+      <div id="sim-month-card" class="__SIM_CARD_CLASS__ bg-indigo-950/30 border border-indigo-900/50 rounded-xl p-6 flex justify-between items-center">
         <div><h3 class="text-lg font-bold text-indigo-400"><i class="fa-solid fa-clock-rotate-left mr-2"></i> Time Machine Simulator</h3><p class="text-sm text-slate-400">Generate 30 days of mock invoices & early payments to build scores instantly.</p></div>
         <button onclick="simulateMonth()" class="bg-indigo-600 hover:bg-indigo-500 text-white px-6 py-3 rounded-lg font-bold transition">Simulate 30 Days</button>
       </div>
@@ -947,4 +955,4 @@ document.getElementById('payments-list').innerHTML = port.recent_payments.map(p 
   }
 </script>
 </body>
-</html>""".replace("__CRM_URL__", crm_href)
+</html>""".replace("__CRM_URL__", crm_href).replace("__SIM_CARD_CLASS__", "" if ALLOW_DEMO_MODE else "hidden")

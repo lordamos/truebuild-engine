@@ -33,6 +33,8 @@ export default function App() {
   const [authRequired, setAuthRequired] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [authUser, setAuthUser] = useState<{ email: string; role: string } | null>(null);
+  const [demoEnabled, setDemoEnabled] = useState(false);
+  const [simulatedDispatchAllowed, setSimulatedDispatchAllowed] = useState(false);
 
   // Simple hash-based routing
   useEffect(() => {
@@ -80,6 +82,8 @@ export default function App() {
         setAuthRequired(reqAuth);
         setAuthenticated(reqAuth ? Boolean(data?.authenticated) : true);
         setAuthUser(data?.user || null);
+        setDemoEnabled(Boolean(data?.demoEnabled));
+        setSimulatedDispatchAllowed(Boolean(data?.simulatedDispatchAllowed));
       })
       .catch(() => {
         if (!cancelled) {
@@ -290,10 +294,20 @@ export default function App() {
           transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
           className="w-full h-full"
         >
-          {page.name === 'dashboard' && <Dashboard navigate={navigate} apiStatus={apiStatus} />}
-          {page.name === 'client' && <ClientDetail clientId={page.id} navigate={navigate} />}
+          {page.name === 'dashboard' && (
+            <Dashboard navigate={navigate} apiStatus={apiStatus} demoEnabled={demoEnabled} />
+          )}
+          {page.name === 'client' && (
+            <ClientDetail
+              clientId={page.id}
+              navigate={navigate}
+              demoEnabled={demoEnabled}
+            />
+          )}
           {page.name === 'new-client' && <NewClient navigate={navigate} />}
-          {page.name === 'settings' && <Settings />}
+          {page.name === 'settings' && (
+            <Settings simulatedDispatchAllowed={simulatedDispatchAllowed} />
+          )}
           {page.name === 'covenant' && (
             <div className="max-w-6xl mx-auto p-6 md:p-8">
               <CovenantOfTransparency />

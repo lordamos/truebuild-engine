@@ -9,6 +9,7 @@ import { settingsRouter } from './routes/settings.js';
 import { authRouter } from './routes/auth.js';
 import { monitoringRouter } from './routes/monitoring.js';
 import { isAuthRequired, requireClientRouteAuth, requireCrmAuth } from './core/auth.js';
+import { isDemoModeEnabled, isSimulatedDispatchAllowed } from './core/envConfig.js';
 import { getMonitoringSyncStatus } from './core/monitoring.js';
 import { getAllClients, saveClient } from './core/dataStore.js';
 import {
@@ -37,8 +38,13 @@ app.get('/api/health', (_req, res) => {
     service: 'Credit Acceleration CRM',
     version: '1.0.0',
     authRequired: isAuthRequired(),
+    demoEnabled: isDemoModeEnabled(),
+    simulatedDispatchAllowed: isSimulatedDispatchAllowed(),
     monitoringMode: monitoring.mode,
     einConfigured: monitoring.einConfigured,
+    integrityPassed: monitoring.integrity.passed,
+    productionReady: monitoring.productionReady,
+    blockers: monitoring.blockers,
     timestamp: new Date().toISOString(),
   });
 });

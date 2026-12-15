@@ -8,18 +8,23 @@ import {
   signSessionToken,
   verifyAdminCredentials,
 } from '../core/auth.js';
+import { isDemoModeEnabled, isSimulatedDispatchAllowed } from '../core/envConfig.js';
 
 export const authRouter = express.Router();
 
 // GET /api/auth/status
 authRouter.get('/status', (req, res) => {
   const authRequired = isAuthRequired();
+  const demoEnabled = isDemoModeEnabled();
+  const simulatedDispatchAllowed = isSimulatedDispatchAllowed();
   if (!authRequired) {
     return res.json({
       success: true,
       data: {
         authRequired: false,
         authenticated: true,
+        demoEnabled,
+        simulatedDispatchAllowed,
         user: { email: 'local-preview@sumthin3lse.com', role: 'admin' },
       },
     });
@@ -31,6 +36,8 @@ authRouter.get('/status', (req, res) => {
     data: {
       authRequired: true,
       authenticated: Boolean(user),
+      demoEnabled,
+      simulatedDispatchAllowed,
       user: user ? { email: user.email, role: user.role } : null,
     },
   });

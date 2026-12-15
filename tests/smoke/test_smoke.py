@@ -289,12 +289,15 @@ def test_credit_crm_has_no_demo_client(credit_crm_url: str) -> None:
 def test_credit_crm_auth_login_and_monitoring_sync(
     browser: Browser, auth_credit_crm_url: str
 ) -> None:
-    # 1. Verify /api/health is public and protected endpoints reject unauthenticated calls
+    # 1. Verify /api/health reports production-mode enforcement (demo & simulation disabled)
     with urllib.request.urlopen(f"{auth_credit_crm_url}/api/health", timeout=5.0) as resp:
         assert resp.status == 200
         health = json.loads(resp.read().decode("utf-8"))
         assert health["authRequired"] is True
+        assert health["demoEnabled"] is False
+        assert health["simulatedDispatchAllowed"] is False
         assert health["einConfigured"] is True
+        assert health["integrityPassed"] is True
         assert health["monitoringMode"] == "REPORT_PARSER"
 
     for path in ["/api/clients", "/api/monitoring/status"]:
@@ -303,6 +306,153 @@ def test_credit_crm_auth_login_and_monitoring_sync(
             raise AssertionError(f"Expected 401 for unauthenticated GET {path}")
         except urllib.error.HTTPError as err:
             assert err.code == 401
+
+    login_req = urllib.request.Request(
+        f"{auth_credit_crm_url}/api/auth/login",
+        data=json.dumps(
+            {
+                "email": "smoke-admin@sumthin3lse-test.local",
+                "password": "smoke-pass-9481-verify",
+            }
+        ).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(login_req, timeout=5.0) as resp:
+        token = json.loads(resp.read().decode("utf-8"))["data"]["token"]
+
+    auth_headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+    # Demo seeding route must not exist in production (404/405)
+    try:
+        urllib.request.urlopen(
+            urllib.request.Request(
+                f"{auth_credit_crm_url}/api/clients/seed-demo",
+                data=b"{}",
+                headers=auth_headers,
+                method="POST",
+            ),
+            timeout=5.0,
+        )
+        raise AssertionError("Expected 404/405 when calling deleted seed-demo route")
+    except urllib.error.HTTPError as err:
+        assert err.code in (404, 405)
+        err.close()
+
+    # Placeholder EIN must be rejected (400)
+    try:
+        urllib.request.urlopen(
+            urllib.request.Request(
+                f"{auth_credit_crm_url}/api/clients",
+                data=json.dumps(
+                    {
+                        "firstName": "Bad",
+                        "lastName": "Ein",
+                        "companyName": "Bad EIN LLC",
+                        "ein": "XX-XXXXXXX",
+                    }
+                ).encode("utf-8"),
+                headers=auth_headers,
+                method="POST",
+            ),
+            timeout=5.0,
+        )
+        raise AssertionError("Expected 400 for placeholder EIN")
+    except urllib.error.HTTPError as err:
+        assert err.code == 400
+
+    # Create a real client with valid EIN and negative items for dispute draft testing
+    create_req = urllib.request.Request(
+        f"{auth_credit_crm_url}/api/clients",
+        data=json.dumps(
+            {
+                "firstName": "Prod",
+                "lastName": "Client",
+                "email": "prod.client@vanceadvisory.com",
+                "companyName": "Prod Logistics LLC",
+                "ein": "88-4192041",
+                "plan": "A",
+            }
+        ).encode("utf-8"),
+        headers=auth_headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(create_req, timeout=5.0) as resp:
+        assert resp.status == 201
+        created_id = json.loads(resp.read().decode("utf-8"))["data"]["id"]
+
+    with urllib.request.urlopen(
+        urllib.request.Request(
+            f"{auth_credit_crm_url}/api/clients/{created_id}",
+            data=json.dumps(
+                {
+                    "creditProfile": {
+                        "currentScores": {"experian": 620, "equifax": 635},
+                        "targetScore": 750,
+                        "reportText": "",
+                        "debtAccounts": [],
+                        "negativeItems": [
+                            {
+                                "id": "neg-prod-ex",
+                                "type": "COLLECTION",
+                                "bureau": "Experian",
+                                "creditor": "Midland Credit",
+                                "accountNumber": "8821",
+                                "balance": 950,
+                                "impactScore": 5,
+                                "disputeStrategy": "FORMAL_FCRA",
+                            }
+                        ],
+                    }
+                }
+            ).encode("utf-8"),
+            headers=auth_headers,
+            method="PATCH",
+        ),
+        timeout=5.0,
+    ) as resp:
+        assert resp.status == 200
+        resp.read()
+
+    # Generate a dispute draft first so letterstream/send reaches the dispatch pipeline
+    with urllib.request.urlopen(
+        urllib.request.Request(
+            f"{auth_credit_crm_url}/api/clients/{created_id}/generate-custom-disputes",
+            data=json.dumps({
+                "targetBureaus": ["Experian"],
+                "channel": "CERTIFIED_MAIL",
+                "roundNumber": 1,
+            }).encode("utf-8"),
+            headers=auth_headers,
+            method="POST",
+        ),
+        timeout=10.0,
+    ) as resp:
+        assert resp.status == 200
+        gen_payload = json.loads(resp.read().decode("utf-8"))
+        assert gen_payload["success"] is True
+        assert len(gen_payload["data"]["letters"]) >= 1
+
+    # Verify removed simulation route & unconfigured/simulated dispatch are blocked in production mode
+    for blocked_path, payload, expected_codes in [
+        (f"/api/clients/{created_id}/truebuild/simulate-cycle", {}, (404, 405)),
+        (f"/api/clients/{created_id}/letterstream/send", {"letterId": "ALL", "simulate": True}, (422,)),
+        (f"/api/clients/{created_id}/send-email", {"stage": "WELCOME", "simulate": True}, (422,)),
+    ]:
+        try:
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    f"{auth_credit_crm_url}{blocked_path}",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers=auth_headers,
+                    method="POST",
+                ),
+                timeout=5.0,
+            )
+            raise AssertionError(f"Expected HTTP {expected_codes} for {blocked_path}")
+        except urllib.error.HTTPError as err:
+            assert err.code in expected_codes
+            err.close()
 
     context = browser.new_context()
     page = context.new_page()
@@ -319,12 +469,14 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         page.get_by_role("button", name="Sign In").click()
         page.wait_for_selector("text=Invalid credentials", timeout=10000)
 
-        # Valid login unlocks dashboard and monitoring sync bar
+        # Valid login unlocks dashboard and monitoring/integrity bar (demo button hidden)
         page.fill("#crm-login-password", "smoke-pass-9481-verify")
         page.get_by_role("button", name="Sign In").click()
         page.wait_for_selector("text=Overseer Operations", timeout=10000)
+        assert page.get_by_role("button", name="Load Demo Client").count() == 0
         page.wait_for_selector("text=IdentityIQ · REPORT_PARSER", timeout=10000)
         page.wait_for_selector("text=EIN: Verified", timeout=10000)
+        page.wait_for_selector("text=Integrity: Passed", timeout=10000)
 
         # Trigger monitoring sync status update
         page.get_by_role("button", name="Sync Status").click()
@@ -338,6 +490,26 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         page.get_by_role("button", name="Operations Dashboard").click()
         page.wait_for_selector("text=Overseer Operations", timeout=10000)
         assert page.get_by_role("button", name="Load Demo Client").count() == 0
+
+        # Open real client record and generate dispute draft
+        page.goto(f"{auth_credit_crm_url}/#/client/{created_id}", wait_until="networkidle", timeout=15000)
+        page.wait_for_selector("text=Prod Client", timeout=10000)
+        page.get_by_role("button", name="FCRA 5-Step Engine").click()
+        page.get_by_role("button", name="Proceed to Step 2: Draft Documented Dispute").click()
+        page.get_by_role("button", name="Regenerate 100% Customized Letters").click()
+        page.wait_for_selector("text=Documented Consumer-Voice Dispute", timeout=10000)
         assert not page_errors, f"Uncaught page errors: {page_errors}"
     finally:
+        try:
+            with urllib.request.urlopen(
+                urllib.request.Request(
+                    f"{auth_credit_crm_url}/api/clients/{created_id}",
+                    headers=auth_headers,
+                    method="DELETE",
+                ),
+                timeout=5.0,
+            ) as resp:
+                resp.read()
+        except Exception:
+            pass
         context.close()

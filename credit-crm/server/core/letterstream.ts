@@ -1,10 +1,7 @@
+import crypto from 'crypto';
 import type { Client, DisputeLetter, ProviderSettings } from '../../shared/types/credit.js';
 import { BUREAU_ADDRESSES } from './fcraEngine.js';
-
-// ============================================================================
-// LETTERSTREAM API INTEGRATION ENGINE
-// Handles automated USPS Certified Mail with Return Receipt printing and dispatch
-// ============================================================================
+import { isPlaceholderValue, isSimulatedDispatchAllowed } from './envConfig.js';
 
 export interface LetterStreamSendParams {
   client: Client;
@@ -12,18 +9,25 @@ export interface LetterStreamSendParams {
   bureau: 'Equifax' | 'Experian' | 'TransUnion';
   settings: ProviderSettings;
   deliveryType?: 'CERTIFIED_ERR' | 'CERTIFIED_RR' | 'FIRST_CLASS';
+  correlationId?: string;
 }
 
 export interface LetterStreamJobResult {
   success: boolean;
+  simulated?: boolean;
   jobId: string;
   trackingNumber: string;
-  status: 'QUEUED' | 'IN_PRODUCTION' | 'MAILED';
+  status: 'QUEUED' | 'IN_PRODUCTION' | 'MAILED' | 'SIMULATED';
   cost: number;
   estimatedDeliveryDate: string;
   bureau: 'Equifax' | 'Experian' | 'TransUnion';
   details: string;
   rawResponse?: any;
+}
+
+export function generateSimulatedTracking(correlationId: string): string {
+  const hash = crypto.createHash('sha256').update(correlationId).digest('hex').slice(0, 10).toUpperCase();
+  return `SIM-9407-${hash.slice(0, 4)}-${hash.slice(4, 8)}-${hash.slice(8, 10)}`;
 }
 
 /**
@@ -45,159 +49,166 @@ export function validatePostalAddress(addr: {
 
   return {
     valid: errors.length === 0,
-    errors
+    errors,
   };
 }
 
-/**
- * Registers client recipient profile and dispatches dispute letter via LetterStream
- */
-export async function sendLetterThroughLetterStream(params: LetterStreamSendParams): Promise<LetterStreamJobResult> {
-  const { client, letter, bureau, settings, deliveryType = 'CERTIFIED_ERR' } = params;
+export function prepareLetterStreamAddresses(client: Client, bureau: 'Equifax' | 'Experian' | 'TransUnion') {
   const bureauInfo = BUREAU_ADDRESSES[bureau];
 
-  // 1. Validate Return Address (Consumer)
   const returnAddress = {
     name: `${client.firstName || ''} ${client.lastName || ''}`.trim() || 'Consumer Disputant',
-    address: client.address?.trim() || '100 Legal Compliance Way',
-    city: client.city?.trim() || 'Orlando',
-    state: (client.state?.trim().toUpperCase().slice(0, 2)) || 'FL',
-    zip: (client.zip?.trim() && /^\d{5}/.test(client.zip.trim())) ? client.zip.trim() : '32801'
+    address: client.address?.trim() || '',
+    city: client.city?.trim() || '',
+    state: client.state?.trim().toUpperCase().slice(0, 2) || '',
+    zip: client.zip?.trim() || '',
   };
   const returnValid = validatePostalAddress(returnAddress);
   if (!returnValid.valid) {
     throw new Error(`Invalid consumer return address: ${returnValid.errors.join(', ')}`);
   }
 
-  // 2. Validate Bureau Recipient Address
   const recipientAddress = {
     name: bureauInfo.legalName,
     address: bureauInfo.poBox,
     city: bureauInfo.city,
     state: bureauInfo.state,
-    zip: bureauInfo.zip
+    zip: bureauInfo.zip,
   };
   const recipientValid = validatePostalAddress(recipientAddress);
   if (!recipientValid.valid) {
     throw new Error(`Invalid bureau mailing address: ${recipientValid.errors.join(', ')}`);
   }
 
-  const hasLiveApiKey = !!(settings.letterstreamApiKey && settings.letterstreamApiKey.trim().length > 5);
-  if (!hasLiveApiKey) {
-    throw new Error('LetterStream API credentials are not configured. Add a live LetterStream API key in Settings before dispatching mail. No letter was sent.');
-  }
-
-  // Estimated delivery: 3 business days from dispatch
-  const estDelivery = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-
-  // Live dispatch only: submit to the LetterStream REST API.
-  {
-    try {
-      const payload = {
-        auth: {
-          api_key: settings.letterstreamApiKey,
-          api_secret: settings.letterstreamApiSecret
-        },
-        job: {
-          type: deliveryType === 'FIRST_CLASS' ? 'first_class' : 'certified_err',
-          cover_page: false,
-          color: false,
-          double_sided: false
-        },
-        recipient: {
-          name: recipientAddress.name,
-          address1: recipientAddress.address,
-          city: recipientAddress.city,
-          state: recipientAddress.state,
-          zip: recipientAddress.zip
-        },
-        return_address: {
-          name: returnAddress.name,
-          address1: returnAddress.address,
-          city: returnAddress.city,
-          state: returnAddress.state,
-          zip: returnAddress.zip
-        },
-        document: {
-          title: `Dispute Letter - ${bureau} (${client.firstName} ${client.lastName})`,
-          text_content: letter.content
-        }
-      };
-
-      const response = await fetch('https://api.letterstream.com/v1/jobs', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${settings.letterstreamApiKey}`
-        },
-        body: JSON.stringify(payload)
-      });
-
-      if (response.ok) {
-        const json = await response.json();
-        return {
-          success: true,
-          jobId: json.job_id || `LS-${json.id || Date.now().toString().slice(-6)}`,
-          trackingNumber: json.tracking_number || '',
-          status: 'QUEUED',
-          cost: json.total_cost || (deliveryType === 'FIRST_CLASS' ? 1.75 : 8.85),
-          estimatedDeliveryDate: json.estimated_delivery || estDelivery,
-          bureau,
-          details: `LetterStream Live Certified Dispatch to ${bureauInfo.legalName}`,
-          rawResponse: json
-        };
-      }
-      const errorText = await response.text();
-      throw new Error(`LetterStream dispatch failed (HTTP ${response.status}): ${errorText.slice(0, 300)}. No letter was sent.`);
-    } catch (err: any) {
-      if (err?.message?.startsWith('LetterStream dispatch failed')) throw err;
-      throw new Error(`LetterStream dispatch failed: ${err?.message || 'network error'}. No letter was sent.`);
-    }
-  }
-  throw new Error('LetterStream dispatch failed: no job was created. No letter was sent.');
+  return { bureauInfo, returnAddress, recipientAddress };
 }
 
 /**
- * Tests LetterStream API connectivity
+ * Live LetterStream dispatch only (no silent simulated fallback).
+ */
+export async function sendLetterThroughLetterStream(
+  params: LetterStreamSendParams
+): Promise<LetterStreamJobResult> {
+  const { client, letter, bureau, settings, deliveryType = 'CERTIFIED_ERR' } = params;
+  const { bureauInfo, returnAddress, recipientAddress } = prepareLetterStreamAddresses(client, bureau);
+
+  const hasLiveApiKey = Boolean(
+    settings.letterstreamApiKey &&
+      settings.letterstreamApiKey.trim().length > 5 &&
+      !isPlaceholderValue(settings.letterstreamApiKey)
+  );
+  if (!hasLiveApiKey) {
+    throw new Error(
+      'LetterStream API credentials (LETTERSTREAM_API_KEY) are not configured; simulated mail dispatch is disabled in live mode.'
+    );
+  }
+
+  const estDelivery = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+
+  const payload = {
+    auth: {
+      api_key: settings.letterstreamApiKey,
+      api_secret: settings.letterstreamApiSecret,
+    },
+    job: {
+      type: deliveryType === 'FIRST_CLASS' ? 'first_class' : 'certified_err',
+      cover_page: false,
+      color: false,
+      double_sided: false,
+    },
+    recipient: {
+      name: recipientAddress.name,
+      address1: recipientAddress.address,
+      city: recipientAddress.city,
+      state: recipientAddress.state,
+      zip: recipientAddress.zip,
+    },
+    return_address: {
+      name: returnAddress.name,
+      address1: returnAddress.address,
+      city: returnAddress.city,
+      state: returnAddress.state,
+      zip: returnAddress.zip,
+    },
+    document: {
+      title: `Dispute Letter - ${bureau} (${client.firstName} ${client.lastName})`,
+      text_content: letter.content,
+    },
+  };
+
+  const response = await fetch('https://api.letterstream.com/v1/jobs', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${settings.letterstreamApiKey}`,
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (!response.ok) {
+    const errBody = await response.text().catch(() => '');
+    throw new Error(
+      `LetterStream API error (HTTP ${response.status})${errBody ? `: ${errBody.slice(0, 200)}` : ''}`
+    );
+  }
+
+  const json = await response.json();
+  return {
+    success: true,
+    simulated: false,
+    jobId: json.job_id || `LS-${json.id || Date.now().toString().slice(-6)}`,
+    trackingNumber: json.tracking_number || '',
+    status: 'QUEUED',
+    cost: json.total_cost || (deliveryType === 'FIRST_CLASS' ? 1.75 : 8.85),
+    estimatedDeliveryDate: json.estimated_delivery || estDelivery,
+    bureau,
+    details: `LetterStream Live Certified Dispatch to ${bureauInfo.legalName}`,
+    rawResponse: json,
+  };
+}
+
+/**
+ * Tests LetterStream API connectivity truthfully (no fake success on missing keys or failures).
  */
 export async function testLetterStreamConnection(settings: ProviderSettings): Promise<{
   success: boolean;
   message: string;
-  accountStatus?: string;
+  accountStatus: string;
 }> {
-  if (!settings.letterstreamApiKey) {
+  if (!settings.letterstreamApiKey || isPlaceholderValue(settings.letterstreamApiKey)) {
     return {
       success: false,
-      message: 'LetterStream API credentials are not configured. Add a live LetterStream API key in Settings.',
-      accountStatus: 'UNCONFIGURED'
+      message: 'LetterStream API key (LETTERSTREAM_API_KEY) is not configured.',
+      accountStatus: 'UNCONFIGURED',
     };
   }
 
   try {
     const res = await fetch('https://api.letterstream.com/v1/account', {
       headers: {
-        'Authorization': `Bearer ${settings.letterstreamApiKey}`
-      }
+        Authorization: `Bearer ${settings.letterstreamApiKey}`,
+      },
+      signal: AbortSignal.timeout(10000),
     });
 
     if (res.ok) {
       return {
         success: true,
         message: 'Successfully connected to LetterStream Production API.',
-        accountStatus: 'ACTIVE'
-      };
-    } else {
-      return {
-        success: false,
-        message: `LetterStream rejected the configured credentials (HTTP ${res.status}). Check the API key in Settings.`,
-        accountStatus: 'INVALID_CREDENTIALS'
+        accountStatus: 'ACTIVE',
       };
     }
+    return {
+      success: false,
+      message: `LetterStream rejected the configured credentials (HTTP ${res.status}). Check the API key in Settings.`,
+      accountStatus: 'INVALID_CREDENTIALS',
+    };
   } catch (e: any) {
     return {
       success: false,
-      message: `LetterStream connection failed: ${e?.message || 'network error'}.`,
-      accountStatus: 'UNREACHABLE'
+      message: `LetterStream API unreachable: ${e?.message || 'network error'}`,
+      accountStatus: 'ERROR',
     };
   }
 }

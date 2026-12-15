@@ -1,3 +1,5 @@
+import { validateEin } from '../../shared/einGenerator.js';
+
 /**
  * Centralized environment variable resolution and placeholder detection
  * for Credit Acceleration CRM. Never logs or returns secret values.
@@ -30,10 +32,7 @@ export function isPlaceholderValue(value?: string | null): boolean {
 }
 
 export function isValidEin(value?: string | null): boolean {
-  if (!value) return false;
-  const trimmed = value.trim();
-  if (!trimmed || isPlaceholderValue(trimmed)) return false;
-  return /^\d{2}-?\d{7}$/.test(trimmed);
+  return validateEin(value).valid;
 }
 
 export interface EnvRuntimeConfig {
@@ -56,6 +55,20 @@ export interface EnvRuntimeConfig {
   adminPassword: string;
   sessionSecret: string;
   authRequired: boolean;
+  demoEnabled: boolean;
+  simulatedDispatchAllowed: boolean;
+}
+
+export function isDemoModeEnabled(): boolean {
+  if (process.env.ALLOW_DEMO_MODE === 'true') return true;
+  if (process.env.ALLOW_DEMO_MODE === 'false') return false;
+  return process.env.NODE_ENV !== 'production';
+}
+
+export function isSimulatedDispatchAllowed(): boolean {
+  if (process.env.ALLOW_SIMULATED_DISPATCH === 'true') return true;
+  if (process.env.ALLOW_SIMULATED_DISPATCH === 'false') return false;
+  return false;
 }
 
 export function getEnvRuntimeConfig(): EnvRuntimeConfig {
@@ -90,6 +103,8 @@ export function getEnvRuntimeConfig(): EnvRuntimeConfig {
     adminPassword,
     sessionSecret,
     authRequired,
+    demoEnabled: isDemoModeEnabled(),
+    simulatedDispatchAllowed: isSimulatedDispatchAllowed(),
   };
 }
 

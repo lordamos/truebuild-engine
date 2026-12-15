@@ -50,7 +50,6 @@ function buildFundingReadinessPayload(client: Client) {
 }
 
 
-
 // GET /api/clients/:id/funding-readiness
 fundingReadinessRouter.get('/:id/funding-readiness', (req, res) => {
   const client = getClientById(req.params.id);

@@ -314,8 +314,96 @@ export interface CreditProfile {
   numberOfInquiries?: number;
 }
 
+export interface ShellEntityRecord {
+  id: string;
+  legalName: string;
+  dba?: string;
+  entityType: 'LLC' | 'C-Corp' | 'S-Corp' | 'Sole Proprietor' | 'Partnership';
+  formationState: string;
+  ein: string;
+  email: string;
+  phone: string;
+  address: string;
+  city: string;
+  state: string;
+  zip: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthUserRecord {
+  id: string;
+  shellId: string;
+  email: string;
+  name: string;
+  role: 'admin' | 'operator';
+  passwordHash: string;
+  seeded?: boolean;
+  createdAt: string;
+}
+
+export type DispatchTransportMode = 'LIVE' | 'SIMULATION';
+
+export interface DispatchEventRecord {
+  id: string;
+  correlationId: string;
+  channel: 'EMAIL' | 'CERTIFIED_MAIL';
+  eventType: 'DISPATCH_QUEUED' | 'DISPATCH_SENT' | 'DISPATCH_SIMULATED' | 'DISPATCH_FAILED';
+  stageOrLetterType: string;
+  clientId: string;
+  recipient?: string;
+  provider: 'MAILJET' | 'LETTERSTREAM';
+  transportMode: DispatchTransportMode;
+  status: 'QUEUED' | 'SENT' | 'SIMULATED' | 'FAILED';
+  externalId?: string;
+  trackingNumber?: string;
+  error?: string;
+  timestamp: string;
+}
+
+export interface SeedRunRecord {
+  id: string;
+  seedKey: string;
+  mode: 'DETERMINISTIC' | 'CI_AUDIT';
+  startedAt: string;
+  completedAt: string;
+  status: 'SUCCESS' | 'FAILED';
+  counts: {
+    shells: number;
+    users: number;
+    clients: number;
+    disputes: number;
+    einsValidated: number;
+  };
+  integrityPassed: boolean;
+  errors: string[];
+}
+
+export interface DataIntegrityIssue {
+  severity: 'ERROR' | 'WARN';
+  entity: string;
+  entityId: string;
+  field: string;
+  message: string;
+}
+
+export interface DataIntegrityReport {
+  passed: boolean;
+  checkedAt: string;
+  counts: {
+    shells: number;
+    users: number;
+    clients: number;
+    seedRuns: number;
+    dispatchEvents: number;
+  };
+  issues: DataIntegrityIssue[];
+}
+
 export interface Client {
   id: string;
+  shellId?: string;
+  ownerUserId?: string;
   // Contact Info
   firstName: string;
   lastName: string;
@@ -821,18 +909,39 @@ export interface MonitoringSyncStatus {
   credentialsConfigured: boolean;
   einConfigured: boolean;
   mailjetConfigured: boolean;
+  letterstreamConfigured: boolean;
   placeholderDetected: boolean;
   placeholders: string[];
   clientsTracked: number;
   clientsWithReports: number;
   lastSyncAt: string | null;
   syncReady: boolean;
+  productionReady: boolean;
+  blockers: string[];
+  seedSummary: {
+    totalRuns: number;
+    lastRunAt: string | null;
+    lastStatus: SeedRunRecord['status'] | null;
+    lastIntegrityPassed: boolean | null;
+  };
+  dispatchSummary: {
+    totalEvents: number;
+    liveSent: number;
+    simulated: number;
+    failed: number;
+    lastEventAt: string | null;
+  };
+  integrity: DataIntegrityReport;
   message: string;
 }
 
 export interface DataStore {
+  shell?: ShellEntityRecord;
+  users?: AuthUserRecord[];
   clients: Client[];
   settings: ProviderSettings;
+  seedRuns?: SeedRunRecord[];
+  dispatchEvents?: DispatchEventRecord[];
   version: string;
 }
 
