@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { Client } from '../types/credit';
+import { DocumentAutoFillPanel } from './DocumentAutoFillPanel';
 
 const API = '/api';
 
@@ -108,6 +109,23 @@ export function AutoRepairEngine({ client, onComplete, onNavigateToFcra }: Props
               <p><strong>Experian/Equifax/TransUnion app:</strong> Export or copy the report text and paste below</p>
               <p><strong>IdentityIQ / SmartCredit:</strong> Copy the full report page text and paste below</p>
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-400 mb-2 uppercase tracking-wide">
+              Upload Report Document to Auto-Read (PDF, DOCX, CSV, HTML, TXT)
+            </label>
+            <DocumentAutoFillPanel
+              mode="client"
+              clientId={client.id}
+              compact
+              onClientUpdated={(updated) => {
+                if (updated?.creditProfile?.reportText) {
+                  setReportText(updated.creditProfile.reportText);
+                }
+                onComplete(updated);
+              }}
+            />
           </div>
 
           <div>

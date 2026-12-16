@@ -205,7 +205,7 @@ export function requireClientRouteAuth(req: Request, res: Response, next: NextFu
   // Public tokenized client intake endpoints remain accessible without admin login
   if (
     (req.method === 'GET' && /^\/intake\/[^/]+$/.test(req.path)) ||
-    (req.method === 'POST' && /^\/intake\/[^/]+\/submit$/.test(req.path))
+    (req.method === 'POST' && /^\/intake\/[^/]+\/(?:submit|extract-document)$/.test(req.path))
   ) {
     next();
     return;

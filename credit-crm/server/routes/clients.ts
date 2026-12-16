@@ -4,14 +4,19 @@ import { getAllClients, getClientById, saveClient, deleteClient, getClientByToke
 import { dispatchEmail, getClientsNeedingOverdueAlert, getClientsNeedingPostCare } from '../core/emailScheduler.js';
 import { runAllAgents, runAllBusinessAudits, runAgent } from '../core/agentRunner.js';
 import { parseReport } from '../core/reportParser.js';
-import type { 
-  Client, 
-  PricingPlan, 
-  PipelineStage, 
-  TrueBuildVendor, 
-  TrueBuildTradeline, 
-  TrueBuildPaymentRecord, 
-  TrueBuildMetrics 
+import {
+  applyAutoFillToClient,
+} from '../core/documentExtractor.js';
+import { extractBatchFromBody } from './documents.js';
+import type {
+  AutoFillArea,
+  Client,
+  PricingPlan,
+  PipelineStage,
+  TrueBuildVendor,
+  TrueBuildTradeline,
+  TrueBuildPaymentRecord,
+  TrueBuildMetrics
 } from '../../shared/types/credit.js';
 import { TRUEBUILD_DEFAULT_VENDORS } from '../../shared/types/credit.js';
 import {
@@ -116,16 +121,18 @@ clientRouter.post('/', async (req, res) => {
     ein: normalizedEin,
     serviceConnections: mergeConnections(undefined, body.serviceConnections),
     businessType: body.businessType,
+    businessProfile: body.businessProfile && typeof body.businessProfile === 'object' ? body.businessProfile : undefined,
+    documents: Array.isArray(body.documents) ? body.documents.slice(0, 50) : [],
     plan,
     stage: 'NEW',
     signedAt: new Date().toISOString(),
     intakeToken: uuidv4(),
     creditProfile: {
-      currentScores: {},
-      targetScore: 750,
-      reportText: '',
-      negativeItems: [],
-      debtAccounts: [],
+      currentScores: body.creditProfile?.currentScores || {},
+      targetScore: Number(body.creditProfile?.targetScore) || 750,
+      reportText: typeof body.creditProfile?.reportText === 'string' ? body.creditProfile.reportText : '',
+      negativeItems: Array.isArray(body.creditProfile?.negativeItems) ? body.creditProfile.negativeItems : [],
+      debtAccounts: Array.isArray(body.creditProfile?.debtAccounts) ? body.creditProfile.debtAccounts : [],
     },
     agentOutputs: {},
     emailLog: [],
@@ -1233,6 +1240,134 @@ clientRouter.post('/:id/positive-reporting/simulate', (req, res) => {
       projected6MonthGain: client.positiveReportingSuite.projected6MonthGain
     }
   });
+});
+
+// ============================================================
+// DOCUMENT UPLOAD & AUTO-FILL ROUTES
+// ============================================================
+
+// POST /api/clients/intake/:token/extract-document (public, token-scoped)
+clientRouter.post('/intake/:token/extract-document', async (req, res) => {
+  const client = getClientByToken(req.params.token);
+  if (!client) {
+    return res.status(404).json({ success: false, error: 'Invalid intake link' });
+  }
+
+  try {
+    const batch = await extractBatchFromBody(req.body);
+    if (!batch) {
+      return res.status(400).json({
+        success: false,
+        error: 'Upload at least one file (`files[]` or `fileName` + `contentBase64`).',
+      });
+    }
+    const { merged, files } = batch;
+    return res.json({
+      success: true,
+      data: {
+        firstName: merged.identity.firstName || '',
+        lastName: merged.identity.lastName || '',
+        reportText: merged.creditProfile.reportText || merged.extractedText,
+        scores: merged.creditProfile.scores || {},
+        negativeItemsCount: merged.creditProfile.negativeItems?.length || 0,
+        debtAccountsCount: merged.creditProfile.debtAccounts?.length || 0,
+        warnings: merged.warnings,
+        files,
+      },
+    });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      error: err?.message || 'Document extraction failed.',
+    });
+  }
+});
+
+// POST /api/clients/:id/documents/extract
+clientRouter.post('/:id/documents/extract', async (req, res) => {
+  const client = getClientById(req.params.id);
+  if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
+
+  try {
+    const batch = await extractBatchFromBody(req.body);
+    if (!batch) {
+      return res.status(400).json({
+        success: false,
+        error: 'Upload at least one file (`files[]` or `fileName` + `contentBase64`).',
+      });
+    }
+    const { merged, files } = batch;
+
+    if (req.body?.autoApply === true) {
+      const selectedAreas: AutoFillArea[] = Array.isArray(req.body?.selectedAreas)
+        ? req.body.selectedAreas
+        : ['identity', 'business', 'creditProfile', 'serviceConnections'];
+      const { updatedFields } = applyAutoFillToClient(client, merged, selectedAreas, files);
+      saveClient(client);
+      return res.json({
+        success: true,
+        data: {
+          merged,
+          files,
+          applied: true,
+          updatedFields,
+          client: maskClient(client),
+        },
+      });
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        merged,
+        files,
+        applied: false,
+      },
+    });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      error: err?.message || 'Document extraction failed.',
+    });
+  }
+});
+
+// POST /api/clients/:id/documents/apply
+clientRouter.post('/:id/documents/apply', (req, res) => {
+  const client = getClientById(req.params.id);
+  if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
+
+  const { extraction, selectedAreas, files } = req.body || {};
+  if (!extraction || typeof extraction !== 'object') {
+    return res.status(400).json({ success: false, error: 'Missing extracted document payload.' });
+  }
+
+  const areas: AutoFillArea[] =
+    Array.isArray(selectedAreas) && selectedAreas.length > 0
+      ? selectedAreas
+      : ['identity', 'business', 'creditProfile', 'serviceConnections'];
+
+  try {
+    const { updatedFields } = applyAutoFillToClient(
+      client,
+      extraction,
+      areas,
+      Array.isArray(files) ? files : []
+    );
+    saveClient(client);
+    return res.json({
+      success: true,
+      data: {
+        updatedFields,
+        client: maskClient(client),
+      },
+    });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      error: err?.message || 'Failed to apply auto-fill to client dossier.',
+    });
+  }
 });
 
 

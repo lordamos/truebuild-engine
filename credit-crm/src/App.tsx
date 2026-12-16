@@ -41,7 +41,7 @@ export default function App() {
         setPage({ name: 'client', id: hash.replace('#/client/', '') });
       } else if (hash.startsWith('#/intake/')) {
         setPage({ name: 'intake', token: hash.replace('#/intake/', '') });
-      } else if (hash === '#/new') {
+      } else if (hash === '#/new' || hash === '#/new-client') {
         setPage({ name: 'new-client' });
       } else if (hash === '#/settings') {
         setPage({ name: 'settings' });

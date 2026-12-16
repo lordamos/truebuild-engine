@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { Lock, CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
+import { DocumentAutoFillPanel } from '../components/DocumentAutoFillPanel';
 
 const API = '/api';
 
@@ -103,6 +104,28 @@ export function IntakeForm({ token }: Props) {
                 onChange={(e) => setLastName(e.target.value)}
                 className={inputCls}
                 placeholder="Smith"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className={labelCls}>Upload Credit Report Document (Optional Auto-Fill)</label>
+            <div className="mb-4">
+              <DocumentAutoFillPanel
+                mode="intake"
+                intakeToken={token}
+                compact
+                onApplyExtraction={(extraction) => {
+                  if (extraction.identity.firstName && !firstName) {
+                    setFirstName(extraction.identity.firstName);
+                  }
+                  if (extraction.identity.lastName && !lastName) {
+                    setLastName(extraction.identity.lastName);
+                  }
+                  if (extraction.creditProfile.reportText) {
+                    setReportText(extraction.creditProfile.reportText);
+                  }
+                }}
               />
             </div>
           </div>

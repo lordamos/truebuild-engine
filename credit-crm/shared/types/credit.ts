@@ -400,6 +400,86 @@ export interface DataIntegrityReport {
   issues: DataIntegrityIssue[];
 }
 
+export type UploadedDocumentCategory =
+  | 'CREDIT_REPORT'
+  | 'IRS_EIN_LETTER'
+  | 'BUSINESS_FORMATION'
+  | 'GOVERNMENT_ID'
+  | 'UTILITY_OR_ADDRESS'
+  | 'BANK_STATEMENT'
+  | 'OTHER';
+
+export type AutoFillArea = 'identity' | 'business' | 'creditProfile' | 'serviceConnections';
+
+export interface ClientDocumentRecord {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  category: UploadedDocumentCategory;
+  uploadedAt: string;
+  extractionMethod: 'DETERMINISTIC' | 'DETERMINISTIC+AI' | 'AI_VISION';
+  detectedFieldsCount: number;
+  appliedAreas: AutoFillArea[];
+  summary: string;
+  extractedTextPreview: string;
+}
+
+export interface DetectedFieldEntry {
+  area: AutoFillArea;
+  field: string;
+  label: string;
+  value: string;
+}
+
+export interface DocumentAutoFillPayload {
+  identity: {
+    firstName?: string;
+    lastName?: string;
+    email?: string;
+    phone?: string;
+    address?: string;
+    city?: string;
+    state?: string;
+    zip?: string;
+  };
+  business: {
+    companyName?: string;
+    ein?: string;
+    businessType?: string;
+    formationState?: string;
+    formationYear?: number;
+    entityType?: BusinessProfile['entityType'];
+    einLetterStatus?: BusinessProfile['einLetterStatus'];
+    currentNaicsCode?: string;
+    websiteUrl?: string;
+    businessEmail?: string;
+    businessPhone?: string;
+    businessBankName?: string;
+    hasDedicatedBusinessBank?: boolean;
+    averageMonthlyRevenue?: number;
+    monthsInBusiness?: number;
+    actualOperationsDescription?: string;
+    dunsNumber?: string;
+  };
+  creditProfile: {
+    scores?: { equifax?: number; experian?: number; transunion?: number };
+    negativeItems?: NegativeItem[];
+    debtAccounts?: DebtAccount[];
+    inquiries?: NegativeItem[];
+    reportText?: string;
+  };
+  serviceConnections: {
+    monitoringProvider?: string;
+  };
+  detectedFields: DetectedFieldEntry[];
+  category: UploadedDocumentCategory;
+  extractionMethod: 'DETERMINISTIC' | 'DETERMINISTIC+AI' | 'AI_VISION';
+  warnings: string[];
+  parseNotes: string[];
+  extractedText: string;
+}
+
 export interface ClientServiceConnections {
   // Each service is signed up for and connected by the client themselves.
   monitoring?: { provider?: string; apiKey?: string; apiSecret?: string; syncUrl?: string; lastSyncAt?: string };
@@ -443,6 +523,7 @@ export interface Client {
   emailLog: EmailLogEntry[];
   disputes: DisputeLetter[];
   invoice?: Invoice;
+  documents?: ClientDocumentRecord[];
   notes: string;
   createdAt: string;
   updatedAt: string;

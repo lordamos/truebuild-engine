@@ -13,6 +13,15 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { DocumentAutoFillPanel } from '../components/DocumentAutoFillPanel';
+import type {
+  AutoFillArea,
+  BusinessProfile,
+  ClientDocumentRecord,
+  DebtAccount,
+  DocumentAutoFillPayload,
+  NegativeItem,
+} from '../types/credit';
 
 const API = '/api';
 
@@ -31,6 +40,10 @@ export function NewClient({ navigate }: Props) {
   const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [extractedNegativeItems, setExtractedNegativeItems] = useState<NegativeItem[]>([]);
+  const [extractedDebtAccounts, setExtractedDebtAccounts] = useState<DebtAccount[]>([]);
+  const [extractedBusinessProfile, setExtractedBusinessProfile] = useState<BusinessProfile | undefined>(undefined);
+  const [uploadedDocuments, setUploadedDocuments] = useState<ClientDocumentRecord[]>([]);
 
   const [form, setForm] = useState({
     firstName: '',
@@ -65,6 +78,75 @@ export function NewClient({ navigate }: Props) {
     (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
       setForm((f) => ({ ...f, [k]: e.target.value }));
 
+  const handleDocumentAutoFill = (
+    extraction: DocumentAutoFillPayload,
+    selectedAreas: AutoFillArea[],
+    files: ClientDocumentRecord[]
+  ) => {
+    const areaSet = new Set(selectedAreas);
+    setForm((prev) => {
+      const next = { ...prev };
+      if (areaSet.has('identity')) {
+        if (extraction.identity.firstName) next.firstName = extraction.identity.firstName;
+        if (extraction.identity.lastName) next.lastName = extraction.identity.lastName;
+        if (extraction.identity.email) next.email = extraction.identity.email;
+        if (extraction.identity.phone) next.phone = extraction.identity.phone;
+        if (extraction.identity.address) next.address = extraction.identity.address;
+        if (extraction.identity.city) next.city = extraction.identity.city;
+        if (extraction.identity.state) next.state = extraction.identity.state;
+        if (extraction.identity.zip) next.zip = extraction.identity.zip;
+      }
+      if (areaSet.has('business')) {
+        if (extraction.business.companyName) next.companyName = extraction.business.companyName;
+        if (extraction.business.ein) next.ein = extraction.business.ein;
+        if (extraction.business.businessType) next.businessType = extraction.business.businessType;
+      }
+      if (areaSet.has('creditProfile')) {
+        const s = extraction.creditProfile.scores;
+        if (s?.equifax) next.equifax = String(s.equifax);
+        if (s?.experian) next.experian = String(s.experian);
+        if (s?.transunion) next.transunion = String(s.transunion);
+        if (extraction.creditProfile.reportText) {
+          next.reportText = extraction.creditProfile.reportText;
+        }
+      }
+      if (areaSet.has('serviceConnections') && extraction.serviceConnections.monitoringProvider) {
+        next.monitoringProvider = extraction.serviceConnections.monitoringProvider;
+      }
+      return next;
+    });
+
+    if (areaSet.has('business')) {
+      const bp: BusinessProfile = { ...(extractedBusinessProfile || {}) };
+      if (extraction.business.formationState) bp.formationState = extraction.business.formationState;
+      if (extraction.business.formationYear) bp.formationYear = extraction.business.formationYear;
+      if (extraction.business.entityType) bp.entityType = extraction.business.entityType;
+      if (extraction.business.einLetterStatus) bp.einLetterStatus = extraction.business.einLetterStatus;
+      if (extraction.business.currentNaicsCode) bp.currentNaicsCode = extraction.business.currentNaicsCode;
+      if (extraction.business.websiteUrl) bp.websiteUrl = extraction.business.websiteUrl;
+      if (extraction.business.businessBankName) bp.businessBankName = extraction.business.businessBankName;
+      if (extraction.business.hasDedicatedBusinessBank !== undefined) {
+        bp.hasDedicatedBusinessBank = extraction.business.hasDedicatedBusinessBank;
+      }
+      if (extraction.business.averageMonthlyRevenue) {
+        bp.averageMonthlyRevenue = extraction.business.averageMonthlyRevenue;
+      }
+      if (extraction.business.monthsInBusiness) bp.monthsInBusiness = extraction.business.monthsInBusiness;
+      setExtractedBusinessProfile(bp);
+    }
+    if (areaSet.has('creditProfile')) {
+      if (extraction.creditProfile.negativeItems?.length) {
+        setExtractedNegativeItems(extraction.creditProfile.negativeItems);
+      }
+      if (extraction.creditProfile.debtAccounts?.length) {
+        setExtractedDebtAccounts(extraction.creditProfile.debtAccounts);
+      }
+    }
+    if (files.length > 0) {
+      setUploadedDocuments(files.map((f) => ({ ...f, appliedAreas: selectedAreas })));
+    }
+  };
+
   const canNext = () => {
     if (step === 0) return form.firstName && form.lastName && form.email && form.phone;
     if (step === 1) return form.companyName && form.plan;
@@ -84,6 +166,8 @@ export function NewClient({ navigate }: Props) {
       const { monitoringProvider, monitoringApiKey, mailjetApiKey, mailjetSecretKey, mailjetFromEmail, letterstreamApiKey, letterstreamApiSecret, ...rest } = form;
       const payload = {
         ...rest,
+        businessProfile: extractedBusinessProfile,
+        documents: uploadedDocuments,
         serviceConnections: {
           monitoring: { provider: monitoringProvider, apiKey: monitoringApiKey },
           mailjet: { apiKey: mailjetApiKey, secretKey: mailjetSecretKey, fromEmail: mailjetFromEmail },
@@ -97,8 +181,8 @@ export function NewClient({ navigate }: Props) {
           },
           targetScore: parseInt(form.targetScore) || 750,
           reportText: form.reportText,
-          negativeItems: [],
-          debtAccounts: [],
+          negativeItems: extractedNegativeItems,
+          debtAccounts: extractedDebtAccounts,
         },
       };
       const res = await fetch(`${API}/clients`, {
@@ -143,6 +227,14 @@ export function NewClient({ navigate }: Props) {
         <p className="text-lux-secondary text-xs mt-1">
           Register a new commercial guarantor profile into the tri-merge audit and dispute pipeline.
         </p>
+      </div>
+
+      {/* Document Upload & Auto-Fill Engine */}
+      <div className="mb-6">
+        <DocumentAutoFillPanel
+          mode="onboarding"
+          onApplyExtraction={handleDocumentAutoFill}
+        />
       </div>
 
       {/* Architectural Stepper */}

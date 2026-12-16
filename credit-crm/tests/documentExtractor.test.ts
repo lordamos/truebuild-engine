@@ -1,0 +1,189 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applyAutoFillToClient,
+  extractDocumentAutoFill,
+  mergeDocumentAutoFills,
+} from '../server/core/documentExtractor.js';
+import type { Client } from '../shared/types/credit.js';
+
+function buildMinimalPdfBuffer(textLine: string): Buffer {
+  const escaped = textLine.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+  const stream = `BT /F1 12 Tf 72 720 Td (${escaped}) Tj ET`;
+  const objs = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n',
+    `4 0 obj\n<< /Length ${Buffer.byteLength(stream, 'utf8')} >>\nstream\n${stream}\nendstream\nendobj\n`,
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+  ];
+
+  let pdf = '%PDF-1.4\n';
+  const offsets: number[] = [0];
+  for (const obj of objs) {
+    offsets.push(Buffer.byteLength(pdf, 'utf8'));
+    pdf += obj;
+  }
+  const xrefPos = Buffer.byteLength(pdf, 'utf8');
+  pdf += `xref\n0 ${offsets.length}\n0000000000 65535 f \n`;
+  for (let i = 1; i < offsets.length; i += 1) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
+  return Buffer.from(pdf, 'utf8');
+}
+
+function makeBlankClient(): Client {
+  return {
+    id: 'cli-test-doc-1',
+    firstName: 'Old',
+    lastName: 'Name',
+    email: '',
+    phone: '',
+    address: '',
+    city: '',
+    state: '',
+    zip: '',
+    companyName: '',
+    plan: 'A',
+    stage: 'NEW',
+    intakeToken: 'tok-test-doc-1',
+    creditProfile: {
+      currentScores: {},
+      targetScore: 750,
+      reportText: '',
+      negativeItems: [],
+      debtAccounts: [],
+    },
+    agentOutputs: {},
+    emailLog: [],
+    disputes: [],
+    notes: '',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+describe('documentExtractor', () => {
+  it('reads IRS CP-575 text and credit report HTML, merges fields, and rejects placeholder EINs', async () => {
+    const einLetter = `
+      Department of the Treasury - Internal Revenue Service
+      Notice CP 575 A
+      Legal Name: Coastal Horizon Holdings LLC
+      Managing Member: Elena Rivera
+      Employer Identification Number: 85-7806884
+      Placeholder ignore: XX-XXXXXXX and 00-0000000
+      Physical Address: 410 Bayfront Pkwy
+      Tampa, FL 33602
+      Email: elena@coastalhorizon.com
+      Phone: (813) 555-0148
+      State of Formation: FL
+      Date Established: 04/12/2021
+      NAICS Code: 541611
+    `;
+
+    const creditHtml = `
+      <html><body>
+        <h1>IdentityIQ Credit Report</h1>
+        <p>Equifax Credit Score: 642</p>
+        <p>Experian: 635 | TransUnion: 648</p>
+        <div>MIDLAND CREDIT MANAGEMENT</div>
+        <div>Status: In Collections | Balance: $1,250 | Bureau: Experian</div>
+      </body></html>
+    `;
+
+    const einResult = await extractDocumentAutoFill(
+      {
+        fileName: 'CP575_IRS_Letter.txt',
+        mimeType: 'text/plain',
+        contentBase64: Buffer.from(einLetter, 'utf8').toString('base64'),
+      },
+      { useAi: false }
+    );
+
+    assert.equal(einResult.extracted.category, 'IRS_EIN_LETTER');
+    assert.equal(einResult.extracted.business.ein, '85-7806884');
+    assert.equal(einResult.extracted.business.companyName, 'Coastal Horizon Holdings LLC');
+    assert.equal(einResult.extracted.business.einLetterStatus, 'VERIFIED_CP575');
+    assert.equal(einResult.extracted.business.formationState, 'FL');
+    assert.equal(einResult.extracted.business.formationYear, 2021);
+    assert.equal(einResult.extracted.business.currentNaicsCode, '541611');
+    assert.equal(einResult.extracted.identity.firstName, 'Elena');
+    assert.equal(einResult.extracted.identity.lastName, 'Rivera');
+    assert.equal(einResult.extracted.identity.email, 'elena@coastalhorizon.com');
+    assert.equal(einResult.extracted.identity.city, 'Tampa');
+    assert.equal(einResult.extracted.identity.state, 'FL');
+    assert.equal(einResult.extracted.identity.zip, '33602');
+
+    const reportResult = await extractDocumentAutoFill(
+      {
+        fileName: 'identityiq_report.html',
+        mimeType: 'text/html',
+        contentBase64: Buffer.from(creditHtml, 'utf8').toString('base64'),
+      },
+      { useAi: false }
+    );
+
+    assert.equal(reportResult.extracted.category, 'CREDIT_REPORT');
+    assert.equal(reportResult.extracted.serviceConnections.monitoringProvider, 'IdentityIQ');
+    assert.equal(reportResult.extracted.creditProfile.scores?.equifax, 642);
+    assert.equal(reportResult.extracted.creditProfile.scores?.experian, 635);
+    assert.equal(reportResult.extracted.creditProfile.scores?.transunion, 648);
+    assert.ok((reportResult.extracted.creditProfile.negativeItems?.length ?? 0) >= 1);
+
+    const { merged, files } = mergeDocumentAutoFills([einResult, reportResult]);
+    assert.equal(files.length, 2);
+    assert.ok(merged.detectedFields.length >= 10);
+
+    const client = makeBlankClient();
+    const applied = applyAutoFillToClient(
+      client,
+      merged,
+      ['identity', 'business', 'creditProfile', 'serviceConnections'],
+      files
+    );
+
+    assert.ok(applied.updatedFields.includes('ein'));
+    assert.equal(client.ein, '85-7806884');
+    assert.equal(client.firstName, 'Elena');
+    assert.equal(client.companyName, 'Coastal Horizon Holdings LLC');
+    assert.equal(client.serviceConnections?.monitoring?.provider, 'IdentityIQ');
+    assert.equal(client.creditProfile.currentScores.equifax, 642);
+    assert.equal(client.documents?.length, 2);
+  });
+
+  it('extracts selectable text from an uploaded PDF file and parses CSV rows', async () => {
+    const pdfBuffer = buildMinimalPdfBuffer('Company Name: Summit Peak Ventures LLC EIN: 88-4192041 Equifax: 670');
+    const pdfRes = await extractDocumentAutoFill(
+      {
+        fileName: 'summit_ein.pdf',
+        mimeType: 'application/pdf',
+        contentBase64: pdfBuffer.toString('base64'),
+      },
+      { useAi: false }
+    );
+
+    assert.equal(pdfRes.extracted.business.ein, '88-4192041');
+    assert.equal(pdfRes.extracted.business.companyName, 'Summit Peak Ventures LLC');
+    assert.equal(pdfRes.extracted.creditProfile.scores?.equifax, 670);
+
+    const csvText = [
+      'First Name,Last Name,Email,Company Name,EIN,City,State,ZIP',
+      'Jordan,Blake,jordan@blakegroup.com,Blake Capital LLC,71-8280188,Orlando,FL,32801',
+    ].join('\n');
+    const csvRes = await extractDocumentAutoFill(
+      {
+        fileName: 'client_intake.csv',
+        mimeType: 'text/csv',
+        contentBase64: Buffer.from(csvText, 'utf8').toString('base64'),
+      },
+      { useAi: false }
+    );
+
+    assert.equal(csvRes.extracted.identity.firstName, 'Jordan');
+    assert.equal(csvRes.extracted.identity.lastName, 'Blake');
+    assert.equal(csvRes.extracted.identity.email, 'jordan@blakegroup.com');
+    assert.equal(csvRes.extracted.business.ein, '71-8280188');
+    assert.equal(csvRes.extracted.identity.zip, '32801');
+  });
+});

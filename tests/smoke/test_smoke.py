@@ -2,11 +2,25 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from playwright.sync_api import Browser
+
+
+def _post_json_keepalive(url: str, body: dict, headers: dict[str, str], timeout: float = 10.0) -> tuple[int, dict]:
+    parsed = urllib.parse.urlparse(url)
+    conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=timeout)
+    try:
+        conn.request("POST", parsed.path + (f"?{parsed.query}" if parsed.query else ""), json.dumps(body).encode("utf-8"), headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8")
+        return resp.status, (json.loads(raw) if raw.strip().startswith("{") else {})
+    finally:
+        conn.close()
 
 
 def test_truebuild_health_endpoint(truebuild_url: str) -> None:
@@ -285,6 +299,82 @@ def test_credit_crm_has_no_demo_client(credit_crm_url: str) -> None:
         assert err.code in (404, 405)
 
 
+def test_credit_crm_document_upload_autofill_flow(browser: Browser, credit_crm_url: str, tmp_path) -> None:
+    doc_path = tmp_path / "cp575_and_report.txt"
+    doc_path.write_text(
+        "\n".join([
+            "Department of the Treasury - IRS CP 575",
+            "Legal Name: Bayfront Advisory Partners LLC",
+            "Managing Member: Avery Morales",
+            "Employer Identification Number: 85-7806884",
+            "Physical Address: 715 Harbor View Ave",
+            "Clearwater, FL 33755",
+            "Email: avery@bayfrontadvisory.com",
+            "Phone: (727) 555-0192",
+            "IdentityIQ Report Summary",
+            "Equifax Credit Score: 651",
+            "Experian: 644 | TransUnion: 658",
+            "MIDLAND CREDIT MANAGEMENT",
+            "Status: In Collections | Balance: $840 | Bureau: Experian",
+        ]),
+        encoding="utf-8",
+    )
+
+    context = browser.new_context()
+    page = context.new_page()
+    page_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    created_id: str | None = None
+
+    try:
+        # 1. Onboarding dropzone auto-fills Stage 1 + Stage 2 + Stage 3
+        page.goto(f"{credit_crm_url}/#/new", wait_until="networkidle", timeout=15000)
+        page.set_input_files("#doc-upload-onboarding", str(doc_path))
+        page.wait_for_selector("text=Document Reader Results", timeout=10000)
+        page.get_by_role("button", name="Apply Selected Fields to Form").click()
+
+        assert page.locator('input[placeholder="John"]').input_value() == "Avery"
+        assert page.locator('input[placeholder="Smith"]').input_value() == "Morales"
+        assert page.locator('input[placeholder="john@domain.com"]').input_value() == "avery@bayfrontadvisory.com"
+
+        page.get_by_role("button", name="Continue Stage").click()
+        assert page.locator('input[placeholder="Apex Ventures LLC"]').input_value() == "Bayfront Advisory Partners LLC"
+        assert page.locator('input[placeholder="XX-XXXXXXX"]').input_value() == "85-7806884"
+
+        page.get_by_role("button", name="Continue Stage").click()
+        assert page.locator('input[placeholder="640"]').input_value() == "651"
+        page.get_by_role("button", name="Continue Stage").click()
+        page.get_by_role("button", name="Commit & Launch File").click()
+
+        page.wait_for_url("**/#/client/*", timeout=10000)
+        created_id = page.url.rsplit("/client/", 1)[-1]
+        page.wait_for_selector("text=Avery Morales", timeout=10000)
+
+        # 2. Client Dossier Documents & Auto-Fill tab + Stored Document Vault
+        page.get_by_role("button", name="Documents & Auto-Fill").click()
+        page.wait_for_selector("text=Stored Document Vault", timeout=10000)
+
+        second_doc = tmp_path / "update_ein.txt"
+        second_doc.write_text(
+            "Legal Name: Bayfront Advisory Partners LLC\nEIN: 88-4192041\nEquifax Credit Score: 665\n",
+            encoding="utf-8",
+        )
+        page.set_input_files("#doc-upload-client", str(second_doc))
+        page.wait_for_selector("text=Document Reader Results", timeout=10000)
+        page.get_by_role("button", name="Save & Auto-Fill Selected Areas").click()
+        page.wait_for_selector("text=update_ein.txt", timeout=10000)
+        page.wait_for_selector("text=EQ 665", timeout=10000)
+        assert not page_errors, f"Uncaught page errors: {page_errors}"
+    finally:
+        context.close()
+        if created_id:
+            with urllib.request.urlopen(
+                urllib.request.Request(f"{credit_crm_url}/api/clients/{created_id}", method="DELETE"),
+                timeout=5.0,
+            ) as resp:
+                resp.read()
+
+
 def test_credit_crm_auth_login_and_monitoring_sync(
     browser: Browser, auth_credit_crm_url: str
 ) -> None:
@@ -306,6 +396,20 @@ def test_credit_crm_auth_login_and_monitoring_sync(
             raise AssertionError(f"Expected 401 for unauthenticated GET {path}")
         except urllib.error.HTTPError as err:
             assert err.code == 401
+
+    try:
+        urllib.request.urlopen(
+            urllib.request.Request(
+                f"{auth_credit_crm_url}/api/documents/extract",
+                data=json.dumps({"fileName": "test.txt", "rawText": "hello"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            ),
+            timeout=5.0,
+        )
+        raise AssertionError("Expected 401 for unauthenticated POST /api/documents/extract")
+    except urllib.error.HTTPError as err:
+        assert err.code == 401
 
     login_req = urllib.request.Request(
         f"{auth_credit_crm_url}/api/auth/login",
@@ -416,23 +520,19 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         resp.read()
 
     # Generate a dispute draft first so letterstream/send reaches the dispatch pipeline
-    with urllib.request.urlopen(
-        urllib.request.Request(
-            f"{auth_credit_crm_url}/api/clients/{created_id}/generate-custom-disputes",
-            data=json.dumps({
-                "targetBureaus": ["Experian"],
-                "channel": "CERTIFIED_MAIL",
-                "roundNumber": 1,
-            }).encode("utf-8"),
-            headers=auth_headers,
-            method="POST",
-        ),
+    gen_status, gen_payload = _post_json_keepalive(
+        f"{auth_credit_crm_url}/api/clients/{created_id}/generate-custom-disputes",
+        {
+            "targetBureaus": ["Experian"],
+            "channel": "CERTIFIED_MAIL",
+            "roundNumber": 1,
+        },
+        auth_headers,
         timeout=10.0,
-    ) as resp:
-        assert resp.status == 200
-        gen_payload = json.loads(resp.read().decode("utf-8"))
-        assert gen_payload["success"] is True
-        assert len(gen_payload["data"]["letters"]) >= 1
+    )
+    assert gen_status == 200
+    assert gen_payload["success"] is True
+    assert len(gen_payload["data"]["letters"]) >= 1
 
     # Verify removed simulation route & unconfigured/simulated dispatch are blocked in production mode
     for blocked_path, payload, expected_codes in [

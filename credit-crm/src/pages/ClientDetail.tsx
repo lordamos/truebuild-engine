@@ -19,6 +19,7 @@ import { AutoRepairEngine } from '../components/AutoRepairEngine';
 import { FcraWalkthroughEngine } from '../components/FcraWalkthroughEngine';
 import { PositiveTradelinesEngine } from '../components/PositiveTradelinesEngine';
 import { FundingReadinessPanel } from '../components/FundingReadinessPanel';
+import { DocumentAutoFillPanel } from '../components/DocumentAutoFillPanel';
 import { 
   ArrowLeft, 
   Bot, 
@@ -55,7 +56,8 @@ import {
   ExternalLink,
   PlusCircle,
   ShieldAlert,
-  Landmark
+  Landmark,
+  Upload
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -68,7 +70,7 @@ const EMAIL_STAGES: EmailStage[] = ['WELCOME', 'DOCS_VERIFIED', 'SUBMITTED', 'AP
 
 interface Props { clientId: string; navigate: (p: Page) => void; demoEnabled?: boolean; }
 
-type Tab = 'overview' | 'fcra-strategy' | 'positive-tradelines' | 'funding-readiness' | 'repair' | 'business-audit' | 'truebuild' | 'agents' | 'emails' | 'disputes' | 'agreement';
+type Tab = 'overview' | 'documents' | 'fcra-strategy' | 'positive-tradelines' | 'funding-readiness' | 'repair' | 'business-audit' | 'truebuild' | 'agents' | 'emails' | 'disputes' | 'agreement';
 
 function renderMarkdown(text: string): string {
   return text
@@ -343,6 +345,7 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
       group: 'Dossier',
       items: [
         { id: 'overview', label: 'Overview', icon: FileText },
+        { id: 'documents', label: 'Documents & Auto-Fill', icon: Upload, count: client.documents?.length ?? 0 },
         { id: 'agreement', label: 'Legal Agreement', icon: FileCheck2 },
       ],
     },
@@ -527,6 +530,14 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
 
           <div className="flex flex-wrap items-center gap-2.5">
             <button
+              onClick={() => setTab('documents')}
+              className="flex items-center gap-2 rounded-lg border border-white/[0.12] bg-canvas-base hover:border-[#D4AF6A]/45 px-3.5 py-2.5 text-xs font-medium text-white transition-colors"
+            >
+              <Upload className="w-3.5 h-3.5 text-[#D4AF6A]" />
+              <span>Upload Docs &amp; Auto-Fill</span>
+            </button>
+
+            <button
               onClick={() => runBusinessAudit()}
               disabled={runningBizAudit}
               className="flex items-center gap-2 rounded-lg border border-white/[0.12] bg-surface-elevated hover:border-[#D4AF6A]/45 px-3.5 py-2.5 text-xs font-medium text-white transition-colors disabled:opacity-50"
@@ -656,6 +667,57 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.14 }}
           >
+              {/* Tab: Documents & Auto-Fill */}
+              {tab === 'documents' && (
+                <div className="space-y-5">
+                  <div className="rounded-xl bg-surface-subtle border border-white/[0.08] p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[10px] font-mono uppercase tracking-widest text-[#D4AF6A]">
+                          Document Vault &amp; Intelligent Reader
+                        </div>
+                        <h2 className="text-base font-semibold text-white mt-0.5">
+                          Upload Client Documents to Auto-Fill Needed Dossier Areas
+                        </h2>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-1">
+                      <div className="rounded-lg bg-canvas-base border border-white/[0.08] p-3">
+                        <div className="text-[10px] font-mono uppercase text-lux-tertiary">Address &amp; Contact</div>
+                        <div className="text-xs font-medium text-white mt-1 truncate">
+                          {client.address ? `${client.address}, ${client.city || ''} ${client.state || ''}` : 'Missing address'}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-canvas-base border border-white/[0.08] p-3">
+                        <div className="text-[10px] font-mono uppercase text-lux-tertiary">Entity &amp; EIN</div>
+                        <div className="text-xs font-medium text-white mt-1 truncate">
+                          {client.companyName || 'No company'} · {client.ein || 'EIN missing'}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-canvas-base border border-white/[0.08] p-3">
+                        <div className="text-[10px] font-mono uppercase text-lux-tertiary">Bureau Scores</div>
+                        <div className="text-xs font-medium text-white mt-1 font-mono">
+                          EQ {client.creditProfile.currentScores.equifax ?? '—'} · EX {client.creditProfile.currentScores.experian ?? '—'} · TU {client.creditProfile.currentScores.transunion ?? '—'}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-canvas-base border border-white/[0.08] p-3">
+                        <div className="text-[10px] font-mono uppercase text-lux-tertiary">Derogatories / Monitoring</div>
+                        <div className="text-xs font-medium text-white mt-1">
+                          {client.creditProfile.negativeItems.length} item(s) · {client.serviceConnections?.monitoring?.provider || 'Unconnected'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <DocumentAutoFillPanel
+                    mode="client"
+                    clientId={client.id}
+                    existingDocuments={client.documents || []}
+                    onClientUpdated={(updated) => setClient(updated)}
+                  />
+                </div>
+              )}
+
               {/* Tab: FCRA 5-Step Deletion Engine */}
               {tab === 'fcra-strategy' && (
                 <FcraWalkthroughEngine client={client} onUpdate={(updated) => setClient(updated)} />

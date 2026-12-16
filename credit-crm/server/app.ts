@@ -8,6 +8,7 @@ import { fcraWorkflowRouter } from './routes/fcraWorkflow.js';
 import { settingsRouter } from './routes/settings.js';
 import { authRouter } from './routes/auth.js';
 import { monitoringRouter } from './routes/monitoring.js';
+import { documentsRouter } from './routes/documents.js';
 import { isAuthRequired, requireClientRouteAuth, requireCrmAuth } from './core/auth.js';
 import { isDemoModeEnabled, isSimulatedDispatchAllowed } from './core/envConfig.js';
 import { getMonitoringSyncStatus } from './core/monitoring.js';
@@ -25,7 +26,7 @@ const __dirname = path.dirname(__filename);
 export const app = express();
 
 app.use(cors());
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '25mb' }));
 
 // Public Auth & Health Routes
 app.use('/api/auth', authRouter);
@@ -58,6 +59,7 @@ app.use('/api/clients', requireClientRouteAuth, fundingReadinessRouter);
 app.use('/api/clients', requireClientRouteAuth, clientRouter);
 app.use('/api/settings', requireCrmAuth, settingsRouter);
 app.use('/api/monitoring', requireCrmAuth, monitoringRouter);
+app.use('/api/documents', requireCrmAuth, documentsRouter);
 
 /** Run overdue, 45-day post-care, and 30-day follow-up email checks once. */
 export async function runScheduledEmailChecks() {

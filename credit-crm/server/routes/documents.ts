@@ -1,0 +1,67 @@
+import express from 'express';
+import {
+  extractDocumentAutoFill,
+  mergeDocumentAutoFills,
+  type UploadFileInput,
+} from '../core/documentExtractor.js';
+
+export const documentsRouter = express.Router();
+
+export function normalizeUploadInputs(body: any): UploadFileInput[] {
+  if (Array.isArray(body?.files) && body.files.length > 0) {
+    return body.files.slice(0, 10).map((f: any) => ({
+      fileName: String(f?.fileName || 'uploaded-document.txt'),
+      mimeType: typeof f?.mimeType === 'string' ? f.mimeType : undefined,
+      contentBase64: typeof f?.contentBase64 === 'string' ? f.contentBase64 : undefined,
+      rawText: typeof f?.rawText === 'string' ? f.rawText : undefined,
+      sizeBytes: typeof f?.sizeBytes === 'number' ? f.sizeBytes : undefined,
+    }));
+  }
+
+  if (body?.fileName || body?.contentBase64 || body?.rawText) {
+    return [
+      {
+        fileName: String(body.fileName || 'uploaded-document.txt'),
+        mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
+        contentBase64: typeof body.contentBase64 === 'string' ? body.contentBase64 : undefined,
+        rawText: typeof body.rawText === 'string' ? body.rawText : undefined,
+        sizeBytes: typeof body.sizeBytes === 'number' ? body.sizeBytes : undefined,
+      },
+    ];
+  }
+
+  return [];
+}
+
+/** Shared batch extraction helper for `/api/documents/extract` and client upload routes. */
+export async function extractBatchFromBody(body: any) {
+  const inputs = normalizeUploadInputs(body);
+  if (inputs.length === 0) {
+    return null;
+  }
+  const useAi = body?.useAi !== false;
+  const perFile = await Promise.all(inputs.map((input) => extractDocumentAutoFill(input, { useAi })));
+  return mergeDocumentAutoFills(perFile);
+}
+
+// POST /api/documents/extract — extract & merge structured auto-fill fields across 1..10 uploaded files
+documentsRouter.post('/extract', async (req, res) => {
+  try {
+    const batch = await extractBatchFromBody(req.body);
+    if (!batch) {
+      return res.status(400).json({
+        success: false,
+        error: 'Provide at least one file (`files[]` or `fileName` + `contentBase64`/`rawText`).',
+      });
+    }
+    return res.json({
+      success: true,
+      data: batch,
+    });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      error: err?.message || 'Document extraction failed.',
+    });
+  }
+});
