@@ -20,7 +20,7 @@ import type {
 const require = createRequire(import.meta.url);
 // Import pdf-parse's core parser directly so ESM does not invoke its index.js self-test fixture.
 const pdfParse = require('pdf-parse/lib/pdf-parse.js') as (
-  buffer: Buffer
+  buffer: Buffer | Uint8Array
 ) => Promise<{ text?: string; numpages?: number }>;
 
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB raw file limit
@@ -213,7 +213,8 @@ async function extractRawTextFromInput(input: UploadFileInput): Promise<{
   }
 
   if (ext === '.pdf' || mimeType === 'application/pdf') {
-    const parsed = await pdfParse(buffer);
+    // Copy to a zero-offset Uint8Array so pdf-parse never reads from Node's shared 8KB Buffer slab.
+    const parsed = await pdfParse(Uint8Array.from(buffer));
     const extracted = (parsed.text || '').trim();
     if (extracted.length < 25) {
       warnings.push(

@@ -29,7 +29,7 @@ function buildMinimalPdfBuffer(textLine: string): Buffer {
   for (let i = 1; i < offsets.length; i += 1) {
     pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
   }
-  pdf += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
+  pdf += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
   return Buffer.from(pdf, 'utf8');
 }
 
@@ -153,6 +153,8 @@ describe('documentExtractor', () => {
   });
 
   it('extracts selectable text from an uploaded PDF file and parses CSV rows', async () => {
+    // Force a non-zero Buffer slab byteOffset to verify zero-offset Uint8Array copy handles small PDFs.
+    Buffer.alloc(128, 0x20);
     const pdfBuffer = buildMinimalPdfBuffer('Company Name: Summit Peak Ventures LLC EIN: 88-4192041 Equifax: 670');
     const pdfRes = await extractDocumentAutoFill(
       {
