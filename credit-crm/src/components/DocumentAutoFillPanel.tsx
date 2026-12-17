@@ -96,6 +96,7 @@ export function DocumentAutoFillPanel({
   onClientUpdated,
 }: DocumentAutoFillPanelProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const busyRef = useRef(false);
   const [dragging, setDragging] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -111,11 +112,29 @@ export function DocumentAutoFillPanel({
   });
 
   const handleFiles = async (fileList: FileList | File[]) => {
-    const files = Array.from(fileList).slice(0, 10);
+    if (busyRef.current) return;
+    const files = Array.from(fileList);
     if (files.length === 0) return;
 
     setError('');
     setSuccessMsg('');
+    // Never allow an old extraction preview to be applied after a failed new upload.
+    setExtraction(null);
+    setUploadedFiles([]);
+    const maxBytes = 15 * 1024 * 1024;
+    if (files.length > 10) {
+      setError('Choose up to 10 files per batch.');
+      return;
+    }
+    if (files.some(file => file.size === 0 || file.size > maxBytes)) {
+      setError('Each document must be non-empty and no larger than 15 MB.');
+      return;
+    }
+    if (files.reduce((sum, file) => sum + file.size, 0) > 17 * 1024 * 1024) {
+      setError('This batch is too large to upload. Split the files into batches of 17 MB or less.');
+      return;
+    }
+    busyRef.current = true;
     setExtracting(true);
 
     try {
@@ -185,6 +204,7 @@ export function DocumentAutoFillPanel({
     } catch (err: any) {
       setError(err?.message || 'Failed to read uploaded documents.');
     } finally {
+      busyRef.current = false;
       setExtracting(false);
     }
   };
@@ -194,7 +214,7 @@ export function DocumentAutoFillPanel({
   };
 
   const applySelected = async () => {
-    if (!extraction) return;
+    if (!extraction || busyRef.current) return;
     const chosen = (Object.keys(selectedAreas) as AutoFillArea[]).filter((a) => selectedAreas[a]);
     if (chosen.length === 0) {
       setError('Select at least one area to auto-fill.');
@@ -202,6 +222,8 @@ export function DocumentAutoFillPanel({
     }
 
     setError('');
+    setSuccessMsg('');
+    busyRef.current = true;
     setApplying(true);
     try {
       if (mode === 'client' && clientId) {
@@ -233,9 +255,12 @@ export function DocumentAutoFillPanel({
           `Auto-filled ${extraction.detectedFields.filter((f) => chosen.includes(f.area)).length} detected field(s) into form.`
         );
       }
+      setExtraction(null);
+      setUploadedFiles([]);
     } catch (err: any) {
       setError(err?.message || 'Failed to apply auto-fill.');
     } finally {
+      busyRef.current = false;
       setApplying(false);
     }
   };
@@ -244,12 +269,12 @@ export function DocumentAutoFillPanel({
     (extraction?.detectedFields || []).filter((f) => f.area === area);
 
   return (
-    <div className={compact ? 'space-y-4' : 'space-y-5'}>
+    <div aria-busy={extracting || applying} className={compact ? 'space-y-4' : 'space-y-5'}>
       {/* Drag & Drop Upload Box */}
       <div
         onDragOver={(e) => {
           e.preventDefault();
-          setDragging(true);
+          if (!busyRef.current) setDragging(true);
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={(e) => {
@@ -272,6 +297,7 @@ export function DocumentAutoFillPanel({
           id={`doc-upload-${mode}`}
           type="file"
           multiple
+          disabled={extracting || applying}
           accept=".pdf,.docx,.txt,.csv,.tsv,.html,.htm,.json,.md,.eml,.png,.jpg,.jpeg,.webp"
           className="hidden"
           onChange={(e) => {
@@ -301,7 +327,7 @@ export function DocumentAutoFillPanel({
                 </span>
               </div>
               <p className="text-xs text-lux-secondary leading-relaxed">
-                Drop one or multiple files — IRS CP-575 / 147C EIN letters, Articles of Organization, Tri-Merge Credit Reports, Bank Statements, or IDs — and auto-fill needed dossier fields.
+                Upload up to 10 documents (15 MB each, 17 MB total). {mode === 'intake' ? 'Detected name and report text will populate your intake form for review.' : 'Review detected fields before applying them to a client file.'}
               </p>
             </div>
           </div>
@@ -309,7 +335,7 @@ export function DocumentAutoFillPanel({
           <button
             type="button"
             onClick={() => inputRef.current?.click()}
-            disabled={extracting}
+            disabled={extracting || applying}
             className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#D4AF6A] hover:bg-[#E4C484] disabled:opacity-50 text-[#08090C] font-semibold px-4 py-2.5 text-xs shrink-0 transition-colors"
           >
             <FolderOpen className="w-3.5 h-3.5" />
@@ -319,14 +345,14 @@ export function DocumentAutoFillPanel({
       </div>
 
       {error && (
-        <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/35 text-rose-300 text-xs flex items-center gap-2">
+        <div role="alert" className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/35 text-rose-300 text-xs flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
       {successMsg && (
-        <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/35 text-emerald-300 text-xs flex items-center gap-2">
+        <div role="status" className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/35 text-emerald-300 text-xs flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{successMsg}</span>
         </div>
@@ -346,10 +372,12 @@ export function DocumentAutoFillPanel({
               </h3>
             </div>
 
+            <div className="flex flex-wrap items-center gap-2">
+            <button type="button" disabled={applying || extracting} onClick={() => { setExtraction(null); setUploadedFiles([]); setError(''); }} className="px-3 py-2 text-sm font-medium text-lux-secondary hover:text-white rounded-lg border border-white/[0.12]">Discard preview</button>
             <button
               type="button"
               onClick={applySelected}
-              disabled={applying}
+              disabled={applying || extracting || !Object.values(selectedAreas).some(Boolean)}
               className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-[#08090C] font-semibold px-4 py-2 text-xs transition-colors"
             >
               {applying ? (
@@ -365,6 +393,7 @@ export function DocumentAutoFillPanel({
                   : 'Apply Selected Fields to Form'}
               </span>
             </button>
+            </div>
           </div>
 
           {extraction.warnings.length > 0 && (
@@ -424,7 +453,7 @@ export function DocumentAutoFillPanel({
                     <input
                       type="checkbox"
                       checked={selectedAreas[area]}
-                      disabled={!hasContent}
+                      disabled={!hasContent || applying || extracting}
                       onChange={() => toggleArea(area)}
                       className="mt-0.5 rounded border-white/25 bg-surface-elevated text-[#D4AF6A] focus:ring-[#D4AF6A]"
                     />
@@ -438,7 +467,7 @@ export function DocumentAutoFillPanel({
                           className="flex items-center justify-between gap-2 text-[11px]"
                         >
                           <span className="text-slate-400">{item.label}</span>
-                          <span className="font-mono text-emerald-300 truncate max-w-[60%]">
+                          <span className="font-mono text-emerald-300 break-all text-right max-w-[60%]">
                             {item.value}
                           </span>
                         </div>
@@ -446,7 +475,7 @@ export function DocumentAutoFillPanel({
                     </div>
                   ) : (
                     <div className="mt-2.5 pt-2 border-t border-white/[0.06] text-[11px] text-slate-500">
-                      No fields detected in this category.
+                      {hasContent ? 'Report text detected. Selected area will include the full extracted report text.' : 'No fields detected in this category.'}
                     </div>
                   )}
                 </div>
