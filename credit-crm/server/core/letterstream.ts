@@ -1,8 +1,9 @@
 import crypto from 'crypto';
 import type { Client, DisputeLetter } from '../../shared/types/credit.js';
 import { missingServiceMessage } from '../../shared/clientReadiness.js';
+import { isGeneratedSeedEin } from '../../shared/einGenerator.js';
 import { BUREAU_ADDRESSES } from './fcraEngine.js';
-import { isPlaceholderValue, isSimulatedDispatchAllowed } from './envConfig.js';
+import { isPlaceholderValue } from './envConfig.js';
 
 export interface LetterStreamSendParams {
   client: Client;
@@ -90,6 +91,9 @@ export async function sendLetterThroughLetterStream(
   params: LetterStreamSendParams
 ): Promise<LetterStreamJobResult> {
   const { client, letter, bureau, deliveryType = 'CERTIFIED_ERR' } = params;
+  if (!client.seeded && client.ein && isGeneratedSeedEin(client.ein)) {
+    throw new Error('Generated test/seed EIN cannot be present on a live client record during production correspondence dispatch.');
+  }
   const conn = client.serviceConnections?.letterstream;
   const { bureauInfo, returnAddress, recipientAddress } = prepareLetterStreamAddresses(client, bureau);
 

@@ -41,8 +41,10 @@ import {
 import { DISPUTE_CHANNEL_LABELS } from '../../shared/disputeTimers.js';
 import { TacticPlaybookChecklist } from './TacticPlaybookChecklist';
 import { DisputeRoundQueuePanel } from './DisputeRoundQueuePanel';
+import { DisputeLifecycleTimeline } from './DisputeLifecycleTimeline';
 import { ThreeBureauComparator } from './ThreeBureauComparator';
 import { negativeItemsToBureauRows } from '../../shared/threeBureauComparator.js';
+import { inferApprovalStatus } from '../../shared/disputeLifecycle.js';
 
 const API = '/api';
 
@@ -188,6 +190,37 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
       });
     } finally {
       setRegeneratingLetters(false);
+    }
+  };
+
+  const handleApproveAllDisputes = async () => {
+    setDispatchingLetterStream(true);
+    setDispatchResult(null);
+    try {
+      const res = await fetch(`${API}/clients/${client.id}/disputes/approve-all`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const json = await res.json();
+      if (json.success && json.data?.client) {
+        onUpdate(json.data.client);
+        setDispatchResult({
+          success: true,
+          message: `Administrator approved ${json.data.approvedCount} pending dispute letter(s) for dispatch.`,
+        });
+      } else {
+        setDispatchResult({
+          success: false,
+          message: json.error || 'Administrator approval failed.',
+        });
+      }
+    } catch (e: any) {
+      setDispatchResult({
+        success: false,
+        message: e?.message || 'Unable to approve dispute drafts.',
+      });
+    } finally {
+      setDispatchingLetterStream(false);
     }
   };
 
@@ -696,6 +729,7 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
               client.creditProfile?.negativeItems ?? [],
               discrepancies
             )}
+            documents={client.documents || []}
             onSelectDiscrepancy={({ furnisherName, discrepancy }) => {
               const summary = discrepancy.values
                 .map((v) => `${v.bureau.toUpperCase()}=${v.formatted}`)
@@ -887,28 +921,44 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
                 </p>
               </div>
 
-              {/* Batch send all 3 */}
-              <button
-                type="button"
-                onClick={() => handleDispatchLetterStream('ALL')}
-                disabled={dispatchingLetterStream}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-emerald-500/50 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 text-xs font-bold transition-all disabled:opacity-50"
-              >
-                {dispatchingLetterStream ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Send className="w-3.5 h-3.5" />
+              <div className="flex flex-wrap items-center gap-2">
+                {client.disputes.some((l) => l.status === 'DRAFT' && inferApprovalStatus(l) !== 'APPROVED') && (
+                  <button
+                    type="button"
+                    onClick={handleApproveAllDisputes}
+                    disabled={dispatchingLetterStream}
+                    className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#D4AF67]/50 bg-[#D4AF67]/15 text-[#D4AF67] hover:bg-[#D4AF67] hover:text-[#09090B] text-xs font-bold transition-all disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Approve All Pending Drafts
+                  </button>
                 )}
-                Register & Dispatch All 3 via LetterStream
-              </button>
+
+                {/* Batch send all 3 */}
+                <button
+                  type="button"
+                  onClick={() => handleDispatchLetterStream('ALL')}
+                  disabled={dispatchingLetterStream}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-emerald-500/50 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 text-xs font-bold transition-all disabled:opacity-50"
+                >
+                  {dispatchingLetterStream ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  Register & Dispatch All 3 via LetterStream
+                </button>
+              </div>
             </div>
 
             {/* Current Selected Bureau Dispatch Status */}
             {(() => {
               const currentLetter = client.disputes.find(l => l.bureau === selectedBureau);
               const isSent = currentLetter?.status === 'SENT';
+              const isApproved = currentLetter ? inferApprovalStatus(currentLetter) === 'APPROVED' : false;
 
               return (
+                <div className="space-y-3">
                 <div className="p-4 rounded-xl border border-slate-800 bg-slate-950/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
                     <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
@@ -924,9 +974,15 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
                         <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
                           isSent
                             ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                            : isApproved
+                            ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
                             : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
                         }`}>
-                          {isSent ? 'DISPATCHED VIA LETTERSTREAM' : 'READY FOR CERTIFIED MAILING'}
+                          {isSent
+                            ? 'DISPATCHED VIA LETTERSTREAM'
+                            : isApproved
+                            ? 'APPROVED · READY FOR CERTIFIED MAILING'
+                            : 'PENDING HUMAN ADMIN APPROVAL'}
                         </span>
                       </div>
                       {isSent ? (
@@ -942,7 +998,9 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
                         </div>
                       ) : (
                         <p className="text-[11px] text-slate-400 mt-0.5">
-                          Will be printed on 24lb bond paper, barcoded, and sent via USPS Certified Mail with Electronic Return Receipt.
+                          {isApproved
+                            ? 'Administrator signed off. Ready for 24lb bond printing and USPS Certified Mail (ERR).'
+                            : 'Human administrator approval is enforced before USPS Certified Mail dispatch.'}
                         </p>
                       )}
                     </div>
@@ -953,7 +1011,8 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
                       <button
                         type="button"
                         onClick={() => handleDispatchLetterStream(currentLetter.id)}
-                        disabled={dispatchingLetterStream}
+                        disabled={dispatchingLetterStream || !isApproved}
+                        title={isApproved ? 'Dispatch via LetterStream' : 'Administrator approval required before dispatch'}
                         className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border text-xs font-semibold transition-all disabled:opacity-50 ${
                           isSent
                             ? 'border-slate-700 bg-slate-900 text-slate-300 hover:text-white hover:border-slate-600'
@@ -969,6 +1028,14 @@ export function FcraWalkthroughEngine({ client, onUpdate }: Props) {
                       </button>
                     )}
                   </div>
+                </div>
+                {currentLetter && (
+                  <DisputeLifecycleTimeline
+                    clientId={client.id}
+                    letter={currentLetter}
+                    onClientUpdated={onUpdate}
+                  />
+                )}
                 </div>
               );
             })()}

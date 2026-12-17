@@ -13,11 +13,20 @@ import {
   Building2,
   CreditCard,
   ShieldCheck,
+  ShieldAlert,
+  CopyCheck,
+  Eye,
+  Lock,
+  Archive,
+  CheckSquare,
 } from 'lucide-react';
 import type {
   AutoFillArea,
   ClientDocumentRecord,
   DocumentAutoFillPayload,
+  DocumentConflict,
+  FieldSourceAttribution,
+  MissingDocumentChecklistItem,
 } from '../types/credit';
 
 const API = '/api';
@@ -53,6 +62,8 @@ export interface DocumentAutoFillPanelProps {
   clientId?: string;
   intakeToken?: string;
   existingDocuments?: ClientDocumentRecord[];
+  fieldSources?: Record<string, FieldSourceAttribution>;
+  missingChecklist?: MissingDocumentChecklistItem[];
   compact?: boolean;
   onApplyExtraction?: (
     extraction: DocumentAutoFillPayload,
@@ -91,6 +102,8 @@ export function DocumentAutoFillPanel({
   clientId,
   intakeToken,
   existingDocuments = [],
+  fieldSources = {},
+  missingChecklist = [],
   compact = false,
   onApplyExtraction,
   onClientUpdated,
@@ -103,6 +116,12 @@ export function DocumentAutoFillPanel({
   const [successMsg, setSuccessMsg] = useState('');
   const [extraction, setExtraction] = useState<DocumentAutoFillPayload | null>(null);
   const [uploadedFiles, setUploadedFiles] = useState<ClientDocumentRecord[]>([]);
+  const [batchConflicts, setBatchConflicts] = useState<DocumentConflict[]>([]);
+  const [duplicatesCount, setDuplicatesCount] = useState(0);
+  const [inspectDocId, setInspectDocId] = useState<string | null>(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
+  const [inspectPayload, setInspectPayload] = useState<any>(null);
+  const [verifyBusyId, setVerifyBusyId] = useState<string | null>(null);
   const [selectedAreas, setSelectedAreas] = useState<Record<AutoFillArea, boolean>>({
     identity: true,
     business: true,
@@ -172,6 +191,8 @@ export function DocumentAutoFillPanel({
       const docs: ClientDocumentRecord[] = json.data.files || [];
       setExtraction(merged);
       setUploadedFiles(docs);
+      setBatchConflicts(json.data.conflicts || docs.flatMap((d) => d.conflicts || []));
+      setDuplicatesCount(Number(json.data.duplicatesCount || docs.filter((d) => d.isDuplicate).length));
 
       // Enable areas that have detected data by default
       const areasWithData = new Set(merged.detectedFields.map((f) => f.area));
@@ -242,6 +263,63 @@ export function DocumentAutoFillPanel({
 
   const detectedByArea = (area: AutoFillArea) =>
     (extraction?.detectedFields || []).filter((f) => f.area === area);
+
+  const lookupConfidenceForField = (fieldName: string) => {
+    for (const f of uploadedFiles) {
+      const hit = f.fieldConfidences?.[fieldName];
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const openSideBySideViewer = async (docId: string) => {
+    if (!clientId) return;
+    if (inspectDocId === docId) {
+      setInspectDocId(null);
+      setInspectPayload(null);
+      return;
+    }
+    setInspectDocId(docId);
+    setInspectLoading(true);
+    try {
+      const res = await fetch(`${API}/clients/${clientId}/documents/${docId}/content`);
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setInspectPayload(json.data);
+      } else {
+        setError(json?.error || 'Could not load document side-by-side content.');
+      }
+    } catch (e: any) {
+      setError(e?.message || 'Network error reading encrypted document payload.');
+    } finally {
+      setInspectLoading(false);
+    }
+  };
+
+  const verifyOrArchiveDoc = async (docId: string, archived?: boolean) => {
+    if (!clientId) return;
+    setVerifyBusyId(docId);
+    setError('');
+    try {
+      const res = await fetch(`${API}/clients/${clientId}/documents/${docId}/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(typeof archived === 'boolean' ? { archived } : { resolveConflicts: true }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error || 'Verification failed.');
+      }
+      onClientUpdated?.(json.data.client);
+      if (inspectDocId === docId && !archived) {
+        void openSideBySideViewer(docId);
+      }
+    } catch (e: any) {
+      setError(e?.message || 'Failed to update document review status.');
+    } finally {
+      setVerifyBusyId(null);
+    }
+  };
 
   return (
     <div className={compact ? 'space-y-4' : 'space-y-5'}>
@@ -378,18 +456,49 @@ export function DocumentAutoFillPanel({
             </div>
           )}
 
-          {/* Uploaded File Badges */}
+          {/* Uploaded File Badges with Duplicate Detection */}
           {uploadedFiles.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {uploadedFiles.map((doc) => (
                 <span
                   key={doc.id}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-canvas-base border border-white/[0.1] text-[11px] text-slate-200 font-mono"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-canvas-base border text-[11px] font-mono ${
+                    doc.isDuplicate
+                      ? 'border-amber-500/45 text-amber-200'
+                      : 'border-white/[0.1] text-slate-200'
+                  }`}
                 >
-                  <FileText className="w-3 h-3 text-[#D4AF6A]" />
+                  <FileText className="w-3 h-3 text-[#D4AF67]" />
                   <span>{doc.fileName}</span>
                   <span className="text-slate-500">· {doc.category}</span>
+                  {doc.isDuplicate && (
+                    <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35 text-[9px] uppercase">
+                      Duplicate {doc.duplicateOfFileName ? `of ${doc.duplicateOfFileName}` : ''}
+                    </span>
+                  )}
                 </span>
+              ))}
+            </div>
+          )}
+
+          {/* Conflicting Information Alerts */}
+          {(batchConflicts.length > 0 || duplicatesCount > 0) && (
+            <div className="rounded-lg bg-amber-500/10 border border-amber-500/35 p-3.5 space-y-2 text-xs">
+              {duplicatesCount > 0 && (
+                <div className="flex items-center gap-2 text-amber-200 font-medium">
+                  <CopyCheck className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                  <span>Duplicate Document Detection: {duplicatesCount} file(s) match an identical SHA-256 checksum already uploaded.</span>
+                </div>
+              )}
+              {batchConflicts.map((cf, idx) => (
+                <div key={idx} className="flex items-start gap-2 text-amber-200">
+                  <ShieldAlert className="w-4 h-4 text-[#F59E0B] shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-amber-100">Conflicting {cf.label}:</strong>{' '}
+                    Existing "<span className="font-mono">{cf.existingValue}</span>" ({cf.existingSource}) vs incoming "
+                    <span className="font-mono">{cf.incomingValue}</span>" ({cf.incomingSource})
+                  </span>
+                </div>
               ))}
             </div>
           )}
@@ -431,18 +540,37 @@ export function DocumentAutoFillPanel({
                   </label>
 
                   {items.length > 0 ? (
-                    <div className="mt-2.5 pt-2.5 border-t border-white/[0.07] space-y-1">
-                      {items.map((item, idx) => (
-                        <div
-                          key={`${item.field}-${idx}`}
-                          className="flex items-center justify-between gap-2 text-[11px]"
-                        >
-                          <span className="text-slate-400">{item.label}</span>
-                          <span className="font-mono text-emerald-300 truncate max-w-[60%]">
-                            {item.value}
-                          </span>
-                        </div>
-                      ))}
+                    <div className="mt-2.5 pt-2.5 border-t border-white/[0.07] space-y-1.5">
+                      {items.map((item, idx) => {
+                        const conf = lookupConfidenceForField(item.field);
+                        return (
+                          <div
+                            key={`${item.field}-${idx}`}
+                            className="flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <div className="min-w-0">
+                              <span className="text-slate-400">{item.label}</span>
+                              {conf && (
+                                <div className="flex items-center gap-1.5 text-[9px] font-mono text-slate-500">
+                                  <span
+                                    className={
+                                      conf.tier === 'HIGH'
+                                        ? 'text-[#10B981]'
+                                        : 'text-[#F59E0B]'
+                                    }
+                                  >
+                                    {conf.confidence}% {conf.tier}
+                                  </span>
+                                  <span>· src: {conf.sourceFileName}</span>
+                                </div>
+                              )}
+                            </div>
+                            <span className="font-mono text-[#10B981] truncate max-w-[55%]">
+                              {item.value}
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
                   ) : (
                     <div className="mt-2.5 pt-2 border-t border-white/[0.06] text-[11px] text-slate-500">
@@ -456,47 +584,209 @@ export function DocumentAutoFillPanel({
         </div>
       )}
 
-      {/* Existing Document Vault List (Client Dossier Mode) */}
-      {mode === 'client' && existingDocuments.length > 0 && (
-        <div className="rounded-xl bg-surface-subtle border border-white/[0.08] p-5 space-y-3">
+      {/* Missing Document Checklist + Field Source Attribution Summary */}
+      {mode === 'client' && missingChecklist.length > 0 && (
+        <div className="rounded-xl bg-[#141418] border border-white/[0.08] p-5 space-y-3">
           <div className="flex items-center justify-between">
-            <h3 className="text-xs font-mono uppercase tracking-wider text-[#D4AF6A]">
-              Stored Document Vault ({existingDocuments.length})
+            <h3 className="text-xs font-mono uppercase tracking-wider text-[#D4AF67] flex items-center gap-2">
+              <CheckSquare className="w-4 h-4" />
+              <span>Intelligent Document Checklist ({missingChecklist.filter((m) => m.present).length}/{missingChecklist.length} Collected)</span>
             </h3>
           </div>
-          <div className="space-y-2">
-            {existingDocuments.map((doc) => (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {missingChecklist.map((item) => (
               <div
-                key={doc.id}
-                className="rounded-lg bg-canvas-base border border-white/[0.08] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                key={item.key}
+                className={`rounded-lg border p-3 text-xs flex items-start justify-between gap-2 ${
+                  item.status === 'VERIFIED'
+                    ? 'bg-[#10B981]/5 border-[#10B981]/30'
+                    : item.present
+                    ? 'bg-[#F59E0B]/5 border-[#F59E0B]/30'
+                    : 'bg-[#09090B] border-white/[0.08]'
+                }`}
               >
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <FileText className="w-3.5 h-3.5 text-[#D4AF6A] shrink-0" />
-                    <span className="text-xs font-semibold text-white truncate">
-                      {doc.fileName}
-                    </span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface-elevated text-slate-300 border border-white/[0.08]">
-                      {doc.category}
-                    </span>
-                    <span className="text-[10px] font-mono text-slate-500">
-                      {Math.max(1, Math.round(doc.sizeBytes / 1024))} KB
-                    </span>
+                  <div className="font-medium text-[#F4F4F5] truncate">{item.label}</div>
+                  <div className="text-[10px] font-mono text-slate-400 mt-0.5 truncate">
+                    {item.present ? item.fileNames.join(', ') : item.required ? 'Required for underwriting' : 'Optional supporting file'}
                   </div>
-                  <p className="text-[11px] text-lux-secondary mt-1">{doc.summary}</p>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  {doc.appliedAreas.map((area) => (
-                    <span
-                      key={area}
-                      className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/25"
-                    >
-                      {area}
-                    </span>
-                  ))}
-                </div>
+                <span
+                  className={`text-[9px] font-mono uppercase px-1.5 py-0.5 rounded shrink-0 ${
+                    item.status === 'VERIFIED'
+                      ? 'bg-[#10B981]/20 text-[#10B981]'
+                      : item.present
+                      ? 'bg-[#F59E0B]/20 text-[#F59E0B]'
+                      : 'bg-white/[0.06] text-slate-400'
+                  }`}
+                >
+                  {item.status}
+                </span>
               </div>
             ))}
+          </div>
+
+          {Object.keys(fieldSources).length > 0 && (
+            <div className="pt-3 border-t border-white/[0.06]">
+              <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-2">
+                Field-Level Document Provenance ({Object.keys(fieldSources).length} tracked field(s))
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {Object.entries(fieldSources).map(([fieldKey, src]) => (
+                  <span
+                    key={fieldKey}
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#09090B] border border-white/[0.08] text-[10px] font-mono text-slate-300"
+                  >
+                    <span className="text-[#D4AF67]">{fieldKey}</span>
+                    <span className="text-slate-500">← {src.fileName} ({src.confidence}%)</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Existing Document Vault List (Client Dossier Mode) with Side-by-Side Viewer */}
+      {mode === 'client' && existingDocuments.length > 0 && (
+        <div className="rounded-xl bg-[#141418] border border-white/[0.08] p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-mono uppercase tracking-wider text-[#D4AF67]">
+              Stored Document Vault ({existingDocuments.length})
+            </h3>
+            <span className="text-[10px] font-mono text-[#10B981] flex items-center gap-1">
+              <Lock className="w-3 h-3" /> AES-256-GCM Encrypted & Auto-Redacted View
+            </span>
+          </div>
+          <div className="space-y-2.5">
+            {existingDocuments.map((doc) => {
+              const isOpen = inspectDocId === doc.id;
+              return (
+                <div
+                  key={doc.id}
+                  className="rounded-lg bg-[#09090B] border border-white/[0.08] p-3.5 space-y-3"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <FileText className="w-3.5 h-3.5 text-[#D4AF67] shrink-0" />
+                        <span className="text-xs font-semibold text-[#F4F4F5] truncate">
+                          {doc.fileName}
+                        </span>
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface-elevated text-slate-300 border border-white/[0.08]">
+                          {doc.category}
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                            doc.reviewStatus === 'VERIFIED'
+                              ? 'bg-[#10B981]/15 text-[#10B981] border-[#10B981]/30'
+                              : doc.reviewStatus === 'CONFLICT'
+                              ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+                              : 'bg-[#F59E0B]/15 text-[#F59E0B] border-[#F59E0B]/30'
+                          }`}
+                        >
+                          {doc.reviewStatus || 'NEEDS_REVIEW'}
+                        </span>
+                        {doc.isDuplicate && (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                            DUPLICATE
+                          </span>
+                        )}
+                        <span className="text-[10px] font-mono text-slate-500">
+                          {Math.max(1, Math.round(doc.sizeBytes / 1024))} KB
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-lux-secondary mt-1">{doc.summary}</p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {doc.appliedAreas.map((area) => (
+                        <span
+                          key={area}
+                          className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#10B981]/10 text-[#10B981] border border-[#10B981]/25"
+                        >
+                          {area}
+                        </span>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => void openSideBySideViewer(doc.id)}
+                        className="text-[10px] font-mono px-2.5 py-1 rounded bg-[#D4AF67]/15 text-[#D4AF67] border border-[#D4AF67]/30 hover:bg-[#D4AF67]/25 flex items-center gap-1"
+                      >
+                        <Eye className="w-3 h-3" />
+                        <span>{isOpen ? 'Hide Viewer' : 'Side-by-Side'}</span>
+                      </button>
+                      {doc.reviewStatus !== 'VERIFIED' && (
+                        <button
+                          type="button"
+                          disabled={verifyBusyId === doc.id}
+                          onClick={() => void verifyOrArchiveDoc(doc.id)}
+                          className="text-[10px] font-mono px-2.5 py-1 rounded bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/30 hover:bg-[#10B981]/25"
+                        >
+                          Verify
+                        </button>
+                      )}
+                      {!doc.archived && (
+                        <button
+                          type="button"
+                          disabled={verifyBusyId === doc.id}
+                          onClick={() => void verifyOrArchiveDoc(doc.id, true)}
+                          className="text-[10px] font-mono px-2 py-1 rounded bg-white/[0.05] text-slate-400 hover:text-slate-200 border border-white/[0.08]"
+                          title="Archive document per retention policy"
+                        >
+                          <Archive className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Side-by-Side Redacted Document Text + Extracted Confidence Panel */}
+                  {isOpen && (
+                    <div className="pt-3 border-t border-white/[0.08] grid grid-cols-1 lg:grid-cols-2 gap-3">
+                      <div className="rounded-lg bg-[#141418] border border-white/[0.08] p-3">
+                        <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-2">
+                          <span>Redacted Document Source</span>
+                          {inspectPayload?.redactionCount > 0 && (
+                            <span className="text-[#10B981]">
+                              {inspectPayload.redactionCount} PII item(s) redacted
+                            </span>
+                          )}
+                        </div>
+                        {inspectLoading ? (
+                          <div className="text-xs text-slate-400 py-4">Decrypting document…</div>
+                        ) : (
+                          <pre className="text-[11px] font-mono text-slate-300 whitespace-pre-wrap max-h-56 overflow-y-auto leading-relaxed">
+                            {inspectPayload?.contentText || doc.redactedTextPreview || doc.extractedTextPreview || 'No text preview stored.'}
+                          </pre>
+                        )}
+                      </div>
+                      <div className="rounded-lg bg-[#141418] border border-white/[0.08] p-3 space-y-2">
+                        <div className="text-[10px] font-mono uppercase tracking-wider text-[#D4AF67]">
+                          Extracted Fields & Confidence
+                        </div>
+                        {Object.keys(inspectPayload?.fieldConfidences || doc.fieldConfidences || {}).length === 0 ? (
+                          <div className="text-xs text-slate-500">No individual field confidence entries recorded.</div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {Object.values((inspectPayload?.fieldConfidences || doc.fieldConfidences || {}) as Record<string, any>).map((fc) => (
+                              <div key={fc.field} className="flex items-center justify-between text-[11px] border-b border-white/[0.04] pb-1">
+                                <span className="text-slate-400">{fc.label}</span>
+                                <div className="flex items-center gap-2 font-mono">
+                                  <span className="text-[#F4F4F5]">{fc.value}</span>
+                                  <span className={fc.tier === 'HIGH' ? 'text-[#10B981]' : 'text-[#F59E0B]'}>
+                                    {fc.confidence}%
+                                  </span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

@@ -1,12 +1,10 @@
 import express from 'express';
 import { v4 as uuidv4 } from 'uuid';
-import { getAllClients, getClientById, saveClient, deleteClient, getClientByToken } from '../core/dataStore.js';
+import { getAllClients, getClientById, getRawStore, saveClient, deleteClient, getClientByToken } from '../core/dataStore.js';
 import { dispatchEmail, getClientsNeedingOverdueAlert, getClientsNeedingPostCare } from '../core/emailScheduler.js';
 import { runAllAgents, runAllBusinessAudits, runAgent } from '../core/agentRunner.js';
 import { parseReport } from '../core/reportParser.js';
-import {
-  applyAutoFillToClient,
-} from '../core/documentExtractor.js';
+import { applyIntelligentDocumentsToClient, computeMissingDocumentChecklist } from '../core/documentIntelligence.js';
 import { extractBatchFromBody } from './documents.js';
 import type {
   AutoFillArea,
@@ -29,7 +27,10 @@ import {
 import { generateClientCustomDisputeLetters } from '../core/letterCustomizer.js';
 import { dispatchCertifiedMailThroughPipeline } from '../core/dispatchPipeline.js';
 import { isDemoModeEnabled } from '../core/envConfig.js';
-import { validateEin } from '../../shared/einGenerator.js';
+import { validateProductionEin } from '../../shared/einGenerator.js';
+import { appendLifecycleTransition, canDispatchLetter } from '../../shared/disputeLifecycle.js';
+import { getRequestUser } from '../core/auth.js';
+import { DEFAULT_WORKSPACE_ID, filterClientsByWorkspace, recordAuditEvent } from '../core/security.js';
 import { getClientReadiness, maskEin } from '../../shared/clientReadiness.js';
 import { scheduleDisputeTimers } from '../../shared/disputeTimers.js';
 import {
@@ -53,6 +54,14 @@ function maskClient(client: Client) {
   if (c?.mailjet?.secretKey) c.mailjet.secretKey = MASKED;
   if (c?.letterstream?.apiKey) c.letterstream.apiKey = MASKED;
   if (c?.letterstream?.apiSecret) c.letterstream.apiSecret = MASKED;
+  if (Array.isArray(copy.documents)) {
+    copy.documents = copy.documents.map((doc: any) => ({
+      ...doc,
+      encryptedAtRest: Boolean(doc.encryptedContent),
+      encryptedContent: undefined,
+    }));
+  }
+  copy.missingDocumentChecklist = computeMissingDocumentChecklist(client);
   copy.readiness = getClientReadiness(client);
   return copy;
 }
@@ -72,9 +81,11 @@ function mergeConnections(existing: Client['serviceConnections'], incoming: any)
 }
 
 
-// GET all clients
-clientRouter.get('/', (_req, res) => {
-  res.json({ success: true, data: getAllClients().map(maskClient) });
+// GET all clients (workspace-scoped when workspaceId query parameter is specified)
+clientRouter.get('/', (req, res) => {
+  const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined;
+  const scoped = filterClientsByWorkspace(getAllClients(), workspaceId);
+  res.json({ success: true, data: scoped.map(maskClient) });
 });
 
 // GET client by ID
@@ -94,10 +105,15 @@ clientRouter.get('/intake/:token', (req, res) => {
 
 // POST create new client (internal onboarding)
 clientRouter.post('/', async (req, res) => {
+  const actor = getRequestUser(req);
   const body = req.body || {};
+  const seedEins = [
+    ...(getRawStore().seedEinRegistry || []),
+    ...getAllClients().filter((c) => c.seeded && c.ein).map((c) => c.ein as string),
+  ];
   let normalizedEin: string | undefined;
   if (body.ein !== undefined && String(body.ein).trim() !== '') {
-    const einCheck = validateEin(String(body.ein));
+    const einCheck = validateProductionEin(String(body.ein), { allowSeeded: false, extraSeedEins: seedEins });
     if (!einCheck.valid) {
       return res.status(400).json({ success: false, error: einCheck.reason });
     }
@@ -106,9 +122,12 @@ clientRouter.post('/', async (req, res) => {
 
   const plan: PricingPlan = body.plan === 'B' ? 'B' : 'A';
   const invoiceAmount = plan === 'A' ? 1000 : 1500;
+  const baselineScores = body.creditProfile?.currentScores || {};
+  const hasAnyScore = Boolean(baselineScores.equifax || baselineScores.experian || baselineScores.transunion);
 
   const client: Client = {
     id: uuidv4(),
+    workspaceId: String(body.workspaceId || actor.workspaceId || DEFAULT_WORKSPACE_ID),
     firstName: body.firstName ?? '',
     lastName: body.lastName ?? '',
     email: body.email ?? '',
@@ -123,12 +142,24 @@ clientRouter.post('/', async (req, res) => {
     businessType: body.businessType,
     businessProfile: body.businessProfile && typeof body.businessProfile === 'object' ? body.businessProfile : undefined,
     documents: Array.isArray(body.documents) ? body.documents.slice(0, 50) : [],
+    fieldSources: body.fieldSources && typeof body.fieldSources === 'object' ? body.fieldSources : undefined,
     plan,
     stage: 'NEW',
     signedAt: new Date().toISOString(),
     intakeToken: uuidv4(),
     creditProfile: {
-      currentScores: body.creditProfile?.currentScores || {},
+      currentScores: baselineScores,
+      scoreHistory: hasAnyScore
+        ? [
+            {
+              date: new Date().toISOString().split('T')[0],
+              equifax: baselineScores.equifax ?? null,
+              experian: baselineScores.experian ?? null,
+              transunion: baselineScores.transunion ?? null,
+              source: 'Initial Onboarding',
+            },
+          ]
+        : [],
       targetScore: Number(body.creditProfile?.targetScore) || 750,
       reportText: typeof body.creditProfile?.reportText === 'string' ? body.creditProfile.reportText : '',
       negativeItems: Array.isArray(body.creditProfile?.negativeItems) ? body.creditProfile.negativeItems : [],
@@ -171,6 +202,7 @@ clientRouter.post('/', async (req, res) => {
 
 // PATCH update client fields
 clientRouter.patch('/:id', (req, res) => {
+  const actor = getRequestUser(req);
   const client = getClientById(req.params.id);
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
   const incoming = { ...(req.body || {}) };
@@ -179,8 +211,16 @@ clientRouter.patch('/:id', (req, res) => {
     incoming.serviceConnections = mergeConnections(client.serviceConnections, incoming.serviceConnections);
   }
   delete incoming.readiness;
+  delete incoming.missingDocumentChecklist;
+  const seedEins = [
+    ...(getRawStore().seedEinRegistry || []),
+    ...getAllClients().filter((c) => c.seeded && c.ein).map((c) => c.ein as string),
+  ];
   if (incoming.ein !== undefined && String(incoming.ein).trim() !== '') {
-    const einCheck = validateEin(String(incoming.ein));
+    const einCheck = validateProductionEin(String(incoming.ein), {
+      allowSeeded: Boolean(client.seeded),
+      extraSeedEins: seedEins,
+    });
     if (!einCheck.valid) {
       return res.status(400).json({ success: false, error: einCheck.reason });
     }
@@ -188,6 +228,16 @@ clientRouter.patch('/:id', (req, res) => {
   }
   const updated = { ...client, ...incoming, id: client.id, updatedAt: new Date().toISOString() };
   saveClient(updated);
+  recordAuditEvent({
+    workspaceId: updated.workspaceId || DEFAULT_WORKSPACE_ID,
+    actorEmail: actor.email,
+    actorRole: actor.role,
+    action: 'CLIENT_UPDATED',
+    resourceType: 'CLIENT',
+    resourceId: updated.id,
+    summary: `Updated client dossier for ${updated.firstName} ${updated.lastName}`.trim(),
+    ip: req.ip,
+  });
   res.json({ success: true, data: maskClient(updated) });
 });
 
@@ -869,6 +919,25 @@ clientRouter.post('/:id/letterstream/send', async (req, res) => {
   const results = [];
   let succeededCount = 0;
 
+  const actor = getRequestUser(req);
+  if (actor.role !== 'admin') {
+    return res.status(403).json({
+      success: false,
+      code: 'ADMIN_ROLE_REQUIRED',
+      error: 'Only administrators may dispatch dispute correspondence.',
+    });
+  }
+  for (const letter of targetLetters) {
+    const gate = canDispatchLetter(letter);
+    if (!gate.ok) {
+      return res.status(403).json({
+        success: false,
+        code: 'ADMIN_APPROVAL_REQUIRED',
+        error: gate.reason || 'Human administrator approval is required before sending disputes.',
+      });
+    }
+  }
+
   for (const letter of targetLetters) {
     const bureau = letter.bureau || 'Experian';
     const dispatchOut = await dispatchCertifiedMailThroughPipeline({
@@ -900,6 +969,14 @@ clientRouter.post('/:id/letterstream/send', async (req, res) => {
     letter.certifiedMailStatus = jobResult.status;
     letter.mailingCost = jobResult.cost;
     letter.deliveryType = deliveryType;
+    const transitioned = appendLifecycleTransition(
+      letter,
+      'CORRESPONDENCE_DISPATCHED',
+      actor.email,
+      `${jobResult.simulated ? '[SIMULATED] ' : ''}Dispatched via LetterStream (Tracking ${jobResult.trackingNumber})`
+    );
+    letter.lifecycleStage = transitioned.lifecycleStage;
+    letter.lifecycleHistory = transitioned.lifecycleHistory;
 
     // 1. Register into FCRA Evidence Vault (Step 4)
     if (!client.fcraSession) {
@@ -1285,32 +1362,53 @@ clientRouter.post('/intake/:token/extract-document', async (req, res) => {
 
 // POST /api/clients/:id/documents/extract
 clientRouter.post('/:id/documents/extract', async (req, res) => {
+  const actor = getRequestUser(req);
   const client = getClientById(req.params.id);
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
 
   try {
-    const batch = await extractBatchFromBody(req.body);
+    const batch = await extractBatchFromBody(req.body, client);
     if (!batch) {
       return res.status(400).json({
         success: false,
         error: 'Upload at least one file (`files[]` or `fileName` + `contentBase64`).',
       });
     }
-    const { merged, files } = batch;
+    const { merged, files, conflicts, duplicatesCount, missingChecklist } = batch;
+    const seedEins = [
+      ...(getRawStore().seedEinRegistry || []),
+      ...getAllClients().filter((c) => c.seeded && c.ein).map((c) => c.ein as string),
+    ];
 
     if (req.body?.autoApply === true) {
       const selectedAreas: AutoFillArea[] = Array.isArray(req.body?.selectedAreas)
         ? req.body.selectedAreas
         : ['identity', 'business', 'creditProfile', 'serviceConnections'];
-      const { updatedFields } = applyAutoFillToClient(client, merged, selectedAreas, files);
+      const appliedOut = applyIntelligentDocumentsToClient(client, merged, selectedAreas, files, {
+        extraSeedEins: seedEins,
+      });
       saveClient(client);
+      recordAuditEvent({
+        workspaceId: client.workspaceId || DEFAULT_WORKSPACE_ID,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        action: 'DOCUMENTS_EXTRACTED_AND_APPLIED',
+        resourceType: 'DOCUMENT',
+        resourceId: client.id,
+        summary: `Extracted & applied ${files.length} document(s) (${appliedOut.updatedFields.length} field(s) updated)`,
+        ip: req.ip,
+      });
       return res.json({
         success: true,
         data: {
           merged,
           files,
+          conflicts,
+          duplicatesCount,
+          missingChecklist: computeMissingDocumentChecklist(client),
           applied: true,
-          updatedFields,
+          updatedFields: appliedOut.updatedFields,
+          rejectedFields: appliedOut.rejectedFields,
           client: maskClient(client),
         },
       });
@@ -1321,6 +1419,9 @@ clientRouter.post('/:id/documents/extract', async (req, res) => {
       data: {
         merged,
         files,
+        conflicts,
+        duplicatesCount,
+        missingChecklist,
         applied: false,
       },
     });
@@ -1334,6 +1435,7 @@ clientRouter.post('/:id/documents/extract', async (req, res) => {
 
 // POST /api/clients/:id/documents/apply
 clientRouter.post('/:id/documents/apply', (req, res) => {
+  const actor = getRequestUser(req);
   const client = getClientById(req.params.id);
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
 
@@ -1347,18 +1449,37 @@ clientRouter.post('/:id/documents/apply', (req, res) => {
       ? selectedAreas
       : ['identity', 'business', 'creditProfile', 'serviceConnections'];
 
+  const seedEins = [
+    ...(getRawStore().seedEinRegistry || []),
+    ...getAllClients().filter((c) => c.seeded && c.ein).map((c) => c.ein as string),
+  ];
+
   try {
-    const { updatedFields } = applyAutoFillToClient(
+    const appliedOut = applyIntelligentDocumentsToClient(
       client,
       extraction,
       areas,
-      Array.isArray(files) ? files : []
+      Array.isArray(files) ? files : [],
+      { extraSeedEins: seedEins }
     );
     saveClient(client);
+    recordAuditEvent({
+      workspaceId: client.workspaceId || DEFAULT_WORKSPACE_ID,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: 'DOCUMENTS_APPLIED',
+      resourceType: 'DOCUMENT',
+      resourceId: client.id,
+      summary: `Saved ${Array.isArray(files) ? files.length : 0} document(s) and updated ${appliedOut.updatedFields.length} field(s)`,
+      ip: req.ip,
+    });
     return res.json({
       success: true,
       data: {
-        updatedFields,
+        updatedFields: appliedOut.updatedFields,
+        rejectedFields: appliedOut.rejectedFields,
+        conflicts: appliedOut.conflicts,
+        missingChecklist: computeMissingDocumentChecklist(client),
         client: maskClient(client),
       },
     });

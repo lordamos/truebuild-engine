@@ -1,0 +1,334 @@
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import type http from 'http';
+import { app } from '../server/app.js';
+import { generateDeterministicEin, validateProductionEin, isGeneratedSeedEin } from '../shared/einGenerator.js';
+import {
+  computeTotpCode,
+  decryptEncryptedBackup,
+  decryptPayload,
+  encryptPayload,
+  exportEncryptedBackup,
+  generateTotpSecret,
+  redactSensitiveText,
+  verifyTotpToken,
+} from '../server/core/security.js';
+import { seedDeterministicWorkspace } from '../scripts/seed.js';
+
+const ORIGINAL_ENV = { ...process.env };
+const tempDirs: string[] = [];
+const openServers: http.Server[] = [];
+
+function setupIsolatedTestEnv(): void {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'truebuild2-test-'));
+  tempDirs.push(dir);
+  process.env.CREDIT_CRM_DATA_FILE = path.join(dir, 'store.json');
+  process.env.CRM_ADMIN_EMAIL = 'admin@truebuild2-test.local';
+  process.env.CRM_ADMIN_PASSWORD = 'TrueBuild2-Admin-Password-99!';
+  process.env.CRM_SESSION_SECRET = 'truebuild2-session-secret-key-xyz-99';
+  process.env.DOCUMENT_ENCRYPTION_KEY = 'truebuild2-doc-encryption-key-xyz-99';
+  process.env.ALLOW_DEMO_MODE = 'false';
+  process.env.ALLOW_SIMULATED_DISPATCH = 'false';
+  process.env.NODE_ENV = 'production';
+}
+
+async function startTestServer(): Promise<{ baseUrl: string }> {
+  return new Promise((resolve) => {
+    const server = app.listen(0, '127.0.0.1', () => {
+      openServers.push(server);
+      const addr = server.address() as { port: number };
+      resolve({ baseUrl: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+afterEach(async () => {
+  while (openServers.length > 0) {
+    const srv = openServers.pop();
+    if (srv) await new Promise<void>((res) => srv.close(() => res()));
+  }
+  for (const key of Object.keys(process.env)) {
+    if (!(key in ORIGINAL_ENV)) delete process.env[key];
+  }
+  Object.assign(process.env, ORIGINAL_ENV);
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('TrueBuild 2.0 platform security, intelligence, approval gate & portal', () => {
+  it('supports AES-256-GCM encryption, PII redaction, TOTP MFA, encrypted backups & seed-EIN blocking', () => {
+    setupIsolatedTestEnv();
+
+    // 1. AES-256-GCM round-trip + tamper rejection
+    const cipher = encryptPayload('SSN: 123-45-6789 Legal Entity Verification');
+    assert.equal(cipher.alg, 'aes-256-gcm');
+    assert.equal(decryptPayload(cipher).toString('utf8'), 'SSN: 123-45-6789 Legal Entity Verification');
+    assert.throws(() => decryptPayload({ ...cipher, sha256: 'tampered' }));
+
+    // 2. PII & credential redaction
+    const red = redactSensitiveText('SSN 123-45-6789 Card 4111-2222-3333-4444 Key rnd_secret1234567890');
+    assert.ok(!red.redacted.includes('123-45-6789'));
+    assert.ok(red.redacted.includes('***-**-6789'));
+    assert.ok(!red.redacted.includes('4111-2222'));
+    assert.ok(!red.redacted.includes('rnd_secret1234567890'));
+    assert.ok(red.redactionCount >= 3);
+
+    // 3. RFC 6238 TOTP MFA
+    const { secret, otpauthUrl } = generateTotpSecret('admin@truebuild2-test.local');
+    assert.ok(otpauthUrl.startsWith('otpauth://totp/'));
+    const code = computeTotpCode(secret);
+    assert.equal(verifyTotpToken(secret, code), true);
+    assert.equal(verifyTotpToken(secret, '000000'), false);
+
+    // 4. Test/Seed EIN production blocker
+    const seedEin = generateDeterministicEin('truebuild-deterministic-v1:client:vance');
+    assert.equal(isGeneratedSeedEin(seedEin), true);
+    assert.equal(validateProductionEin(seedEin, { allowSeeded: false }).valid, false);
+    assert.equal(validateProductionEin(seedEin, { allowSeeded: true }).valid, true);
+    assert.equal(validateProductionEin('84-3910482', { allowSeeded: false }).valid, true);
+
+    // 5. Encrypted backup round-trip
+    const backup = exportEncryptedBackup('backup-passphrase-123');
+    const decoded = decryptEncryptedBackup(backup, 'backup-passphrase-123');
+    assert.ok(Array.isArray(decoded.clients));
+  });
+
+  it('enforces RBAC, readonly auditor restrictions, MFA, approval gate before dispatch, doc intelligence & portal', async () => {
+    setupIsolatedTestEnv();
+    await seedDeterministicWorkspace({ seedKey: 'ci-audit-test', mode: 'CI_AUDIT', simulateDispatch: true });
+
+    const { baseUrl } = await startTestServer();
+
+    // Admin login
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: process.env.CRM_ADMIN_EMAIL,
+        password: process.env.CRM_ADMIN_PASSWORD,
+      }),
+    });
+    assert.equal(loginRes.status, 200);
+    const adminToken = (await loginRes.json()).data.token as string;
+    const adminHeaders = { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' };
+
+    // Create readonly auditor & operator staff accounts
+    const roRes = await fetch(`${baseUrl}/api/security/staff`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        email: 'auditor@truebuild2-test.local',
+        name: 'External Auditor',
+        role: 'readonly_auditor',
+        password: 'AuditorPassword-88!',
+      }),
+    });
+    assert.equal(roRes.status, 201);
+
+    const opRes = await fetch(`${baseUrl}/api/security/staff`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        email: 'specialist@truebuild2-test.local',
+        name: 'Case Specialist',
+        role: 'operator',
+        password: 'OperatorPassword-88!',
+      }),
+    });
+    assert.equal(opRes.status, 201);
+
+    // Seed-EIN must be rejected on live non-seeded client creation (400)
+    const seedEin = generateDeterministicEin('ci-audit-test:client:vance');
+    const badSeedEinRes = await fetch(`${baseUrl}/api/clients`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        firstName: 'Live',
+        lastName: 'User',
+        email: 'live@user.com',
+        companyName: 'Live Company LLC',
+        ein: seedEin,
+      }),
+    });
+    assert.equal(badSeedEinRes.status, 400);
+
+    // Create valid live client with real non-seed EIN
+    const createRes = await fetch(`${baseUrl}/api/clients`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        firstName: 'Jordan',
+        lastName: 'Mercer',
+        email: 'jordan@mercerlogistics.com',
+        companyName: 'Mercer Freight LLC',
+        ein: '84-3910482',
+        address: '400 Harbor View Rd',
+        city: 'Tampa',
+        state: 'FL',
+        zip: '33602',
+        plan: 'B',
+        creditProfile: {
+          currentScores: { equifax: 632, experian: 618, transunion: 641 },
+          targetScore: 750,
+          reportText: '',
+          negativeItems: [
+            {
+              id: 'neg-mercer-1',
+              type: 'COLLECTION',
+              bureau: 'Experian',
+              creditor: 'Portfolio Recovery',
+              accountNumber: 'XXXX-9910',
+              balance: 1250,
+              impactScore: 5,
+              disputeStrategy: 'FORMAL_FCRA',
+            },
+          ],
+          debtAccounts: [],
+        },
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const createdClient = (await createRes.json()).data;
+    const clientId = createdClient.id as string;
+
+    // P2: Upload doc with duplicate check + conflict alert + encrypted & redacted viewer
+    const docText = 'IRS CP 575 Notice\nLegal Name: Wrong Entity LLC\nSSN: 123-45-6789\nEIN: 84-3910482\nEquifax Credit Score: 660\n';
+    const docExtractRes = await fetch(`${baseUrl}/api/clients/${clientId}/documents/extract`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        autoApply: true,
+        files: [
+          {
+            fileName: 'mercer_cp575.txt',
+            mimeType: 'text/plain',
+            rawText: docText,
+          },
+        ],
+      }),
+    });
+    assert.equal(docExtractRes.status, 200);
+    const docJson = await docExtractRes.json();
+    assert.ok(docJson.data.conflicts.some((c: any) => c.field === 'companyName'));
+    const uploadedDocId = docJson.data.files[0].id as string;
+
+    // Duplicate upload detection
+    const dupRes = await fetch(`${baseUrl}/api/clients/${clientId}/documents/extract`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        files: [
+          {
+            fileName: 'mercer_cp575_copy.txt',
+            mimeType: 'text/plain',
+            rawText: docText,
+          },
+        ],
+      }),
+    });
+    const dupJson = await dupRes.json();
+    assert.equal(dupJson.data.files[0].isDuplicate, true);
+
+    // Side-by-side redacted document content viewer hides raw SSN
+    const viewRes = await fetch(`${baseUrl}/api/clients/${clientId}/documents/${uploadedDocId}/content`, {
+      headers: adminHeaders,
+    });
+    const viewJson = await viewRes.json();
+    assert.equal(viewJson.data.encryptedAtRest, true);
+    assert.equal(viewJson.data.redacted, true);
+    assert.ok(!viewJson.data.contentText.includes('123-45-6789'));
+    assert.ok(viewJson.data.contentText.includes('***-**-6789'));
+
+    // Generate dispute drafts -> starts PENDING_APPROVAL in DISPUTE_DRAFTED lifecycle stage
+    const genRes = await fetch(`${baseUrl}/api/clients/${clientId}/generate-custom-disputes`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ targetBureaus: ['Experian'], roundNumber: 1 }),
+    });
+    assert.equal(genRes.status, 200);
+    const draftLetter = (await genRes.json()).data.letters.find((l: any) => l.bureau === 'Experian');
+    assert.equal(draftLetter.approvalStatus, 'PENDING_APPROVAL');
+    assert.equal(draftLetter.lifecycleStage, 'DISPUTE_DRAFTED');
+
+    // Operator sign-in cannot approve disputes (403)
+    const opLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'specialist@truebuild2-test.local', password: 'OperatorPassword-88!' }),
+    });
+    const opToken = (await opLogin.json()).data.token as string;
+    const opApproveRes = await fetch(`${baseUrl}/api/clients/${clientId}/disputes/${draftLetter.id}/approve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${opToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision: 'APPROVED' }),
+    });
+    assert.equal(opApproveRes.status, 403);
+
+    // Sending unapproved dispute fails with 403 ADMIN_APPROVAL_REQUIRED
+    const unapprovedSend = await fetch(`${baseUrl}/api/clients/${clientId}/letterstream/send`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ letterId: draftLetter.id }),
+    });
+    assert.equal(unapprovedSend.status, 403);
+    assert.equal((await unapprovedSend.json()).code, 'ADMIN_APPROVAL_REQUIRED');
+
+    // Admin approves dispute -> moves to ADMIN_APPROVED -> dispatch gate passes onto LetterStream (422 unconfigured creds)
+    const adminApproveRes = await fetch(`${baseUrl}/api/clients/${clientId}/disputes/${draftLetter.id}/approve`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ decision: 'APPROVED', note: 'Verified supporting docs' }),
+    });
+    assert.equal(adminApproveRes.status, 200);
+    assert.equal((await adminApproveRes.json()).data.letter.lifecycleStage, 'ADMIN_APPROVED');
+
+    const approvedSend = await fetch(`${baseUrl}/api/clients/${clientId}/letterstream/send`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ letterId: draftLetter.id }),
+    });
+    assert.equal(approvedSend.status, 422);
+
+    // Read-only auditor can inspect Command Center & ask Copilot, but cannot mutate (403)
+    const roLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'auditor@truebuild2-test.local', password: 'AuditorPassword-88!' }),
+    });
+    const roToken = (await roLogin.json()).data.token as string;
+    const roHeaders = { Authorization: `Bearer ${roToken}`, 'Content-Type': 'application/json' };
+
+    const roGet = await fetch(`${baseUrl}/api/clients/${clientId}`, { headers: roHeaders });
+    assert.equal(roGet.status, 200);
+    const roCopilot = await fetch(`${baseUrl}/api/clients/${clientId}/copilot/ask`, {
+      method: 'POST',
+      headers: roHeaders,
+      body: JSON.stringify({ question: 'Which documents are missing?' }),
+    });
+    assert.equal(roCopilot.status, 200);
+    const roPatch = await fetch(`${baseUrl}/api/clients/${clientId}`, {
+      method: 'PATCH',
+      headers: roHeaders,
+      body: JSON.stringify({ firstName: 'Mutated' }),
+    });
+    assert.equal(roPatch.status, 403);
+
+    // Command Center metrics & P5 Client Portal
+    const cmdRes = await fetch(`${baseUrl}/api/monitoring/command-center`, { headers: adminHeaders });
+    assert.equal(cmdRes.status, 200);
+    const cmdJson = await cmdRes.json();
+    assert.ok(cmdJson.data.activeClients >= 1);
+
+    const freshClient = (await (await fetch(`${baseUrl}/api/clients/${clientId}`, { headers: adminHeaders })).json()).data;
+    const portalRes = await fetch(`${baseUrl}/api/clients/intake/${freshClient.intakeToken}/portal`);
+    assert.equal(portalRes.status, 200);
+    const portalData = (await portalRes.json()).data;
+    assert.equal(portalData.client.einMasked, '**-***0482');
+    assert.ok(Array.isArray(portalData.checklist) && portalData.checklist.length >= 4);
+  });
+});

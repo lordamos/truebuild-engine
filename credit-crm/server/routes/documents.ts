@@ -1,9 +1,11 @@
 import express from 'express';
+import type { Client } from '../../shared/types/credit.js';
 import {
   extractDocumentAutoFill,
   mergeDocumentAutoFills,
   type UploadFileInput,
 } from '../core/documentExtractor.js';
+import { enrichAutoFillBatch } from '../core/documentIntelligence.js';
 
 export const documentsRouter = express.Router();
 
@@ -34,17 +36,18 @@ export function normalizeUploadInputs(body: any): UploadFileInput[] {
 }
 
 /** Shared batch extraction helper for `/api/documents/extract` and client upload routes. */
-export async function extractBatchFromBody(body: any) {
+export async function extractBatchFromBody(body: any, existingClient?: Client | null) {
   const inputs = normalizeUploadInputs(body);
   if (inputs.length === 0) {
     return null;
   }
   const useAi = body?.useAi !== false;
   const perFile = await Promise.all(inputs.map((input) => extractDocumentAutoFill(input, { useAi })));
-  return mergeDocumentAutoFills(perFile);
+  const mergedBatch = mergeDocumentAutoFills(perFile);
+  return enrichAutoFillBatch(perFile, mergedBatch, inputs, existingClient);
 }
 
-// POST /api/documents/extract — extract & merge structured auto-fill fields across 1..10 uploaded files
+// POST /api/documents/extract — extract, validate conflicts/duplicates, and merge structured auto-fill fields across 1..10 uploaded files
 documentsRouter.post('/extract', async (req, res) => {
   try {
     const batch = await extractBatchFromBody(req.body);

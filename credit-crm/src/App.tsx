@@ -3,12 +3,15 @@ import { Dashboard } from './pages/Dashboard';
 import { ClientDetail } from './pages/ClientDetail';
 import { NewClient } from './pages/NewClient';
 import { Settings } from './pages/Settings';
+import { Analytics } from './pages/Analytics';
 import { IntakeForm } from './pages/IntakeForm';
 import { LoginGate } from './components/LoginGate';
+import type { WorkspaceRecord } from './types/credit';
 import {
   LayoutDashboard,
   UserPlus,
   Settings as SettingsIcon,
+  BarChart3,
   Activity,
   WifiOff,
   LogOut,
@@ -21,6 +24,7 @@ export type Page =
   | { name: 'client'; id: string }
   | { name: 'new-client' }
   | { name: 'settings' }
+  | { name: 'analytics' }
   | { name: 'intake'; token: string };
 
 export default function App() {
@@ -29,22 +33,29 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
   const [authRequired, setAuthRequired] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
-  const [authUser, setAuthUser] = useState<{ email: string; role: string } | null>(null);
+  const [authUser, setAuthUser] = useState<{ email: string; role: string; name?: string; workspaceId?: string } | null>(null);
   const [demoEnabled, setDemoEnabled] = useState(false);
   const [simulatedDispatchAllowed, setSimulatedDispatchAllowed] = useState(false);
+  const [workspaceId, setWorkspaceId] = useState<string>('ALL');
+  const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([]);
 
   // Simple hash-based routing
   useEffect(() => {
     const onHash = () => {
       const hash = window.location.hash;
       if (hash.startsWith('#/client/')) {
-        setPage({ name: 'client', id: hash.replace('#/client/', '') });
+        const cleanId = hash.replace('#/client/', '').split('?')[0];
+        setPage({ name: 'client', id: cleanId });
       } else if (hash.startsWith('#/intake/')) {
-        setPage({ name: 'intake', token: hash.replace('#/intake/', '') });
+        setPage({ name: 'intake', token: hash.replace('#/intake/', '').split('?')[0] });
+      } else if (hash.startsWith('#/portal/')) {
+        setPage({ name: 'intake', token: hash.replace('#/portal/', '').split('?')[0] });
       } else if (hash === '#/new' || hash === '#/new-client') {
         setPage({ name: 'new-client' });
       } else if (hash === '#/settings') {
         setPage({ name: 'settings' });
+      } else if (hash === '#/analytics') {
+        setPage({ name: 'analytics' });
       } else {
         setPage({ name: 'dashboard' });
       }
@@ -110,11 +121,22 @@ export default function App() {
     if (p.name === 'client') targetHash = `#/client/${p.id}`;
     else if (p.name === 'new-client') targetHash = '#/new';
     else if (p.name === 'settings') targetHash = '#/settings';
+    else if (p.name === 'analytics') targetHash = '#/analytics';
     setPage(p);
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
     }
   };
+
+  useEffect(() => {
+    if (!authenticated) return;
+    fetch('/api/workspaces')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (j?.success && Array.isArray(j.data)) setWorkspaces(j.data);
+      })
+      .catch(() => {});
+  }, [authenticated]);
 
   if (page.name === 'intake') {
     return <IntakeForm token={page.token} />;
@@ -143,6 +165,7 @@ export default function App() {
   const navItems = [
     { id: 'dashboard', label: 'Operations Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
     { id: 'new-client', label: 'Client Intake', shortLabel: 'Intake', icon: UserPlus },
+    { id: 'analytics', label: 'Agency Analytics', shortLabel: 'Analytics', icon: BarChart3 },
     { id: 'settings', label: 'Engine Config', shortLabel: 'Config', icon: SettingsIcon },
   ];
 
@@ -223,6 +246,32 @@ export default function App() {
 
           {/* Real API Status Indicator & Sign Out */}
           <div className="hidden lg:flex items-center gap-2.5 shrink-0">
+            {workspaces.length > 0 && (
+              <select
+                aria-label="Active Workspace"
+                value={workspaceId}
+                onChange={(e) => setWorkspaceId(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-white/[0.08] bg-[#141418] text-[11px] font-mono text-[#F4F4F5] focus:outline-none focus:border-[#D4AF67]"
+              >
+                <option value="ALL">All Workspaces</option>
+                {workspaces.map((ws) => (
+                  <option key={ws.id} value={ws.id}>
+                    {ws.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {authUser?.role && (
+              <span
+                className={`px-2 py-1 rounded border text-[10px] font-mono uppercase ${
+                  authUser.role === 'readonly_auditor'
+                    ? 'bg-[#F59E0B]/15 border-[#F59E0B]/35 text-[#F59E0B]'
+                    : 'bg-[#D4AF67]/15 border-[#D4AF67]/30 text-[#D4AF67]'
+                }`}
+              >
+                {authUser.role}
+              </span>
+            )}
             {apiStatus === 'offline' ? (
               <div
                 className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-[11px] font-mono text-amber-300"
@@ -288,7 +337,19 @@ export default function App() {
           className="w-full h-full"
         >
           {page.name === 'dashboard' && (
-            <Dashboard navigate={navigate} apiStatus={apiStatus} demoEnabled={demoEnabled} />
+            <Dashboard
+              navigate={navigate}
+              apiStatus={apiStatus}
+              demoEnabled={demoEnabled}
+              workspaceId={workspaceId}
+            />
+          )}
+          {page.name === 'analytics' && (
+            <Analytics
+              workspaceId={workspaceId}
+              onWorkspaceChange={setWorkspaceId}
+              userRole={authUser?.role || 'admin'}
+            />
           )}
           {page.name === 'client' && (
             <ClientDetail

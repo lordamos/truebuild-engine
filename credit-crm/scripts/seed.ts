@@ -199,6 +199,7 @@ export async function seedDeterministicWorkspace(
       zip: spec.zip,
       companyName: spec.companyName,
       ein: spec.ein,
+      seeded: true,
       serviceConnections: { monitoring: { provider: 'IdentityIQ' } },
       businessType: 'LLC',
       plan: spec.plan,
@@ -243,6 +244,15 @@ export async function seedDeterministicWorkspace(
     saveClient(client);
     seededClients.push(client);
   }
+
+  // Persist generated seed EINs into registry so production/live client checks reject them across restarts
+  const storeAfterSeed = getRawStore();
+  const registry = new Set<string>(storeAfterSeed.seedEinRegistry || []);
+  for (const sc of seededClients) {
+    if (sc.ein) registry.add(sc.ein);
+  }
+  storeAfterSeed.seedEinRegistry = Array.from(registry);
+  replaceStore(storeAfterSeed);
 
   // 4. Optional simulated dispatch through the unified event-driven pipeline
   const emittedDispatchEvents: DispatchEventRecord[] = [];

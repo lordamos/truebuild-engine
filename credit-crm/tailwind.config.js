@@ -11,25 +11,25 @@ export default {
       },
       colors: {
         canvas: {
-          base: '#08090C',
+          base: '#09090B',
         },
         surface: {
-          subtle: '#0F1117',
-          elevated: '#151821',
-          overlay: '#1C202B',
+          subtle: '#141418',
+          elevated: '#1C1C22',
+          overlay: '#23232B',
         },
         border: {
-          hairline: 'rgba(255, 255, 255, 0.07)',
-          elevated: 'rgba(255, 255, 255, 0.13)',
-          gold: 'rgba(212, 175, 106, 0.30)',
+          hairline: 'rgba(255, 255, 255, 0.08)',
+          elevated: 'rgba(255, 255, 255, 0.14)',
+          gold: 'rgba(212, 175, 103, 0.35)',
         },
         lux: {
-          primary: '#F3F1EC',
-          secondary: '#9CA3AF',
-          tertiary: '#6B7280',
-          gold: '#D4AF6A',
-          'gold-hover': '#E4C484',
-          platinum: '#E5E7EB',
+          primary: '#F4F4F5',
+          secondary: '#A1A1AA',
+          tertiary: '#71717A',
+          gold: '#D4AF67',
+          'gold-hover': '#E5C47C',
+          platinum: '#E4E4E7',
         },
       },
       boxShadow: {

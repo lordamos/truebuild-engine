@@ -1,6 +1,8 @@
 import { v4 as uuidv4 } from 'uuid';
 import type { Client, CreditProfile, DisputeChannel, DisputeLetter, DisputeType } from '../../shared/types/credit.js';
 import { DISPUTE_ANGLE_META } from '../../shared/types/credit.js';
+import { createLifecycleEvent } from '../../shared/disputeLifecycle.js';
+import { findSupportingDocumentsForCreditor } from './documentIntelligence.js';
 import { BUREAU_ADDRESSES, generateCrossBureauDiscrepancies } from './fcraEngine.js';
 
 // ============================================================================
@@ -185,6 +187,8 @@ Enclosures:
 
     const deadline = new Date();
     deadline.setDate(deadline.getDate() + 37); // 30 days statutory + 7 mailing
+    const nowIso = new Date().toISOString();
+    const supportingDocs = findSupportingDocumentsForCreditor(client, '', bureau);
 
     letters.push({
       id: uuidv4(),
@@ -195,8 +199,17 @@ Enclosures:
       bureau,
       content: letterContent,
       status: 'DRAFT',
+      approvalStatus: 'PENDING_APPROVAL',
+      lifecycleStage: 'DISPUTE_DRAFTED',
+      evidenceDocumentIds: supportingDocs.map((d) => d.id),
+      lifecycleHistory: [
+        createLifecycleEvent('REPORT_RECEIVED', 'system', 'Credit report ingested into client dossier', nowIso),
+        createLifecycleEvent('INACCURACIES_IDENTIFIED', 'system', `${bureauItems.length} item(s) flagged for ${bureau}`, nowIso),
+        createLifecycleEvent('EVIDENCE_COLLECTED', 'system', `${supportingDocs.length} supporting document(s) linked`, nowIso),
+        createLifecycleEvent('DISPUTE_DRAFTED', 'system', `Customized Round ${roundNumber} letter drafted — awaiting administrator approval`, nowIso),
+      ],
       deadline: deadline.toISOString(),
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
       deliveryType: 'CERTIFIED_ERR',
       recipientAddress: {
         name: bureauInfo.legalName,

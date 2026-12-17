@@ -331,13 +331,20 @@ export interface ShellEntityRecord {
   updatedAt: string;
 }
 
+export type StaffRole = 'admin' | 'operator' | 'readonly_auditor';
+
 export interface AuthUserRecord {
   id: string;
   shellId: string;
+  workspaceId?: string;
   email: string;
   name: string;
-  role: 'admin' | 'operator';
+  role: StaffRole;
   passwordHash: string;
+  mfaEnabled?: boolean;
+  mfaSecretEnc?: string;
+  disabled?: boolean;
+  lastLoginAt?: string;
   seeded?: boolean;
   createdAt: string;
 }
@@ -1018,11 +1025,14 @@ export interface MonitoringSyncStatus {
 
 export interface DataStore {
   shell?: ShellEntityRecord;
+  workspaces?: WorkspaceRecord[];
   users?: AuthUserRecord[];
   clients: Client[];
   settings: ProviderSettings;
   seedRuns?: SeedRunRecord[];
   dispatchEvents?: DispatchEventRecord[];
+  auditLogs?: AuditLogEntry[];
+  seedEinRegistry?: string[];
   version: string;
 }
 
@@ -1075,3 +1085,237 @@ export const EMAIL_STAGE_META: Record<EmailStage, { subject: string; trigger: st
   LETTERS_READY: { subject: 'Action Required', trigger: 'On gen', icon: 'x' },
   DISPUTE_30DAY_FOLLOWUP: { subject: '30 days', trigger: '30 days', icon: 'x' },
 };
+
+// ============================================================================
+// TRUEBUILD 2.0 PLATFORM EXTENSIONS (P0-P6)
+// ============================================================================
+
+export type DisputeLifecycleStage =
+  | 'REPORT_RECEIVED'
+  | 'INACCURACIES_IDENTIFIED'
+  | 'EVIDENCE_COLLECTED'
+  | 'DISPUTE_DRAFTED'
+  | 'ADMIN_APPROVED'
+  | 'CORRESPONDENCE_DISPATCHED'
+  | 'RESPONSE_RECEIVED'
+  | 'OUTCOME_VERIFIED'
+  | 'NEXT_ACTION_SCHEDULED';
+
+export type DisputeApprovalStatus = 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
+
+export interface DisputeLifecycleEvent {
+  id: string;
+  stage: DisputeLifecycleStage;
+  label: string;
+  actorEmail: string;
+  timestamp: string;
+  note?: string;
+}
+
+export type DocumentCategoryType =
+  | 'CREDIT_REPORT'
+  | 'IRS_EIN_LETTER'
+  | 'GOVERNMENT_ID'
+  | 'BUSINESS_FORMATION'
+  | 'BANK_STATEMENT'
+  | 'UTILITY_OR_ADDRESS'
+  | 'BUREAU_RESPONSE'
+  | 'AGREEMENT'
+  | 'GENERAL';
+
+export type DocumentReviewStatus = 'NEEDS_REVIEW' | 'VERIFIED' | 'CONFLICT';
+
+export interface EncryptedPayload {
+  alg: 'aes-256-gcm';
+  iv: string;
+  tag: string;
+  data: string;
+  sha256: string;
+}
+
+export interface DocumentFieldConfidence {
+  field: string;
+  label: string;
+  value: string;
+  confidence: number; // 0-100
+  tier: 'HIGH' | 'MEDIUM' | 'LOW';
+  sourceFileName: string;
+}
+
+export interface DocumentConflict {
+  field: string;
+  label: string;
+  existingValue: string;
+  incomingValue: string;
+  existingSource: string;
+  incomingSource: string;
+  severity: 'HIGH' | 'MEDIUM';
+  resolved?: boolean;
+}
+
+export interface FieldSourceAttribution {
+  documentId?: string;
+  fileName: string;
+  category?: string;
+  confidence: number;
+  extractedAt: string;
+}
+
+export interface MissingDocumentChecklistItem {
+  key: DocumentCategoryType;
+  label: string;
+  required: boolean;
+  present: boolean;
+  status: 'VERIFIED' | 'NEEDS_REVIEW' | 'MISSING';
+  documentIds: string[];
+  fileNames: string[];
+}
+
+export interface ScoreHistoryPoint {
+  date: string;
+  equifax: number | null;
+  experian: number | null;
+  transunion: number | null;
+  source?: string;
+}
+
+export interface ClientPortalMessage {
+  id: string;
+  senderRole: 'CLIENT' | 'ADVISOR' | 'SYSTEM';
+  senderName: string;
+  body: string;
+  createdAt: string;
+  readByAdvisor?: boolean;
+  readByClient?: boolean;
+}
+
+export interface ClientAppointment {
+  id: string;
+  title: string;
+  scheduledAt: string;
+  durationMinutes: number;
+  status: 'REQUESTED' | 'CONFIRMED' | 'COMPLETED' | 'CANCELLED';
+  meetingType: 'ONBOARDING' | 'DISPUTE_REVIEW' | 'FUNDING_STRATEGY' | 'PORTAL_CHECKIN';
+  notes?: string;
+  createdAt: string;
+}
+
+export interface CopilotRecommendation {
+  id: string;
+  actionType: 'STAGE_DISPUTES' | 'REQUEST_DOCUMENT' | 'PREPARE_APPROVAL' | 'LOG_FOLLOWUP' | 'FUNDING_STEP';
+  title: string;
+  description: string;
+  requiresHumanApproval: true;
+  payload?: Record<string, unknown>;
+}
+
+export interface CopilotAnswer {
+  question: string;
+  answer: string;
+  model: string;
+  generatedAt: string;
+  redactedForExternalLlm: boolean;
+  citations: Array<{ type: 'DOCUMENT' | 'DISPUTE' | 'DISCREPANCY' | 'DEADLINE' | 'SCORE'; label: string; refId?: string }>;
+  recommendations: CopilotRecommendation[];
+}
+
+export interface WorkspaceRecord {
+  id: string;
+  name: string;
+  slug: string;
+  brandTitle?: string;
+  primaryColor?: string;
+  retentionDays: number;
+  requireAdminApprovalForDispatch: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  workspaceId: string;
+  actorEmail: string;
+  actorRole: StaffRole | 'client_portal' | 'system';
+  action: string;
+  resourceType: 'AUTH' | 'CLIENT' | 'DOCUMENT' | 'DISPUTE' | 'DISPATCH' | 'WORKSPACE' | 'BACKUP' | 'PORTAL' | 'COPILOT';
+  resourceId: string;
+  summary: string;
+  redactedDetails?: Record<string, unknown>;
+  ip?: string;
+  timestamp: string;
+}
+
+export interface CommandCenterMetrics {
+  workspaceId: string;
+  activeClients: number;
+  disputesAwaitingApproval: number;
+  responsesOverdue: number;
+  documentsAwaitingReview: number;
+  scoreChangesPositive: number;
+  avgScoreDelta: number;
+  connectedServicesCount: number;
+  connectedClientsCount: number;
+  outstandingInvoicesCount: number;
+  outstandingInvoicesAmount: number;
+  filterClientIds: {
+    activeClients: string[];
+    disputesAwaitingApproval: string[];
+    responsesOverdue: string[];
+    documentsAwaitingReview: string[];
+    scoreChanges: string[];
+    connectedServices: string[];
+    outstandingInvoices: string[];
+  };
+}
+
+// TypeScript declaration merging cleanly extends core entities for TrueBuild 2.0
+export interface ShellEntityRecord {
+  workspaceId?: string;
+}
+
+export interface DisputeLetter {
+  approvalStatus?: DisputeApprovalStatus;
+  approvedBy?: string;
+  approvedAt?: string;
+  approvalNote?: string;
+  respondedAt?: string;
+  lifecycleStage?: DisputeLifecycleStage;
+  lifecycleHistory?: DisputeLifecycleEvent[];
+  evidenceDocumentIds?: string[];
+  outcomeStatus?: 'DELETED' | 'VERIFIED_ACCURATE' | 'UPDATED' | 'NO_RESPONSE' | 'PENDING';
+  nextActionAt?: string;
+}
+
+export interface ClientDocumentRecord {
+  sha256Hash?: string;
+  isDuplicate?: boolean;
+  duplicateOfFileName?: string;
+  duplicateOfDocumentId?: string;
+  reviewStatus?: DocumentReviewStatus;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  archived?: boolean;
+  retainUntil?: string;
+  redactedTextPreview?: string;
+  encryptedContent?: EncryptedPayload;
+  fieldConfidences?: Record<string, DocumentFieldConfidence>;
+  conflicts?: DocumentConflict[];
+}
+
+export interface CreditProfile {
+  scoreHistory?: ScoreHistoryPoint[];
+}
+
+export interface ProviderSettings {
+  retentionDays?: number;
+  requireMfaForAdmins?: boolean;
+}
+
+export interface Client {
+  workspaceId?: string;
+  seeded?: boolean;
+  fieldSources?: Record<string, FieldSourceAttribution>;
+  portalMessages?: ClientPortalMessage[];
+  appointments?: ClientAppointment[];
+  copilotHistory?: CopilotAnswer[];
+}

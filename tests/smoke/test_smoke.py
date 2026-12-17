@@ -306,7 +306,7 @@ def test_credit_crm_document_upload_autofill_flow(browser: Browser, credit_crm_u
             "Department of the Treasury - IRS CP 575",
             "Legal Name: Bayfront Advisory Partners LLC",
             "Managing Member: Avery Morales",
-            "Employer Identification Number: 85-7806884",
+            "Employer Identification Number: 84-3910482",
             "Physical Address: 715 Harbor View Ave",
             "Clearwater, FL 33755",
             "Email: avery@bayfrontadvisory.com",
@@ -339,7 +339,7 @@ def test_credit_crm_document_upload_autofill_flow(browser: Browser, credit_crm_u
 
         page.get_by_role("button", name="Continue Stage").click()
         assert page.locator('input[placeholder="Apex Ventures LLC"]').input_value() == "Bayfront Advisory Partners LLC"
-        assert page.locator('input[placeholder="XX-XXXXXXX"]').input_value() == "85-7806884"
+        assert page.locator('input[placeholder="XX-XXXXXXX"]').input_value() == "84-3910482"
 
         page.get_by_role("button", name="Continue Stage").click()
         assert page.locator('input[placeholder="640"]').input_value() == "651"
@@ -534,6 +534,30 @@ def test_credit_crm_auth_login_and_monitoring_sync(
     assert gen_payload["success"] is True
     assert len(gen_payload["data"]["letters"]) >= 1
 
+    # Unapproved disputes must be blocked by the human approval gate (403) before dispatch
+    unapproved_send_req = urllib.request.Request(
+        f"{auth_credit_crm_url}/api/clients/{created_id}/letterstream/send",
+        data=json.dumps({"letterId": "ALL"}).encode("utf-8"),
+        headers=auth_headers,
+        method="POST",
+    )
+    try:
+        urllib.request.urlopen(unapproved_send_req, timeout=5.0)
+        raise AssertionError("Expected 403 ADMIN_APPROVAL_REQUIRED before admin approval")
+    except urllib.error.HTTPError as err:
+        assert err.code == 403
+        err.close()
+
+    # Approve all drafts via administrator approval endpoint
+    appr_status, appr_payload = _post_json_keepalive(
+        f"{auth_credit_crm_url}/api/clients/{created_id}/disputes/approve-all",
+        {},
+        auth_headers,
+        timeout=10.0,
+    )
+    assert appr_status == 200
+    assert appr_payload["success"] is True
+
     # Verify removed simulation route & unconfigured/simulated dispatch are blocked in production mode
     for blocked_path, payload, expected_codes in [
         (f"/api/clients/{created_id}/truebuild/simulate-cycle", {}, (404, 405)),
@@ -564,9 +588,14 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         page.goto(f"{auth_credit_crm_url}/#/", wait_until="networkidle", timeout=15000)
         page.wait_for_selector("text=Sign In to Credit CRM", timeout=10000)
 
-        # Bad password rejected
+        # Bad password rejected + password visibility toggle works
         page.fill("#crm-login-email", "smoke-admin@sumthin3lse-test.local")
         page.fill("#crm-login-password", "wrong-password")
+        assert page.locator("#crm-login-password").get_attribute("type") == "password"
+        page.click("#crm-login-toggle-password")
+        assert page.locator("#crm-login-password").get_attribute("type") == "text"
+        page.click("#crm-login-toggle-password")
+        assert page.locator("#crm-login-password").get_attribute("type") == "password"
         page.get_by_role("button", name="Sign In").click()
         page.wait_for_selector("text=Invalid credentials", timeout=10000)
 
@@ -575,6 +604,8 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         page.get_by_role("button", name="Sign In").click()
         page.wait_for_selector("text=Overseer Operations", timeout=10000)
         assert page.get_by_role("button", name="Load Demo Client").count() == 0
+        page.wait_for_selector("text=Central Command Center", timeout=10000)
+        page.wait_for_selector("text=Disputes awaiting approval", timeout=10000)
         page.wait_for_selector("text=monitoring connected", timeout=10000)
         page.wait_for_selector("text=Client EINs", timeout=10000)
         page.wait_for_selector("text=Integrity: Passed", timeout=10000)
@@ -582,6 +613,10 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         # Trigger monitoring sync status update
         page.get_by_role("button", name="Sync Status").click()
         page.wait_for_selector("text=Last sync", timeout=10000)
+
+        # Agency Analytics & Security Hub renders cleanly
+        page.get_by_role("button", name="Agency Analytics").click()
+        page.wait_for_selector("text=Agency Analytics, Workspaces & Security", timeout=10000)
 
         # Single-click navigation to Engine Config works cleanly
         page.get_by_role("button", name="Engine Config").click()
@@ -592,13 +627,19 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         page.wait_for_selector("text=Overseer Operations", timeout=10000)
         assert page.get_by_role("button", name="Load Demo Client").count() == 0
 
-        # Open real client record and generate dispute draft
+        # Open real client record, verify AI Client Copilot & regenerate dispute draft
         page.goto(f"{auth_credit_crm_url}/#/client/{created_id}", wait_until="networkidle", timeout=15000)
         page.wait_for_selector("text=Prod Client", timeout=10000)
+        page.get_by_role("button", name="AI Client Copilot").click()
+        page.wait_for_selector("text=TrueBuild AI Client Copilot", timeout=10000)
+        page.get_by_role("button", name="Which documents are missing?").click()
+        page.wait_for_selector("text=Missing Documents", timeout=10000)
+
         page.get_by_role("button", name="FCRA 5-Step Engine").click()
         page.get_by_role("button", name="Proceed to Step 2: Draft Documented Dispute").click()
         page.get_by_role("button", name="Regenerate 100% Customized Letters").click()
         page.wait_for_selector("text=Documented Consumer-Voice Dispute", timeout=10000)
+        page.wait_for_selector("text=9-Stage Dispute Lifecycle", timeout=10000)
         assert not page_errors, f"Uncaught page errors: {page_errors}"
     finally:
         try:

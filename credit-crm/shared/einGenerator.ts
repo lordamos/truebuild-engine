@@ -29,17 +29,25 @@ const DISALLOWED_EINS = new Set([
 
 const VALID_PREFIX_SET = new Set<string>(VALID_IRS_EIN_PREFIXES);
 
+const CANONICAL_SEED_KEYS = [
+  'truebuild-deterministic-v1:client:vance',
+  'truebuild-deterministic-v1:client:apex',
+  'ci-seed:client:vance',
+  'ci-seed:client:apex',
+  'ci-seed:shell',
+  'default-seed',
+] as const;
+
+const REGISTERED_SEED_EINS = new Set<string>();
+let canonicalSeedEinsInitialized = false;
+
 export interface EinValidationResult {
   valid: boolean;
   formatted?: string;
   reason?: string;
 }
 
-/**
- * Deterministically generates a syntactically valid, IRS-prefix-compliant 9-digit EIN
- * (`PP-SSSSSSS`) from a seed string without ever producing placeholder sequences.
- */
-export function generateDeterministicEin(seedKey: string): string {
+function deriveDeterministicEinCandidate(seedKey: string): string {
   const normalized = (seedKey || 'default-seed').trim().toLowerCase();
   for (let attempt = 0; attempt < 32; attempt++) {
     const digest = crypto
@@ -56,6 +64,75 @@ export function generateDeterministicEin(seedKey: string): string {
     }
   }
   throw new Error(`Unable to derive valid deterministic EIN for seedKey=${seedKey}`);
+}
+
+function ensureCanonicalSeedEinsRegistered(): void {
+  if (canonicalSeedEinsInitialized) return;
+  canonicalSeedEinsInitialized = true;
+  for (const key of CANONICAL_SEED_KEYS) {
+    REGISTERED_SEED_EINS.add(deriveDeterministicEinCandidate(key));
+  }
+}
+
+export function registerSeedEin(ein?: string | null): void {
+  ensureCanonicalSeedEinsRegistered();
+  const res = validateEin(ein);
+  if (res.valid && res.formatted) {
+    REGISTERED_SEED_EINS.add(res.formatted);
+  }
+}
+
+export function getKnownSeedEins(): string[] {
+  ensureCanonicalSeedEinsRegistered();
+  return Array.from(REGISTERED_SEED_EINS);
+}
+
+/**
+ * Returns true if the supplied EIN matches any known deterministic seed/test EIN
+ * or an EIN explicitly registered on a seeded record.
+ */
+export function isGeneratedSeedEin(value?: string | null, extraSeedEins?: Iterable<string>): boolean {
+  ensureCanonicalSeedEinsRegistered();
+  const res = validateEin(value);
+  if (!res.valid || !res.formatted) return false;
+  if (REGISTERED_SEED_EINS.has(res.formatted)) return true;
+  if (extraSeedEins) {
+    for (const s of extraSeedEins) {
+      const sRes = validateEin(s);
+      if (sRes.valid && sRes.formatted === res.formatted) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Validates an EIN intended for a real production client record or correspondence,
+ * strictly blocking generated test/seed EINs unless explicitly saving a seeded record.
+ */
+export function validateProductionEin(
+  value?: string | null,
+  options?: { allowSeeded?: boolean; extraSeedEins?: Iterable<string> }
+): EinValidationResult {
+  const base = validateEin(value);
+  if (!base.valid) return base;
+  if (!options?.allowSeeded && isGeneratedSeedEin(base.formatted, options?.extraSeedEins)) {
+    return {
+      valid: false,
+      reason: 'Generated test/seed EINs cannot be used in real client records or production correspondence.',
+    };
+  }
+  return base;
+}
+
+/**
+ * Deterministically generates a syntactically valid, IRS-prefix-compliant 9-digit EIN
+ * (`PP-SSSSSSS`) from a seed string without ever producing placeholder sequences.
+ */
+export function generateDeterministicEin(seedKey: string): string {
+  ensureCanonicalSeedEinsRegistered();
+  const candidate = deriveDeterministicEinCandidate(seedKey);
+  REGISTERED_SEED_EINS.add(candidate);
+  return candidate;
 }
 
 export function validateEin(value?: string | null): EinValidationResult {

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { Client, MonitoringSyncStatus, PipelineStage } from '../types/credit';
+import type { Client, CommandCenterMetrics, MonitoringSyncStatus, PipelineStage } from '../types/credit';
 import { PIPELINE_STAGES } from '../types/credit';
 import type { Page } from '../App';
 import { motion } from 'framer-motion';
@@ -76,9 +76,10 @@ interface Props {
   navigate: (p: Page) => void;
   apiStatus?: 'checking' | 'online' | 'offline';
   demoEnabled?: boolean;
+  workspaceId?: string;
 }
 
-export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = false }: Props) {
+export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = false, workspaceId }: Props) {
   const [clients, setClients] = useState<Client[]>([]);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -88,6 +89,8 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
   const [showLedger, setShowLedger] = useState(false);
   const [ledgerSearch, setLedgerSearch] = useState('');
   const [monitoringStatus, setMonitoringStatus] = useState<MonitoringSyncStatus | null>(null);
+  const [commandCenter, setCommandCenter] = useState<CommandCenterMetrics | null>(null);
+  const [commandFilter, setCommandFilter] = useState<{ label: string; clientIds: string[]; targetTab?: string } | null>(null);
   const [syncingMonitoring, setSyncingMonitoring] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -130,8 +133,12 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
   const load = async () => {
     setLoading(true);
     setApiError(null);
+    const wsQuery = workspaceId && workspaceId !== 'ALL' ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
     try {
-      const res = await fetch(`${API}/clients`);
+      const [res, cmdRes] = await Promise.all([
+        fetch(`${API}/clients${wsQuery}`),
+        fetch(`${API}/monitoring/command-center${wsQuery}`).catch(() => null),
+      ]);
       const text = await res.text();
       let json: any = null;
       try {
@@ -145,6 +152,10 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
       }
       if (!res.ok) throw new Error(json?.error || `HTTP ${res.status}`);
       setClients(json.data ?? []);
+      if (cmdRes && cmdRes.ok) {
+        const cmdJson = await cmdRes.json().catch(() => null);
+        if (cmdJson?.success) setCommandCenter(cmdJson.data);
+      }
     } catch (err: any) {
       setApiError(err?.message || 'Failed to load client dossiers');
       setClients([]);
@@ -156,7 +167,25 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
 
   useEffect(() => {
     load();
-  }, []);
+  }, [workspaceId]);
+
+  const handleCommandMetricClick = (
+    label: string,
+    clientIds: string[],
+    options?: { targetTab?: string; fallbackRoute?: 'settings' | 'analytics' }
+  ) => {
+    if (options?.fallbackRoute && clientIds.length === 0) {
+      navigate({ name: options.fallbackRoute } as Page);
+      return;
+    }
+    if (clientIds.length === 1 && options?.targetTab) {
+      window.location.hash = `#/client/${clientIds[0]}?tab=${options.targetTab}`;
+      return;
+    }
+    setCommandFilter({ label, clientIds, targetTab: options?.targetTab });
+    setViewMode('list');
+    document.getElementById('command-center-records')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const filtered = clients.filter((c) => {
     const matchSearch =
@@ -165,7 +194,8 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
         .toLowerCase()
         .includes(search.toLowerCase());
     const matchStage = stageFilter === 'ALL' || c.stage === stageFilter;
-    return matchSearch && matchStage;
+    const matchCommand = !commandFilter || commandFilter.clientIds.includes(c.id);
+    return matchSearch && matchStage && matchCommand;
   });
 
   // KPIs
@@ -416,6 +446,107 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
         </motion.div>
       )}
 
+      {/* Central Command Center Actionable Metrics */}
+      {commandCenter && (
+        <motion.div variants={itemVariants} className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-mono uppercase tracking-[0.18em] text-[#D4AF67]">
+              Central Command Center · Click Any Metric to Drill Down
+            </span>
+            {commandFilter && (
+              <button
+                type="button"
+                onClick={() => setCommandFilter(null)}
+                className="text-[11px] font-mono text-[#D4AF67] hover:text-[#E5C47C] inline-flex items-center gap-1"
+              >
+                <X className="w-3 h-3" /> Clear &quot;{commandFilter.label}&quot; filter
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
+            {[
+              {
+                label: 'Active clients',
+                purpose: 'Current workload',
+                value: commandCenter.activeClients,
+                accent: 'text-[#F4F4F5]',
+                onClick: () => handleCommandMetricClick('Active clients', commandCenter.filterClientIds.activeClients),
+              },
+              {
+                label: 'Disputes awaiting approval',
+                purpose: 'Required action',
+                value: commandCenter.disputesAwaitingApproval,
+                accent: commandCenter.disputesAwaitingApproval > 0 ? 'text-[#F59E0B]' : 'text-[#10B981]',
+                onClick: () =>
+                  handleCommandMetricClick('Disputes awaiting approval', commandCenter.filterClientIds.disputesAwaitingApproval, {
+                    targetTab: 'fcra-strategy',
+                  }),
+              },
+              {
+                label: 'Responses overdue',
+                purpose: 'Deadline management',
+                value: commandCenter.responsesOverdue,
+                accent: commandCenter.responsesOverdue > 0 ? 'text-rose-400' : 'text-[#10B981]',
+                onClick: () =>
+                  handleCommandMetricClick('Responses overdue', commandCenter.filterClientIds.responsesOverdue, {
+                    targetTab: 'fcra-strategy',
+                  }),
+              },
+              {
+                label: 'Documents awaiting review',
+                purpose: 'Intake management',
+                value: commandCenter.documentsAwaitingReview,
+                accent: commandCenter.documentsAwaitingReview > 0 ? 'text-[#F59E0B]' : 'text-[#10B981]',
+                onClick: () =>
+                  handleCommandMetricClick('Documents awaiting review', commandCenter.filterClientIds.documentsAwaitingReview, {
+                    targetTab: 'documents',
+                  }),
+              },
+              {
+                label: 'Credit score changes',
+                purpose: 'Client progress',
+                value: `${commandCenter.avgScoreDelta >= 0 ? '+' : ''}${commandCenter.avgScoreDelta} pts`,
+                accent: 'text-[#10B981]',
+                onClick: () => handleCommandMetricClick('Credit score changes', commandCenter.filterClientIds.scoreChanges),
+              },
+              {
+                label: 'Connected services',
+                purpose: 'Integration health',
+                value: commandCenter.connectedServicesCount,
+                accent: 'text-[#D4AF67]',
+                onClick: () =>
+                  handleCommandMetricClick('Connected services', commandCenter.filterClientIds.connectedServices, {
+                    fallbackRoute: 'settings',
+                  }),
+              },
+              {
+                label: 'Outstanding invoices',
+                purpose: 'Revenue tracking',
+                value: `$${commandCenter.outstandingInvoicesAmount.toLocaleString()}`,
+                accent: commandCenter.outstandingInvoicesCount > 0 ? 'text-[#F59E0B]' : 'text-zinc-300',
+                onClick: () => handleCommandMetricClick('Outstanding invoices', commandCenter.filterClientIds.outstandingInvoices),
+              },
+            ].map((card) => (
+              <button
+                key={card.label}
+                type="button"
+                onClick={card.onClick}
+                className="text-left rounded-xl bg-[#141418] hover:bg-[#1C1C22] border border-white/[0.08] hover:border-[#D4AF67]/45 p-3.5 transition-all group"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-medium text-zinc-300 group-hover:text-white leading-tight">
+                    {card.label}
+                  </span>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-zinc-500 group-hover:text-[#D4AF67] shrink-0" />
+                </div>
+                <div className={`text-xl font-bold mt-2 tabular-nums ${card.accent}`}>{card.value}</div>
+                <div className="text-[10px] font-mono text-zinc-500 mt-1">{card.purpose}</div>
+              </button>
+            ))}
+          </div>
+        </motion.div>
+      )}
+
       {/* 4-Column Precision KPI Strip */}
       <motion.div variants={itemVariants} className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
@@ -621,6 +752,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
 
       {/* Search, Stage Filter & View Switcher */}
       <motion.div
+        id="command-center-records"
         variants={itemVariants}
         className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 rounded-xl bg-surface-subtle border border-white/[0.08] p-3"
       >

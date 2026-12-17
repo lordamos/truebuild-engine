@@ -20,6 +20,8 @@ import { FcraWalkthroughEngine } from '../components/FcraWalkthroughEngine';
 import { PositiveTradelinesEngine } from '../components/PositiveTradelinesEngine';
 import { FundingReadinessPanel } from '../components/FundingReadinessPanel';
 import { DocumentAutoFillPanel } from '../components/DocumentAutoFillPanel';
+import { ClientCopilotPanel } from '../components/ClientCopilotPanel';
+import { DisputeLifecycleTimeline } from '../components/DisputeLifecycleTimeline';
 import { 
   ArrowLeft, 
   Bot, 
@@ -70,7 +72,7 @@ const EMAIL_STAGES: EmailStage[] = ['WELCOME', 'DOCS_VERIFIED', 'SUBMITTED', 'AP
 
 interface Props { clientId: string; navigate: (p: Page) => void; demoEnabled?: boolean; }
 
-type Tab = 'overview' | 'documents' | 'fcra-strategy' | 'positive-tradelines' | 'funding-readiness' | 'repair' | 'business-audit' | 'truebuild' | 'agents' | 'emails' | 'disputes' | 'agreement';
+type Tab = 'overview' | 'copilot' | 'documents' | 'fcra-strategy' | 'positive-tradelines' | 'funding-readiness' | 'repair' | 'business-audit' | 'truebuild' | 'agents' | 'emails' | 'disputes' | 'agreement';
 
 function renderMarkdown(text: string): string {
   return text
@@ -145,7 +147,16 @@ function buildAgreement(client: Client): string {
 export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props) {
   const [client, setClient] = useState<Client | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<Tab>('overview');
+  const [tab, setTab] = useState<Tab>(() => {
+    const hash = window.location.hash || '';
+    const qIdx = hash.indexOf('?');
+    if (qIdx >= 0) {
+      const params = new URLSearchParams(hash.slice(qIdx + 1));
+      const requested = params.get('tab') as Tab | null;
+      if (requested) return requested;
+    }
+    return 'overview';
+  });
   const [runningAgents, setRunningAgents] = useState(false);
   const [advancingStage, setAdvancingStage] = useState(false);
   const [sendingEmail, setSendingEmail] = useState<string | null>(null);
@@ -345,6 +356,7 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
       group: 'Dossier',
       items: [
         { id: 'overview', label: 'Overview', icon: FileText },
+        { id: 'copilot', label: 'AI Client Copilot', icon: Sparkles },
         { id: 'documents', label: 'Documents & Auto-Fill', icon: Upload, count: client.documents?.length ?? 0 },
         { id: 'agreement', label: 'Legal Agreement', icon: FileCheck2 },
       ],
@@ -713,9 +725,19 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                     mode="client"
                     clientId={client.id}
                     existingDocuments={client.documents || []}
+                    fieldSources={client.fieldSources || {}}
+                    missingChecklist={(client as any).missingDocumentChecklist || []}
                     onClientUpdated={(updated) => setClient(updated)}
                   />
                 </div>
+              )}
+
+              {/* Tab: AI Client Copilot */}
+              {tab === 'copilot' && (
+                <ClientCopilotPanel
+                  client={client}
+                  onClientUpdated={(updated) => setClient(updated)}
+                />
               )}
 
               {/* Tab: FCRA 5-Step Deletion Engine */}
@@ -1497,6 +1519,11 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                       <pre className="p-4 rounded-xl bg-slate-950 font-mono text-[11px] text-slate-300 leading-relaxed max-h-60 overflow-y-auto whitespace-pre-wrap border border-slate-900">
                         {letter.content}
                       </pre>
+                      <DisputeLifecycleTimeline
+                        clientId={client.id}
+                        letter={letter}
+                        onClientUpdated={(updated) => setClient(updated)}
+                      />
                     </div>
                   ))}
                 </div>

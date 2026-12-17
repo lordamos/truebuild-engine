@@ -1,9 +1,12 @@
 import type {
+  Client,
+  CommandCenterMetrics,
   DataIntegrityIssue,
   DataIntegrityReport,
   MonitoringSyncStatus,
 } from '../../shared/types/credit.js';
-import { validateEin } from '../../shared/einGenerator.js';
+import { isGeneratedSeedEin, validateEin, validateProductionEin } from '../../shared/einGenerator.js';
+import { inferApprovalStatus } from '../../shared/disputeLifecycle.js';
 import {
   getAllClients,
   getAuthUsers,
@@ -15,6 +18,130 @@ import {
 } from './dataStore.js';
 import { detectEnvPlaceholders, isPlaceholderValue } from './envConfig.js';
 import { getClientReadiness, missingServiceMessage } from '../../shared/clientReadiness.js';
+import { filterClientsByWorkspace, resolveClientWorkspaceId } from './security.js';
+
+export function computeCommandCenterMetrics(
+  clientsInput?: Client[],
+  workspaceId?: string
+): CommandCenterMetrics {
+  const allClients = clientsInput ?? getAllClients();
+  const scoped = filterClientsByWorkspace(allClients, workspaceId);
+  const nowMs = Date.now();
+  const todayIso = new Date(nowMs).toISOString().split('T')[0];
+
+  const activeClientIds: string[] = [];
+  const approvalClientIds = new Set<string>();
+  const overdueClientIds = new Set<string>();
+  const docReviewClientIds = new Set<string>();
+  const scoreChangeClientIds = new Set<string>();
+  const connectedClientIds = new Set<string>();
+  const invoiceClientIds = new Set<string>();
+
+  let disputesAwaitingApproval = 0;
+  let responsesOverdue = 0;
+  let documentsAwaitingReview = 0;
+  let scoreChangesPositive = 0;
+  let totalScoreDelta = 0;
+  let scoreDeltaSamples = 0;
+  let connectedServicesCount = 0;
+  let outstandingInvoicesCount = 0;
+  let outstandingInvoicesAmount = 0;
+
+  for (const c of scoped) {
+    if (c.stage !== 'CLOSED') {
+      activeClientIds.push(c.id);
+    }
+
+    for (const d of c.disputes || []) {
+      if (d.status === 'DELETED') continue;
+      if (d.status === 'DRAFT' && inferApprovalStatus(d) === 'PENDING_APPROVAL') {
+        disputesAwaitingApproval++;
+        approvalClientIds.add(c.id);
+      }
+      if (d.status === 'SENT' && d.sentAt) {
+        const sentDays = Math.floor((nowMs - new Date(d.sentAt).getTime()) / 86400000);
+        if (sentDays > 30) {
+          responsesOverdue++;
+          overdueClientIds.add(c.id);
+        }
+      }
+    }
+
+    for (const dl of c.fcraSession?.investigationDeadlines || []) {
+      if (
+        (dl.status === 'UNDER_INVESTIGATION' || dl.status === '30_DAYS_EXPIRED') &&
+        dl.day30Deadline &&
+        dl.day30Deadline < todayIso
+      ) {
+        responsesOverdue++;
+        overdueClientIds.add(c.id);
+      }
+    }
+
+    const docs = (c.documents || []).filter((doc) => !doc.archived);
+    for (const doc of docs) {
+      if (doc.reviewStatus !== 'VERIFIED' || (doc.conflicts && doc.conflicts.some((cf) => !cf.resolved))) {
+        documentsAwaitingReview++;
+        docReviewClientIds.add(c.id);
+      }
+    }
+
+    const history = c.creditProfile?.scoreHistory || [];
+    if (history.length >= 2) {
+      const first = history[0];
+      const last = history[history.length - 1];
+      const avg = (pt: typeof first) => {
+        const vals = [pt.equifax, pt.experian, pt.transunion].filter((v): v is number => typeof v === 'number' && v > 0);
+        return vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+      };
+      const a0 = avg(first);
+      const a1 = avg(last);
+      if (a0 !== null && a1 !== null) {
+        const delta = Math.round(a1 - a0);
+        totalScoreDelta += delta;
+        scoreDeltaSamples++;
+        if (delta > 0) scoreChangesPositive++;
+        if (delta !== 0) scoreChangeClientIds.add(c.id);
+      }
+    }
+
+    const readiness = getClientReadiness(c);
+    const connSum = [readiness.ein, readiness.monitoring, readiness.mailjet, readiness.letterstream].filter(Boolean).length;
+    if (connSum > 0) {
+      connectedServicesCount += connSum;
+      connectedClientIds.add(c.id);
+    }
+
+    if (c.invoice && (c.invoice.status === 'PENDING' || c.invoice.status === 'OVERDUE')) {
+      outstandingInvoicesCount++;
+      outstandingInvoicesAmount += Number(c.invoice.amount || 0);
+      invoiceClientIds.add(c.id);
+    }
+  }
+
+  return {
+    workspaceId: workspaceId || 'ALL',
+    activeClients: activeClientIds.length,
+    disputesAwaitingApproval,
+    responsesOverdue,
+    documentsAwaitingReview,
+    scoreChangesPositive,
+    avgScoreDelta: scoreDeltaSamples > 0 ? Math.round(totalScoreDelta / scoreDeltaSamples) : 0,
+    connectedServicesCount,
+    connectedClientsCount: connectedClientIds.size,
+    outstandingInvoicesCount,
+    outstandingInvoicesAmount,
+    filterClientIds: {
+      activeClients: activeClientIds,
+      disputesAwaitingApproval: Array.from(approvalClientIds),
+      responsesOverdue: Array.from(overdueClientIds),
+      documentsAwaitingReview: Array.from(docReviewClientIds),
+      scoreChanges: Array.from(scoreChangeClientIds),
+      connectedServices: Array.from(connectedClientIds),
+      outstandingInvoices: Array.from(invoiceClientIds),
+    },
+  };
+}
 
 export function runDataIntegrityAudit(): DataIntegrityReport {
   const store = getRawStore();
@@ -70,10 +197,17 @@ export function runDataIntegrityAudit(): DataIntegrityReport {
     }
   }
 
+  const seedEinList = [
+    ...(store.seedEinRegistry || []),
+    ...clients.filter((c) => c.seeded && c.ein).map((c) => c.ein as string),
+  ];
+
   const clientIds = new Set(clients.map((c) => c.id));
   for (const client of clients) {
     if (client.ein && client.ein.trim() !== '') {
-      const einRes = validateEin(client.ein);
+      const einRes = client.seeded
+        ? validateEin(client.ein)
+        : validateProductionEin(client.ein, { allowSeeded: false, extraSeedEins: seedEinList });
       if (!einRes.valid) {
         issues.push({
           severity: 'ERROR',
@@ -81,6 +215,14 @@ export function runDataIntegrityAudit(): DataIntegrityReport {
           entityId: client.id,
           field: 'ein',
           message: einRes.reason || 'Invalid client EIN',
+        });
+      } else if (!client.seeded && isGeneratedSeedEin(einRes.formatted, seedEinList)) {
+        issues.push({
+          severity: 'ERROR',
+          entity: 'Client',
+          entityId: client.id,
+          field: 'ein',
+          message: 'Generated test/seed EIN detected on non-seeded live client record.',
         });
       }
     }

@@ -1,12 +1,22 @@
 import express from 'express';
 import { getDispatchEvents, getSeedRuns } from '../core/dataStore.js';
 import {
+  computeCommandCenterMetrics,
   getMonitoringSyncStatus,
   runDataIntegrityAudit,
   runMonitoringSync,
 } from '../core/monitoring.js';
 
 export const monitoringRouter = express.Router();
+
+// GET /api/monitoring/command-center
+monitoringRouter.get('/command-center', (req, res) => {
+  const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined;
+  res.json({
+    success: true,
+    data: computeCommandCenterMetrics(undefined, workspaceId),
+  });
+});
 
 // GET /api/monitoring/status
 monitoringRouter.get('/status', (_req, res) => {
