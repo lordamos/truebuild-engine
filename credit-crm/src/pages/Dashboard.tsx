@@ -86,6 +86,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState<PipelineStage | 'ALL'>('ALL');
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
+  const [overdueOnly, setOverdueOnly] = useState(false);
   const [showLedger, setShowLedger] = useState(false);
   const [ledgerSearch, setLedgerSearch] = useState('');
   const [monitoringStatus, setMonitoringStatus] = useState<MonitoringSyncStatus | null>(null);
@@ -146,7 +147,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
       } catch {
         throw new Error(
           res.status === 404
-            ? 'API endpoints are returning 404 on this deployment. Verify Vercel Root Directory is configured as "credit-crm".'
+            ? 'API endpoints returned 404. Check the deployed service configuration.'
             : `Server returned non-JSON response (HTTP ${res.status}).`
         );
       }
@@ -184,7 +185,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
     }
     setCommandFilter({ label, clientIds, targetTab: options?.targetTab });
     setViewMode('list');
-    document.getElementById('command-center-records')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.getElementById('client-worklist')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const filtered = clients.filter((c) => {
@@ -195,7 +196,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
         .includes(search.toLowerCase());
     const matchStage = stageFilter === 'ALL' || c.stage === stageFilter;
     const matchCommand = !commandFilter || commandFilter.clientIds.includes(c.id);
-    return matchSearch && matchStage && matchCommand;
+    return matchSearch && matchStage && matchCommand && (!overdueOnly || c.invoice?.status === 'OVERDUE');
   });
 
   // KPIs
@@ -275,14 +276,35 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
     visible: { opacity: 1, y: 0, transition: { duration: 0.24, ease: [0.16, 1, 0.3, 1] as const } },
   };
 
-  const effectiveView = stageFilter !== 'ALL' ? 'list' : viewMode;
+  const effectiveView = stageFilter !== 'ALL' || overdueOnly ? 'list' : viewMode;
+  const queueItems = [
+    { label: 'New intake', count: clients.filter(c => c.stage === 'NEW').length, stage: 'NEW' as const, description: 'Review new client files' },
+    { label: 'Active disputes', count: clients.filter(c => c.stage === 'DISPUTE_ACTIVE').length, stage: 'DISPUTE_ACTIVE' as const, description: 'Open dispute cases' },
+    { label: 'Overdue invoices', count: overdue, stage: 'ALL' as const, description: 'Review unpaid overdue invoices' },
+  ];
+  useEffect(() => {
+    if (!showLedger) return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowLedger(false);
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [showLedger]);
+
+  const openQueue = (stage: PipelineStage | 'ALL', isOverdue = false) => {
+    setSearch('');
+    setStageFilter(stage);
+    setOverdueOnly(isOverdue);
+    setViewMode('list');
+    requestAnimationFrame(() => document.getElementById('client-worklist')?.scrollIntoView({ block: 'start' }));
+  };
 
   return (
     <motion.div
       initial="hidden"
       animate="visible"
       variants={containerVariants}
-      className="px-4 py-6 md:px-8 md:py-8 space-y-6 max-w-7xl mx-auto"
+      className="px-4 py-6 md:px-8 md:py-9 space-y-6 max-w-[1600px] mx-auto"
     >
       {/* Command Header */}
       <motion.div
@@ -292,13 +314,13 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
         <div className="space-y-1.5">
           <div className="flex items-center gap-2.5 text-[11px] font-mono uppercase tracking-[0.18em] text-[#D4AF6A]">
             <span className="inline-block w-4 h-[1px] bg-[#D4AF6A]" />
-            <span>Private Underwriting &amp; FCRA Command</span>
+            <span>Operations dashboard</span>
           </div>
           <h1 className="font-display text-4xl md:text-[42px] leading-none tracking-tight text-lux-primary">
             Overseer Operations
           </h1>
           <p className="text-sm text-lux-secondary max-w-2xl">
-            Manage guarantor credit dossiers, 3-bureau forensic disputes, and multi-bank funding sequences in one ledger.
+            Manage client files, credit investigations, monitoring and invoices from one workspace.
           </p>
         </div>
 
@@ -306,6 +328,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
           <button
             onClick={load}
             className="p-2.5 rounded-lg bg-surface-subtle hover:bg-surface-elevated text-slate-300 hover:text-white border border-white/[0.08] transition-colors"
+            aria-label="Refresh Pipeline"
             title="Refresh Pipeline"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-[#D4AF6A]' : ''}`} />
@@ -340,7 +363,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
             <div className="font-semibold text-amber-100">Backend API Connection Notice</div>
             <p className="text-amber-200/80">
               {apiError ||
-                'Health check to /api/health returned offline. Verify Vercel Root Directory is set to credit-crm so Express API routes run alongside the frontend.'}
+                'Health check returned offline. Check the deployed API service and refresh.'}
             </p>
           </div>
         </motion.div>
@@ -441,7 +464,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
           <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
           <div className="text-xs">
             <strong className="text-white">{overdue} client(s) with overdue success fees.</strong>{' '}
-            <span className="text-rose-200/80">48-hour automated recovery alerts are queued.</span>
+            <span className="text-rose-200/80">Review invoice status before contacting the client.</span>
           </div>
         </motion.div>
       )}
@@ -551,8 +574,8 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
       <motion.div variants={itemVariants} className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
           {
-            label: 'Active Dossiers',
-            value: clients.length,
+            label: 'Client dossiers',
+            value: loading || apiError ? '—' : clients.length,
             note: 'Client & guarantor files',
             icon: Users,
             accent: 'bg-[#D4AF6A]',
@@ -560,7 +583,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
           },
           {
             label: 'Approved Facilities',
-            value: approved,
+            value: loading || apiError ? '—' : approved,
             note: 'In reserve or post-care',
             icon: CheckCircle2,
             accent: 'bg-emerald-400',
@@ -568,7 +591,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
           },
           {
             label: 'Collected Fees',
-            value: `$${totalRevenue.toLocaleString()}`,
+            value: loading || apiError ? '—' : `${totalRevenue.toLocaleString()}`,
             note: 'Settled success invoices',
             icon: DollarSign,
             accent: 'bg-[#D4AF6A]',
@@ -576,7 +599,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
           },
           {
             label: 'Pending Accrual',
-            value: `$${pendingRevenue.toLocaleString()}`,
+            value: loading || apiError ? '—' : `${pendingRevenue.toLocaleString()}`,
             note: 'Awaiting settlement',
             icon: Clock,
             accent: 'bg-slate-400',
@@ -587,7 +610,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
           return (
             <div
               key={kpi.label}
-              className="relative overflow-hidden rounded-xl bg-surface-subtle border border-white/[0.07] p-5 shadow-lux-sm hover:border-white/[0.14] transition-colors"
+              className="relative overflow-hidden rounded-2xl bg-surface-subtle border border-white/[0.1] p-4 sm:p-6 shadow-lux-sm hover:border-white/[0.14] transition-colors"
             >
               <div className={`absolute top-0 left-0 right-0 h-[2px] ${kpi.accent} opacity-75`} />
               <div className="flex items-center justify-between gap-2">
@@ -596,7 +619,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
                 </span>
                 <Icon className="w-4 h-4 text-slate-500" />
               </div>
-              <div className={`mt-2.5 font-display text-4xl leading-none tabular-nums ${kpi.valClass}`}>
+              <div className={`mt-3 font-sans font-semibold text-2xl sm:text-4xl leading-none tracking-tight tabular-nums ${kpi.valClass}`}>
                 {kpi.value}
               </div>
               <div className="mt-2.5 text-[11px] text-lux-tertiary">{kpi.note}</div>
@@ -605,8 +628,29 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
         })}
       </motion.div>
 
+      {!loading && !apiError && (
+        <motion.section variants={itemVariants} aria-labelledby="work-queue-heading" className="rounded-2xl border border-white/[0.1] bg-surface-subtle p-4 sm:p-6">
+          <div className="flex items-center justify-between gap-3 mb-4">
+            <h2 id="work-queue-heading" className="text-lg font-semibold text-lux-primary">Work queue</h2>
+            <span className="text-xs text-lux-secondary">Live client records</span>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {queueItems.map(({ label, count, stage, description }) => (
+              <button key={label} type="button" onClick={() => openQueue(stage, label === 'Overdue invoices')} className="group flex items-center justify-between gap-3 text-left p-4 rounded-xl border border-white/[0.1] bg-canvas-base hover:border-[#D4AF6A]/50 hover:bg-surface-elevated transition-colors">
+                <div><div className="text-sm font-semibold text-lux-primary">{label}</div><div className="text-xs text-lux-secondary mt-1">{description}</div></div>
+                <div className="flex items-center gap-3"><span className={`text-2xl font-semibold tabular-nums ${label === 'Overdue invoices' && count ? 'text-rose-300' : 'text-[#E4C484]'}`}>{count}</span><ChevronRight className="w-4 h-4 text-lux-secondary group-hover:text-[#D4AF6A]" /></div>
+              </button>
+            ))}
+          </div>
+        </motion.section>
+      )}
+
       {/* First-Run Onboarding Deck when empty OR Analytics Row when populated */}
-      {clients.length === 0 ? (
+      {loading || apiError ? (
+        <div role="status" className="rounded-xl border border-white/[0.1] bg-surface-subtle p-6 text-sm text-lux-secondary">
+          {loading ? 'Loading client records…' : 'Client records could not be loaded. Use Refresh Pipeline to retry.'}
+        </div>
+      ) : clients.length === 0 ? (
         <motion.div
           variants={itemVariants}
           className="rounded-xl bg-surface-subtle border border-white/[0.08] p-6 md:p-7 flex flex-col md:flex-row md:items-center justify-between gap-6"
@@ -616,10 +660,10 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
               Workspace Ready
             </div>
             <h2 className="font-display text-2xl md:text-3xl text-lux-primary">
-              Onboard your first commercial guarantor dossier
+              Create your first client file
             </h2>
             <p className="text-xs md:text-sm text-lux-secondary max-w-2xl leading-relaxed">
-              Create a live client record to run the 3-Bureau Discrepancy Comparator, 30/45-day FCRA clocks, Bank Stacking Sequence Planner, and corporate underwriting audit.
+              Start with a client record or import documents during intake. Then review the credit profile and track the case.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -653,11 +697,11 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
               </div>
               <button
                 onClick={() =>
-                  setStageFilter(stageFilter === 'ALL' ? 'APPROVED' : 'ALL')
+                  { setOverdueOnly(false); setStageFilter(stageFilter === 'ALL' ? 'APPROVED' : 'ALL'); }
                 }
                 className="rounded-lg border border-white/[0.1] bg-surface-elevated px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white hover:border-[#D4AF6A]/40 transition-colors"
               >
-                {stageFilter === 'APPROVED' ? 'Reset Filter' : 'Filter Approved (Kanban)'}
+                {stageFilter === 'APPROVED' ? 'Reset Filter' : 'Filter approved'}
               </button>
             </div>
             <div className="h-56">
@@ -752,16 +796,17 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
 
       {/* Search, Stage Filter & View Switcher */}
       <motion.div
-        id="command-center-records"
+        id="client-worklist"
         variants={itemVariants}
-        className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 rounded-xl bg-surface-subtle border border-white/[0.08] p-3"
+        className="scroll-mt-24 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 rounded-xl bg-surface-subtle border border-white/[0.08] p-3"
       >
         <div className="relative flex-1 max-w-md">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 pointer-events-none" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by guarantor, commercial entity, or email..."
+            aria-label="Search client dossiers"
+            placeholder="Search clients, companies or email..."
             className="w-full bg-canvas-base border border-white/[0.08] rounded-lg pl-10 pr-4 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#D4AF6A]/60 transition-colors"
           />
         </div>
@@ -770,8 +815,9 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
           <div className="flex items-center gap-2 bg-canvas-base border border-white/[0.08] rounded-lg px-3 py-2">
             <Filter className="w-3.5 h-3.5 text-[#D4AF6A]" />
             <select
+              aria-label="Filter by pipeline stage"
               value={stageFilter}
-              onChange={(e) => setStageFilter(e.target.value as any)}
+              onChange={(e) => { setOverdueOnly(false); setStageFilter(e.target.value as PipelineStage | "ALL"); }}
               className="bg-transparent text-xs text-white focus:outline-none cursor-pointer"
             >
               <option value="ALL" className="bg-[#0F1117]">
@@ -790,6 +836,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
               type="button"
               onClick={() => {
                 setStageFilter('ALL');
+                setOverdueOnly(false);
                 setViewMode('kanban');
               }}
               className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
@@ -816,6 +863,11 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
           </div>
         </div>
       </motion.div>
+
+      <div className="flex items-center justify-between gap-3 text-sm text-lux-secondary">
+        <span role="status">{loading || apiError ? 'Client count unavailable' : `${filtered.length} of ${clients.length} clients`}{overdueOnly && ' · Overdue invoices'}</span>
+        {(overdueOnly || stageFilter !== 'ALL' || search || commandFilter) && <button type="button" className="text-[#E4C484] hover:text-white text-sm font-medium" onClick={() => { setSearch(''); setStageFilter('ALL'); setOverdueOnly(false); setCommandFilter(null); }}>Clear filters</button>}
+      </div>
 
       {/* Pipeline Kanban / List */}
       {effectiveView === 'kanban' ? (
@@ -943,9 +995,9 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
               <button
                 key={c.id}
                 onClick={() => navigate({ name: 'client', id: c.id })}
-                className="w-full text-left rounded-xl p-4 transition-all flex items-center justify-between gap-4 group bg-surface-subtle hover:bg-surface-elevated border border-white/[0.07] hover:border-[#D4AF6A]/45"
+                className="w-full text-left rounded-xl p-4 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 group bg-surface-subtle hover:bg-surface-elevated border border-white/[0.07] hover:border-[#D4AF6A]/45"
               >
-                <div className="flex-1 min-w-0">
+                <div className="flex-1 min-w-0 w-full break-words">
                   <div className="font-semibold text-sm text-white group-hover:text-[#E4C484] transition-colors">
                     {c.firstName} {c.lastName}
                     <span className="text-lux-secondary font-normal text-xs ml-2">
@@ -956,7 +1008,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
                     {c.email || 'No email'} · {c.phone || 'No phone'}
                   </div>
                 </div>
-                <div className="flex items-center gap-3 shrink-0">
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
                   <span
                     className={`text-[10px] px-2.5 py-1 rounded-full font-semibold border ${STAGE_BADGE[meta.color]}`}
                   >
@@ -975,7 +1027,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
 
       {/* EXECUTIVE LEDGER MODAL DRAWER */}
       {showLedger && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+        <div role="dialog" aria-modal="true" aria-labelledby="executive-ledger-title" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
           <motion.div
             initial={{ opacity: 0, scale: 0.96, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -991,13 +1043,14 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
                   <span className="text-[10px] font-mono uppercase tracking-[0.14em] text-[#D4AF6A]">
                     Executive Reserve
                   </span>
-                  <h2 className="font-display text-2xl text-lux-primary leading-tight">
+                  <h2 id="executive-ledger-title" className="font-display text-2xl text-lux-primary leading-tight">
                     Private Client Reserve Ledger
                   </h2>
                 </div>
               </div>
               <button
                 onClick={() => setShowLedger(false)}
+                aria-label="Close executive ledger"
                 className="w-8 h-8 rounded-lg bg-canvas-base border border-white/[0.08] text-slate-400 hover:text-white flex items-center justify-center transition-colors"
               >
                 <X className="w-4 h-4" />
@@ -1007,7 +1060,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-5 bg-canvas-base/60 border-b border-white/[0.08]">
               <div className="p-4 rounded-lg bg-surface-subtle border border-white/[0.07]">
                 <div className="text-[10px] font-mono text-lux-secondary uppercase tracking-wider">
-                  Estimated Exposure
+                  Illustrative exposure ($50k × approved)
                 </div>
                 <div className="font-display text-3xl text-[#E4C484] mt-1 tabular-nums">
                   ${(approved * 50000).toLocaleString()}
@@ -1050,8 +1103,8 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 scrollbar-thin">
-              <table className="w-full text-left text-xs">
+            <div className="flex-1 overflow-auto p-5 scrollbar-thin">
+              <table className="w-full min-w-[660px] text-left text-xs">
                 <thead>
                   <tr className="border-b border-white/[0.08] text-lux-secondary uppercase tracking-wider text-[10px] font-mono">
                     <th className="pb-3 font-medium">Guarantor</th>

@@ -17,7 +17,7 @@ import {
   LogOut,
   RefreshCw,
 } from 'lucide-react';
-import { motion } from 'framer-motion';
+import { motion, MotionConfig } from 'framer-motion';
 
 export type Page =
   | { name: 'dashboard' }
@@ -170,6 +170,7 @@ export default function App() {
   ];
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className="relative min-h-screen bg-canvas-base text-lux-primary overflow-x-hidden flex flex-col">
       {/* Subtle architectural ledger hairline grid + warm top zenith wash */}
       <div className="pointer-events-none fixed inset-0 z-0 bg-ledger-grid opacity-80" />
@@ -183,7 +184,7 @@ export default function App() {
 
       {/* Sovereign Header Rail */}
       <header className="sticky top-0 z-50 border-b border-white/[0.08] bg-[#08090C]/90 backdrop-blur-lux">
-        <div className="max-w-7xl mx-auto px-4 md:px-8 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-[1600px] mx-auto px-4 md:px-8 min-h-[72px] flex items-center justify-between gap-3">
           {/* Geometric Brass Monogram & Brand */}
           <button
             onClick={() => navigate({ name: 'dashboard' })}
@@ -205,24 +206,25 @@ export default function App() {
                 <span className="font-display text-2xl tracking-tight text-lux-primary leading-none group-hover:text-[#E4C484] transition-colors">
                   TrueBuild
                 </span>
-                <span className="px-2 py-0.5 text-[9px] font-mono font-semibold uppercase tracking-[0.16em] rounded border border-[#D4AF6A]/35 bg-[#D4AF6A]/10 text-[#D4AF6A]">
+                <span className="hidden xl:inline px-2 py-0.5 text-[9px] font-mono font-semibold uppercase tracking-[0.16em] rounded border border-[#D4AF6A]/35 bg-[#D4AF6A]/10 text-[#D4AF6A]">
                   Private Suite
                 </span>
               </div>
-              <div className="text-[11px] text-lux-secondary mt-0.5 tracking-wide">
+              <div className="hidden sm:block text-xs text-lux-secondary mt-0.5 tracking-wide">
                 Sumthin3lse Global · Underwriting &amp; FCRA Ledger
               </div>
             </div>
           </button>
 
           {/* Desktop Navigation with Crisp Brass Underline Rule */}
-          <nav className="hidden md:flex items-center gap-1 h-full" aria-label="Primary navigation">
+          <nav className="hidden lg:flex items-center gap-1 h-full" aria-label="Primary navigation">
             {navItems.map((item) => {
               const Icon = item.icon;
-              const isActive = page.name === item.id;
+              const isActive = page.name === item.id || (page.name === "client" && item.id === "dashboard");
               return (
                 <button
                   key={item.id}
+                  aria-current={isActive ? "page" : undefined}
                   onClick={() => navigate({ name: item.id as any })}
                   className={`relative h-full px-3.5 flex items-center gap-2 text-xs font-medium tracking-wide transition-colors ${
                     isActive
@@ -244,14 +246,14 @@ export default function App() {
             })}
           </nav>
 
-          {/* Real API Status Indicator & Sign Out */}
-          <div className="hidden lg:flex items-center gap-2.5 shrink-0">
+          {/* Real API Status Indicator, Workspaces, Role & Sign Out */}
+          <div className="flex items-center gap-2 shrink-0">
             {workspaces.length > 0 && (
               <select
                 aria-label="Active Workspace"
                 value={workspaceId}
                 onChange={(e) => setWorkspaceId(e.target.value)}
-                className="px-2.5 py-1.5 rounded-lg border border-white/[0.08] bg-[#141418] text-[11px] font-mono text-[#F4F4F5] focus:outline-none focus:border-[#D4AF67]"
+                className="hidden sm:block px-2.5 py-1.5 rounded-lg border border-white/[0.08] bg-[#141418] text-[11px] font-mono text-[#F4F4F5] focus:outline-none focus:border-[#D4AF67]"
               >
                 <option value="ALL">All Workspaces</option>
                 {workspaces.map((ws) => (
@@ -263,7 +265,7 @@ export default function App() {
             )}
             {authUser?.role && (
               <span
-                className={`px-2 py-1 rounded border text-[10px] font-mono uppercase ${
+                className={`hidden md:inline-block px-2 py-1 rounded border text-[10px] font-mono uppercase ${
                   authUser.role === 'readonly_auditor'
                     ? 'bg-[#F59E0B]/15 border-[#F59E0B]/35 text-[#F59E0B]'
                     : 'bg-[#D4AF67]/15 border-[#D4AF67]/30 text-[#D4AF67]'
@@ -275,43 +277,45 @@ export default function App() {
             {apiStatus === 'offline' ? (
               <div
                 className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-[11px] font-mono text-amber-300"
-                title="Backend /api endpoints returned 404 or unreachable. Ensure Vercel Root Directory is set to credit-crm."
+                role="status" aria-label="API Offline" title="Backend API unavailable. Check the deployed service."
               >
                 <WifiOff className="w-3.5 h-3.5 text-amber-400" />
-                <span>API Offline</span>
+                <span className="hidden xl:inline">API Offline</span>
               </div>
             ) : (
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-white/[0.08] bg-surface-subtle text-[11px] font-mono text-slate-300">
+              <div role="status" aria-label={apiStatus === "online" ? "Engine Connected" : "Connecting"} className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-white/[0.08] bg-surface-subtle text-[11px] font-mono text-slate-300">
                 <Activity
                   className={`w-3.5 h-3.5 ${
                     apiStatus === 'online' ? 'text-emerald-400' : 'text-slate-400 animate-pulse'
                   }`}
                 />
-                <span>{apiStatus === 'online' ? 'Engine Connected' : 'Connecting…'}</span>
+                <span className="hidden xl:inline">{apiStatus === 'online' ? 'Engine Connected' : 'Connecting…'}</span>
               </div>
             )}
             {authRequired && (
               <button
                 type="button"
                 onClick={handleLogout}
+                aria-label="Sign Out"
                 title={authUser?.email ? `Signed in as ${authUser.email}` : 'Sign Out'}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.08] bg-surface-subtle hover:border-[#D4AF6A]/45 text-[11px] font-mono text-slate-300 hover:text-white transition-colors"
               >
                 <LogOut className="w-3.5 h-3.5 text-[#D4AF6A]" />
-                <span>Sign Out</span>
+                <span className="hidden sm:inline">Sign Out</span>
               </button>
             )}
           </div>
         </div>
 
         {/* Mobile Navigation Strip */}
-        <nav className="flex md:hidden items-center gap-1 overflow-x-auto px-4 pb-2.5 pt-1 border-t border-white/[0.05] scrollbar-thin">
+        <nav aria-label="Mobile navigation" className="flex lg:hidden items-center gap-1 overflow-x-auto px-4 pb-2.5 pt-1 border-t border-white/[0.05] scrollbar-thin">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const isActive = page.name === item.id;
+            const isActive = page.name === item.id || (page.name === "client" && item.id === "dashboard");
             return (
               <button
                 key={item.id}
+                aria-current={isActive ? "page" : undefined}
                 onClick={() => navigate({ name: item.id as any })}
                 className={`px-3 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap flex items-center gap-1.5 border transition-colors ${
                   isActive
@@ -328,7 +332,7 @@ export default function App() {
       </header>
 
       {/* Main Content Viewport */}
-      <main className="relative z-10 flex-1 overflow-auto">
+      <main id="main-content" className="relative z-10 flex-1 min-w-0 overflow-auto">
         <motion.div
           key={page.name + (page.name === 'client' ? page.id : '')}
           initial={{ opacity: 0, y: 6 }}
@@ -365,5 +369,6 @@ export default function App() {
         </motion.div>
       </main>
     </div>
+    </MotionConfig>
   );
 }

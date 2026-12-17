@@ -331,6 +331,10 @@ def test_credit_crm_document_upload_autofill_flow(browser: Browser, credit_crm_u
         page.goto(f"{credit_crm_url}/#/new", wait_until="networkidle", timeout=15000)
         page.set_input_files("#doc-upload-onboarding", str(doc_path))
         page.wait_for_selector("text=Document Reader Results", timeout=10000)
+        page.get_by_role("button", name="Discard preview").click()
+        assert page.get_by_text("Document Reader Results").count() == 0
+        page.set_input_files("#doc-upload-onboarding", str(doc_path))
+        page.wait_for_selector("text=Document Reader Results", timeout=10000)
         page.get_by_role("button", name="Apply Selected Fields to Form").click()
 
         assert page.locator('input[placeholder="John"]').input_value() == "Avery"
@@ -588,7 +592,17 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         page.goto(f"{auth_credit_crm_url}/#/", wait_until="networkidle", timeout=15000)
         page.wait_for_selector("text=Sign In to Credit CRM", timeout=10000)
 
-        # Bad password rejected + password visibility toggle works
+        # Verify responsive login and password visibility controls + bad password check.
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert page.locator("#crm-login-email").is_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.get_by_role("button", name="Show password").click()
+        assert page.locator("#crm-login-password").get_attribute("type") == "text"
+        page.get_by_role("button", name="Hide password").click()
+        assert page.locator("#crm-login-password").get_attribute("type") == "password"
+        page.set_viewport_size({"width": 1280, "height": 720})
+
+        # Bad password rejected + toggle by ID
         page.fill("#crm-login-email", "smoke-admin@sumthin3lse-test.local")
         page.fill("#crm-login-password", "wrong-password")
         assert page.locator("#crm-login-password").get_attribute("type") == "password"
@@ -609,6 +623,11 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         page.wait_for_selector("text=monitoring connected", timeout=10000)
         page.wait_for_selector("text=Client EINs", timeout=10000)
         page.wait_for_selector("text=Integrity: Passed", timeout=10000)
+
+        # Operational queue filters without mutating records.
+        page.get_by_role("heading", name="Work queue").wait_for(state="visible")
+        page.get_by_role("button", name="Overdue invoices", exact=False).click()
+        page.get_by_role("button", name="Clear filters").click()
 
         # Trigger monitoring sync status update
         page.get_by_role("button", name="Sync Status").click()
