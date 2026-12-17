@@ -26,7 +26,7 @@ export default {
         lux: {
           primary: '#F3F1EC',
           secondary: '#9CA3AF',
-          tertiary: '#6B7280',
+          tertiary: '#929AA8',
           gold: '#D4AF6A',
           'gold-hover': '#E4C484',
           platinum: '#E5E7EB',
