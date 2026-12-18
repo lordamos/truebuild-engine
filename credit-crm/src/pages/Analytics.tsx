@@ -334,9 +334,14 @@ export function Analytics({ workspaceId, onWorkspaceChange, userRole = 'admin' }
                 }`}
               >
                 <div>
-                  <div className="font-semibold">{ws.name}</div>
+                  <div className="font-semibold flex items-center gap-2">
+                    <span>{ws.name}</span>
+                    <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#D4AF67]/15 text-[#D4AF67] border border-[#D4AF67]/25">
+                      {ws.saasTier || 'ENTERPRISE_OS'}
+                    </span>
+                  </div>
                   <div className="text-[10px] font-mono text-zinc-500">
-                    {ws.id} · {ws.retentionDays}d retention
+                    {ws.id} · {ws.retentionDays}d retention · {ws.billingStatus || 'ACTIVE'}
                   </div>
                 </div>
                 {workspaceId === ws.id && (

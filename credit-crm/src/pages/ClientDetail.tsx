@@ -21,6 +21,7 @@ import { PositiveTradelinesEngine } from '../components/PositiveTradelinesEngine
 import { FundingReadinessPanel } from '../components/FundingReadinessPanel';
 import { DocumentAutoFillPanel } from '../components/DocumentAutoFillPanel';
 import { ClientCopilotPanel } from '../components/ClientCopilotPanel';
+import { TrueBuildOrchestratorPanel } from '../components/TrueBuildOrchestratorPanel';
 import { DisputeLifecycleTimeline } from '../components/DisputeLifecycleTimeline';
 import { 
   ArrowLeft, 
@@ -72,7 +73,7 @@ const EMAIL_STAGES: EmailStage[] = ['WELCOME', 'DOCS_VERIFIED', 'SUBMITTED', 'AP
 
 interface Props { clientId: string; navigate: (p: Page) => void; demoEnabled?: boolean; }
 
-type Tab = 'overview' | 'copilot' | 'documents' | 'fcra-strategy' | 'positive-tradelines' | 'funding-readiness' | 'repair' | 'business-audit' | 'truebuild' | 'agents' | 'emails' | 'disputes' | 'agreement';
+type Tab = 'overview' | 'orchestrator' | 'copilot' | 'documents' | 'fcra-strategy' | 'positive-tradelines' | 'funding-readiness' | 'repair' | 'business-audit' | 'truebuild' | 'agents' | 'emails' | 'disputes' | 'agreement';
 
 function renderMarkdown(text: string): string {
   return text
@@ -356,6 +357,7 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
       group: 'Dossier',
       items: [
         { id: 'overview', label: 'Overview', icon: FileText },
+        { id: 'orchestrator', label: 'TrueBuild AI Agents', icon: Bot },
         { id: 'copilot', label: 'AI Client Copilot', icon: Sparkles },
         { id: 'documents', label: 'Documents & Auto-Fill', icon: Upload, count: client.documents?.length ?? 0 },
         { id: 'agreement', label: 'Legal Agreement', icon: FileCheck2 },
@@ -730,6 +732,14 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                     onClientUpdated={(updated) => setClient(updated)}
                   />
                 </div>
+              )}
+
+              {/* Tab: TrueBuild AI 8-Agent Orchestrator & Branded Progress Report */}
+              {tab === 'orchestrator' && (
+                <TrueBuildOrchestratorPanel
+                  client={client}
+                  onClientUpdated={(updated) => setClient(updated)}
+                />
               )}
 
               {/* Tab: AI Client Copilot */}

@@ -633,6 +633,10 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         page.get_by_role("button", name="Sync Status").click()
         page.wait_for_selector("text=Last sync", timeout=10000)
 
+        # AI & Comms Hub renders cleanly
+        page.get_by_role("button", name="AI & Comms Hub").click()
+        page.wait_for_selector("text=Workflow Automation & Communications", timeout=10000)
+
         # Agency Analytics & Security Hub renders cleanly
         page.get_by_role("button", name="Agency Analytics").click()
         page.wait_for_selector("text=Agency Analytics, Workspaces & Security", timeout=10000)
@@ -646,9 +650,17 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         page.wait_for_selector("text=Overseer Operations", timeout=10000)
         assert page.get_by_role("button", name="Load Demo Client").count() == 0
 
-        # Open real client record, verify AI Client Copilot & regenerate dispute draft
+        # Open real client record, verify TrueBuild AI 8-Agent Orchestrator, Progress Report, AI Copilot & 9-Stage Lifecycle
         page.goto(f"{auth_credit_crm_url}/#/client/{created_id}", wait_until="networkidle", timeout=15000)
         page.wait_for_selector("text=Prod Client", timeout=10000)
+        page.get_by_role("button", name="TrueBuild AI Agents").click()
+        page.wait_for_selector("text=8-Agent Autonomous Orchestrator", timeout=10000)
+        page.get_by_role("button", name="Run TrueBuild AI Scan").click()
+        page.wait_for_selector("text=Overseer Agent", timeout=10000)
+        page.wait_for_selector("text=Compliance Agent", timeout=10000)
+        page.get_by_role("button", name="Generate Progress Report").click()
+        page.wait_for_selector("text=Print / Save Branded PDF", timeout=10000)
+
         page.get_by_role("button", name="AI Client Copilot").click()
         page.wait_for_selector("text=TrueBuild AI Client Copilot", timeout=10000)
         page.get_by_role("button", name="Which documents are missing?").click()

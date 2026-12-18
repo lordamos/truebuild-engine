@@ -330,5 +330,54 @@ describe('TrueBuild 2.0 platform security, intelligence, approval gate & portal'
     const portalData = (await portalRes.json()).data;
     assert.equal(portalData.client.einMasked, '**-***0482');
     assert.ok(Array.isArray(portalData.checklist) && portalData.checklist.length >= 4);
+
+    // TrueBuild AI 8-Agent Orchestrator + Workflow Automation + Comms Hub + Branded Progress Report
+    const roOrch = await fetch(`${baseUrl}/api/clients/${clientId}/orchestrate`, { method: 'POST', headers: roHeaders });
+    assert.equal(roOrch.status, 403);
+
+    const orchRes = await fetch(`${baseUrl}/api/clients/${clientId}/orchestrate`, {
+      method: 'POST',
+      headers: adminHeaders,
+    });
+    assert.equal(orchRes.status, 200);
+    const orchJson = (await orchRes.json()).data;
+    assert.equal(orchJson.run.findings.length, 8);
+    assert.equal(orchJson.run.compliancePassed, true);
+    assert.ok(orchJson.newTasks.length >= 1);
+
+    const updateTask = orchJson.newTasks.find((t: any) => t.type === 'SEND_PROGRESS_UPDATE') || orchJson.newTasks[0];
+    const decideRes = await fetch(`${baseUrl}/api/clients/${clientId}/workflows/${updateTask.id}/decide`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ decision: 'APPROVE' }),
+    });
+    assert.equal(decideRes.status, 200);
+
+    const sweepRes = await fetch(`${baseUrl}/api/agency/workflows/sweep`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({}),
+    });
+    assert.equal(sweepRes.status, 200);
+
+    const commsRes = await fetch(`${baseUrl}/api/agency/communications`, { headers: adminHeaders });
+    assert.equal(commsRes.status, 200);
+    const commsJson = await commsRes.json();
+    assert.ok(commsJson.data.items.length >= 1);
+
+    const reportRes = await fetch(`${baseUrl}/api/clients/${clientId}/progress-report`, { headers: adminHeaders });
+    assert.equal(reportRes.status, 200);
+    const reportJson = (await reportRes.json()).data;
+    assert.equal(reportJson.client.einMasked, '**-***0482');
+
+    const portalRptRes = await fetch(`${baseUrl}/api/clients/intake/${freshClient.intakeToken}/progress-report`);
+    assert.equal(portalRptRes.status, 200);
+
+    const wsUpdateRes = await fetch(`${baseUrl}/api/agency/workspaces/ws-default`, {
+      method: 'PATCH',
+      headers: adminHeaders,
+      body: JSON.stringify({ saasTier: 'ENTERPRISE_OS', clientQuota: 500 }),
+    });
+    assert.equal(wsUpdateRes.status, 200);
   });
 });

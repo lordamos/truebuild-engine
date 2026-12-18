@@ -1237,7 +1237,7 @@ export interface AuditLogEntry {
   actorEmail: string;
   actorRole: StaffRole | 'client_portal' | 'system';
   action: string;
-  resourceType: 'AUTH' | 'CLIENT' | 'DOCUMENT' | 'DISPUTE' | 'DISPATCH' | 'WORKSPACE' | 'BACKUP' | 'PORTAL' | 'COPILOT';
+  resourceType: 'AUTH' | 'CLIENT' | 'DOCUMENT' | 'DISPUTE' | 'DISPATCH' | 'WORKSPACE' | 'BACKUP' | 'PORTAL' | 'COPILOT' | 'ORCHESTRATOR' | 'WORKFLOW' | 'REPORT';
   resourceId: string;
   summary: string;
   redactedDetails?: Record<string, unknown>;
@@ -1318,4 +1318,141 @@ export interface Client {
   portalMessages?: ClientPortalMessage[];
   appointments?: ClientAppointment[];
   copilotHistory?: CopilotAnswer[];
+  workflowTasks?: WorkflowTask[];
+  orchestrationRuns?: OrchestrationRunRecord[];
+}
+
+// ============================================================================
+// TRUEBUILD AI MULTI-AGENT ORCHESTRATOR, WORKFLOWS, COMMS & REPORTS (v2.5)
+// ============================================================================
+
+export type OrchestratorAgentRole =
+  | 'INTAKE'
+  | 'DOCUMENT'
+  | 'CREDIT_ANALYST'
+  | 'DISPUTE'
+  | 'COMPLIANCE'
+  | 'MONITORING'
+  | 'CLIENT_RELATIONS'
+  | 'OVERSEER';
+
+export interface OrchestratorFinding {
+  agentRole: OrchestratorAgentRole;
+  agentTitle: string;
+  status: 'PASS' | 'ACTION_NEEDED' | 'WARNING' | 'BLOCKED';
+  summary: string;
+  evidence: string[];
+  confidence: number;
+}
+
+export type WorkflowTaskType =
+  | 'APPROVE_DISPUTES'
+  | 'STAGE_DISPUTES'
+  | 'REQUEST_MISSING_DOC'
+  | 'RESOLVE_DOC_CONFLICT'
+  | 'ESCALATE_OVERDUE_BUREAU'
+  | 'SEND_PROGRESS_UPDATE'
+  | 'INVOICE_REMINDER';
+
+export interface WorkflowTask {
+  id: string;
+  clientId: string;
+  workspaceId: string;
+  clientName: string;
+  type: WorkflowTaskType;
+  agentRole: OrchestratorAgentRole;
+  title: string;
+  description: string;
+  priority: 'CRITICAL' | 'HIGH' | 'MEDIUM';
+  status: 'PENDING_APPROVAL' | 'APPROVED_EXECUTED' | 'DISMISSED';
+  requiresHumanApproval: true;
+  draftPreview?: string;
+  payload?: Record<string, unknown>;
+  createdAt: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+}
+
+export interface OrchestrationRunRecord {
+  id: string;
+  clientId: string;
+  workspaceId: string;
+  triggeredBy: string;
+  triggeredAt: string;
+  readinessScore: number;
+  compliancePassed: boolean;
+  overseerSummary: string;
+  findings: OrchestratorFinding[];
+  generatedTaskIds: string[];
+}
+
+export interface CommunicationLogItem {
+  id: string;
+  clientId: string;
+  workspaceId: string;
+  clientName: string;
+  channel: 'EMAIL' | 'CERTIFIED_MAIL' | 'PORTAL_MESSAGE' | 'AI_DRAFT';
+  direction: 'OUTBOUND' | 'INBOUND' | 'DRAFT';
+  subject: string;
+  preview: string;
+  status: string;
+  timestamp: string;
+  actor?: string;
+  trackingNumber?: string;
+}
+
+export interface ClientProgressReport {
+  reportId: string;
+  generatedAt: string;
+  agency: {
+    workspaceId: string;
+    workspaceName: string;
+    brandTitle: string;
+    primaryColor: string;
+  };
+  client: {
+    id: string;
+    fullName: string;
+    companyName: string;
+    einMasked: string;
+    plan: PricingPlan;
+    stage: PipelineStage;
+    stageLabel: string;
+  };
+  scores: {
+    equifax: number | null;
+    experian: number | null;
+    transunion: number | null;
+    targetScore: number;
+    deltaAverage: number;
+    history: ScoreHistoryPoint[];
+  };
+  disputes: {
+    totalDraftedOrSent: number;
+    awaitingApproval: number;
+    dispatched: number;
+    responsesReceived: number;
+    verifiedDeletions: number;
+    overdueCount: number;
+    items: Array<{
+      id: string;
+      bureau: string;
+      roundNumber: number;
+      lifecycleStage: DisputeLifecycleStage;
+      approvalStatus: DisputeApprovalStatus;
+      trackingNumber?: string;
+      outcomeStatus?: string;
+    }>;
+  };
+  discrepanciesCount: number;
+  documentsCollected: number;
+  nextMilestones: string[];
+  croaComplianceNotice: string;
+}
+
+export interface WorkspaceRecord {
+  saasTier?: 'STARTER' | 'GROWTH' | 'ENTERPRISE_OS';
+  clientQuota?: number;
+  seatQuota?: number;
+  billingStatus?: 'ACTIVE' | 'TRIAL' | 'SUSPENDED';
 }

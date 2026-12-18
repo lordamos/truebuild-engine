@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { clientRouter } from './routes/clients.js';
 import { clientsV2Router } from './routes/clientsV2.js';
+import { agencyRouter, orchestratorClientRouter } from './routes/orchestrator.js';
 import { fundingReadinessRouter } from './routes/fundingReadiness.js';
 import { fcraWorkflowRouter } from './routes/fcraWorkflow.js';
 import { settingsRouter } from './routes/settings.js';
@@ -59,12 +60,14 @@ app.get('/api/health', (_req, res) => {
 app.use('/api/clients', requireClientRouteAuth, fcraWorkflowRouter);
 app.use('/api/clients', requireClientRouteAuth, fundingReadinessRouter);
 app.use('/api/clients', requireClientRouteAuth, clientsV2Router);
+app.use('/api/clients', requireClientRouteAuth, orchestratorClientRouter);
 app.use('/api/clients', requireClientRouteAuth, clientRouter);
 app.use('/api/settings', requireCrmAuth, settingsRouter);
 app.use('/api/monitoring', requireCrmAuth, monitoringRouter);
 app.use('/api/documents', requireCrmAuth, documentsRouter);
 app.use('/api/security', requireCrmAuth, securityRouter);
 app.use('/api/workspaces', requireCrmAuth, workspacesRouter);
+app.use('/api/agency', requireCrmAuth, agencyRouter);
 
 /** Run overdue, 45-day post-care, and 30-day follow-up email checks once. */
 export async function runScheduledEmailChecks() {

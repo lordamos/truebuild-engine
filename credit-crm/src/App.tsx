@@ -4,6 +4,7 @@ import { ClientDetail } from './pages/ClientDetail';
 import { NewClient } from './pages/NewClient';
 import { Settings } from './pages/Settings';
 import { Analytics } from './pages/Analytics';
+import { OperationsHub } from './pages/OperationsHub';
 import { IntakeForm } from './pages/IntakeForm';
 import { LoginGate } from './components/LoginGate';
 import type { WorkspaceRecord } from './types/credit';
@@ -12,6 +13,7 @@ import {
   UserPlus,
   Settings as SettingsIcon,
   BarChart3,
+  MessageSquare,
   Activity,
   WifiOff,
   LogOut,
@@ -25,6 +27,7 @@ export type Page =
   | { name: 'new-client' }
   | { name: 'settings' }
   | { name: 'analytics' }
+  | { name: 'hub' }
   | { name: 'intake'; token: string };
 
 export default function App() {
@@ -56,6 +59,8 @@ export default function App() {
         setPage({ name: 'settings' });
       } else if (hash === '#/analytics') {
         setPage({ name: 'analytics' });
+      } else if (hash === '#/hub') {
+        setPage({ name: 'hub' });
       } else {
         setPage({ name: 'dashboard' });
       }
@@ -122,6 +127,7 @@ export default function App() {
     else if (p.name === 'new-client') targetHash = '#/new';
     else if (p.name === 'settings') targetHash = '#/settings';
     else if (p.name === 'analytics') targetHash = '#/analytics';
+    else if (p.name === 'hub') targetHash = '#/hub';
     setPage(p);
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
@@ -165,6 +171,7 @@ export default function App() {
   const navItems = [
     { id: 'dashboard', label: 'Operations Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
     { id: 'new-client', label: 'Client Intake', shortLabel: 'Intake', icon: UserPlus },
+    { id: 'hub', label: 'AI & Comms Hub', shortLabel: 'Hub', icon: MessageSquare },
     { id: 'analytics', label: 'Agency Analytics', shortLabel: 'Analytics', icon: BarChart3 },
     { id: 'settings', label: 'Engine Config', shortLabel: 'Config', icon: SettingsIcon },
   ];
@@ -353,6 +360,13 @@ export default function App() {
               workspaceId={workspaceId}
               onWorkspaceChange={setWorkspaceId}
               userRole={authUser?.role || 'admin'}
+            />
+          )}
+          {page.name === 'hub' && (
+            <OperationsHub
+              workspaceId={workspaceId}
+              userRole={authUser?.role || 'admin'}
+              navigate={navigate}
             />
           )}
           {page.name === 'client' && (

@@ -459,7 +459,7 @@ export function requireAdminRole(req: Request, res: Response, next: NextFunction
 export function requireClientRouteAuth(req: Request, res: Response, next: NextFunction): void {
   // Public tokenized client portal & intake endpoints remain accessible without admin login
   if (
-    (req.method === 'GET' && /^\/intake\/[^/]+(?:\/portal)?$/.test(req.path)) ||
+    (req.method === 'GET' && /^\/intake\/[^/]+(?:\/portal|\/progress-report)?$/.test(req.path)) ||
     (req.method === 'POST' && /^\/intake\/[^/]+\/(?:submit|extract-document|messages|appointments)$/.test(req.path))
   ) {
     next();

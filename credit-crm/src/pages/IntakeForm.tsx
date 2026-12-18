@@ -291,13 +291,34 @@ export function IntakeForm({ token }: { token: string }) {
             </div>
 
             <div className="rounded-xl bg-[#141418] border border-white/[0.08] p-5 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-xs font-mono uppercase tracking-wider text-[#D4AF67]">
                   Tri-Bureau Credit Progress Trajectory
                 </h2>
-                <span className="text-[11px] font-mono text-zinc-400">
-                  Stage: {c.stage}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-mono text-zinc-400">
+                    Stage: {c.stage}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const r = await fetch(`${API}/clients/intake/${token}/progress-report`);
+                      const j = await r.json();
+                      if (j?.success && j.data) {
+                        const rpt = j.data;
+                        const w = window.open('', '_blank', 'width=860,height=640');
+                        if (w) {
+                          w.document.write(`<html><body style="font-family:sans-serif;background:#09090B;color:#F4F4F5;padding:32px"><h2>${rpt.agency.workspaceName} — ${rpt.agency.brandTitle}</h2><p>${rpt.client.fullName} · ${rpt.client.companyName} · EIN ${rpt.client.einMasked}</p><p>EQ: ${rpt.scores.equifax ?? '—'} | EX: ${rpt.scores.experian ?? '—'} | TU: ${rpt.scores.transunion ?? '—'} (${rpt.scores.deltaAverage >= 0 ? '+' : ''}${rpt.scores.deltaAverage} pts)</p><p>${rpt.croaComplianceNotice}</p></body></html>`);
+                          w.document.close();
+                          w.print();
+                        }
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded bg-[#D4AF67]/15 border border-[#D4AF67]/35 text-[#D4AF67] text-[11px] font-mono hover:bg-[#D4AF67] hover:text-[#09090B] transition-colors"
+                  >
+                    Print Progress Report
+                  </button>
+                </div>
               </div>
               <div className="h-60 w-full">
                 <ResponsiveContainer width="100%" height="100%">
