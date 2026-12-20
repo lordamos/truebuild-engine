@@ -13,7 +13,7 @@
     "seed": "tsx scripts/seed.ts",
     "seed:ci": "tsx scripts/seed.ts --ci --with-dispatch",
     "monitor:check": "tsx scripts/monitorCheck.ts",
-    "test": "tsx tests/disputeTimers.test.ts && tsx tests/fundability.test.ts && tsx tests/disputeEngine.test.ts && tsx tests/threeBureauComparator.test.ts && tsx tests/authAndMonitoring.test.ts && tsx tests/seedAndDispatch.test.ts && tsx tests/documentExtractor.test.ts && tsx tests/truebuild2.test.ts"
+    "test": "tsx tests/disputeTimers.test.ts && tsx tests/fundability.test.ts && tsx tests/disputeEngine.test.ts && tsx tests/threeBureauComparator.test.ts && tsx tests/authAndMonitoring.test.ts && tsx tests/seedAndDispatch.test.ts && tsx tests/documentExtractor.test.ts && tsx tests/truebuild2.test.ts && tsx tests/clientPortal.test.ts"
   },
   "dependencies": {
     "@vercel/schedules": "^0.0.4",

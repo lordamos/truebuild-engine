@@ -46,6 +46,7 @@ export const clientRouter = express.Router();
 const MASKED = '***masked***';
 function maskClient(client: Client) {
   const copy: any = JSON.parse(JSON.stringify(client));
+  delete copy.portalPasswordHash;
   if (copy.ein) copy.ein = maskEin(copy.ein);
   const c = copy.serviceConnections;
   if (c?.monitoring?.apiKey) c.monitoring.apiKey = MASKED;

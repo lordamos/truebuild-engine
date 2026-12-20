@@ -28,7 +28,8 @@ export type Page =
   | { name: 'settings' }
   | { name: 'analytics' }
   | { name: 'hub' }
-  | { name: 'intake'; token: string };
+  | { name: 'intake'; token: string }
+  | { name: 'portal-auth' };
 
 export default function App() {
   const [page, setPage] = useState<Page>({ name: 'dashboard' });
@@ -37,6 +38,13 @@ export default function App() {
   const [authRequired, setAuthRequired] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [authUser, setAuthUser] = useState<{ email: string; role: string; name?: string; workspaceId?: string } | null>(null);
+  const [portalClient, setPortalClient] = useState<{
+    id: string;
+    email?: string;
+    firstName?: string;
+    lastName?: string;
+    company?: string;
+  } | null>(null);
   const [demoEnabled, setDemoEnabled] = useState(false);
   const [simulatedDispatchAllowed, setSimulatedDispatchAllowed] = useState(false);
   const [workspaceId, setWorkspaceId] = useState<string>('ALL');
@@ -46,20 +54,23 @@ export default function App() {
   useEffect(() => {
     const onHash = () => {
       const hash = window.location.hash;
-      if (hash.startsWith('#/client/')) {
-        const cleanId = hash.replace('#/client/', '').split('?')[0];
+      const cleanHash = hash.split('?')[0];
+      if (cleanHash.startsWith('#/client/')) {
+        const cleanId = cleanHash.replace('#/client/', '');
         setPage({ name: 'client', id: cleanId });
-      } else if (hash.startsWith('#/intake/')) {
-        setPage({ name: 'intake', token: hash.replace('#/intake/', '').split('?')[0] });
-      } else if (hash.startsWith('#/portal/')) {
-        setPage({ name: 'intake', token: hash.replace('#/portal/', '').split('?')[0] });
-      } else if (hash === '#/new' || hash === '#/new-client') {
+      } else if (cleanHash.startsWith('#/intake/')) {
+        setPage({ name: 'intake', token: cleanHash.replace('#/intake/', '') });
+      } else if (cleanHash.startsWith('#/portal/')) {
+        setPage({ name: 'intake', token: cleanHash.replace('#/portal/', '') });
+      } else if (cleanHash === '#/portal' || cleanHash === '#/client-login') {
+        setPage({ name: 'portal-auth' });
+      } else if (cleanHash === '#/new' || cleanHash === '#/new-client') {
         setPage({ name: 'new-client' });
-      } else if (hash === '#/settings') {
+      } else if (cleanHash === '#/settings') {
         setPage({ name: 'settings' });
-      } else if (hash === '#/analytics') {
+      } else if (cleanHash === '#/analytics') {
         setPage({ name: 'analytics' });
-      } else if (hash === '#/hub') {
+      } else if (cleanHash === '#/hub') {
         setPage({ name: 'hub' });
       } else {
         setPage({ name: 'dashboard' });
@@ -84,22 +95,33 @@ export default function App() {
         if (!cancelled) setApiStatus('offline');
       });
 
-    fetch('/api/auth/status')
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-      .then((json) => {
+    Promise.all([
+      fetch('/api/auth/status')
+        .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+        .catch(() => null),
+      fetch('/api/portal/status')
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null),
+    ])
+      .then(([authJson, portalJson]) => {
         if (cancelled) return;
-        const data = json?.data;
-        const reqAuth = Boolean(data?.authRequired);
-        setAuthRequired(reqAuth);
-        setAuthenticated(reqAuth ? Boolean(data?.authenticated) : true);
-        setAuthUser(data?.user || null);
-        setDemoEnabled(Boolean(data?.demoEnabled));
-        setSimulatedDispatchAllowed(Boolean(data?.simulatedDispatchAllowed));
-      })
-      .catch(() => {
-        if (!cancelled) {
+        const data = authJson?.data;
+        if (data) {
+          const reqAuth = Boolean(data?.authRequired);
+          setAuthRequired(reqAuth);
+          setAuthenticated(reqAuth ? Boolean(data?.authenticated) : true);
+          setAuthUser(data?.user || null);
+          setDemoEnabled(Boolean(data?.demoEnabled));
+          setSimulatedDispatchAllowed(Boolean(data?.simulatedDispatchAllowed));
+        } else {
           setAuthRequired(false);
           setAuthenticated(true);
+        }
+        const pData = portalJson?.data;
+        if (pData?.authenticated && pData?.client) {
+          setPortalClient(pData.client);
+        } else {
+          setPortalClient(null);
         }
       })
       .finally(() => {
@@ -119,6 +141,16 @@ export default function App() {
     }
     setAuthenticated(false);
     setAuthUser(null);
+  };
+
+  const handlePortalLogout = async () => {
+    try {
+      await fetch('/api/portal/logout', { method: 'POST' });
+    } catch {
+      // ignore logout transport errors
+    }
+    setPortalClient(null);
+    window.location.hash = '#/portal';
   };
 
   const navigate = (p: Page) => {
@@ -157,12 +189,24 @@ export default function App() {
     );
   }
 
-  if (authRequired && !authenticated) {
+  if (portalClient && (page.name === 'portal-auth' || (authRequired && !authenticated))) {
+    return <IntakeForm authenticatedSession onLogout={handlePortalLogout} />;
+  }
+
+  if (page.name === 'portal-auth' || (authRequired && !authenticated)) {
     return (
       <LoginGate
+        initialMode={page.name === 'portal-auth' ? 'client' : 'staff'}
         onSuccess={(user) => {
           setAuthUser(user);
           setAuthenticated(true);
+          if (window.location.hash === '#/portal' || window.location.hash === '#/client-login') {
+            window.location.hash = '#/';
+          }
+        }}
+        onClientSuccess={(data) => {
+          setPortalClient(data.client);
+          window.location.hash = '#/portal';
         }}
       />
     );

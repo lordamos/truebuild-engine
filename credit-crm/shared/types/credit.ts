@@ -1314,6 +1314,9 @@ export interface ProviderSettings {
 export interface Client {
   workspaceId?: string;
   seeded?: boolean;
+  portalPasswordHash?: string;
+  selfRegistered?: boolean;
+  portalLastLoginAt?: string;
   fieldSources?: Record<string, FieldSourceAttribution>;
   portalMessages?: ClientPortalMessage[];
   appointments?: ClientAppointment[];

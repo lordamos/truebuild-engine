@@ -1,11 +1,15 @@
 import React, { useState } from 'react';
-import { Lock, Mail, RefreshCw, ShieldCheck, AlertCircle, Eye, EyeOff, FileText, Activity, KeyRound } from 'lucide-react';
+import { Lock, Mail, RefreshCw, ShieldCheck, AlertCircle, Eye, EyeOff, FileText, Activity, KeyRound, UserPlus, User } from 'lucide-react';
 
 interface Props {
   onSuccess: (user: { email: string; role: string; name?: string; workspaceId?: string }) => void;
+  onClientSuccess?: (clientAuth: { token: string; intakeToken: string; client: any }) => void;
+  initialMode?: 'staff' | 'client';
 }
 
-export function LoginGate({ onSuccess }: Props) {
+export function LoginGate({ onSuccess, onClientSuccess, initialMode = 'staff' }: Props) {
+  const [portalMode, setPortalMode] = useState<'staff' | 'client'>(initialMode);
+  const [clientTab, setClientTab] = useState<'signin' | 'register'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -13,6 +17,15 @@ export function LoginGate({ onSuccess }: Props) {
   const [mfaChallengeToken, setMfaChallengeToken] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Client self-service state
+  const [cFirstName, setCFirstName] = useState('');
+  const [cLastName, setCLastName] = useState('');
+  const [cCompanyName, setCCompanyName] = useState('');
+  const [cPlan, setCPlan] = useState<'A' | 'B'>('B');
+  const [cEmail, setCEmail] = useState('');
+  const [cPassword, setCPassword] = useState('');
+  const [cShowPassword, setCShowPassword] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -46,6 +59,46 @@ export function LoginGate({ onSuccess }: Props) {
       });
     } catch (err: any) {
       setError(err?.message || 'Unable to sign in');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submitClientAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    try {
+      const endpoint = clientTab === 'register' ? '/api/portal/register' : '/api/portal/login';
+      const payload =
+        clientTab === 'register'
+          ? {
+              firstName: cFirstName,
+              lastName: cLastName,
+              email: cEmail,
+              password: cPassword,
+              companyName: cCompanyName,
+              plan: cPlan,
+            }
+          : { email: cEmail, password: cPassword };
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setError(json?.error || 'Unable to access Client Portal.');
+        return;
+      }
+      if (onClientSuccess) {
+        onClientSuccess(json.data);
+      } else if (json.data?.intakeToken) {
+        window.location.hash = `#/intake/${json.data.intakeToken}`;
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Unable to reach Client Portal.');
     } finally {
       setSubmitting(false);
     }
@@ -110,6 +163,44 @@ export function LoginGate({ onSuccess }: Props) {
             </div>
           </div>
 
+          {/* Access Mode Switcher: Staff/Admin vs Self-Service Client Portal */}
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#09090B] border border-white/[0.1]">
+            <button
+              id="tab-staff-login"
+              type="button"
+              onClick={() => {
+                setPortalMode('staff');
+                setError(null);
+              }}
+              className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                portalMode === 'staff'
+                  ? 'bg-[#D4AF67] text-[#09090B]'
+                  : 'text-zinc-300 hover:text-white'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Staff / Admin</span>
+            </button>
+            <button
+              id="tab-client-portal"
+              type="button"
+              onClick={() => {
+                setPortalMode('client');
+                setError(null);
+              }}
+              className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                portalMode === 'client'
+                  ? 'bg-[#D4AF67] text-[#09090B]'
+                  : 'text-zinc-300 hover:text-white'
+              }`}
+            >
+              <User className="w-3.5 h-3.5" />
+              <span>Client Portal</span>
+            </button>
+          </div>
+
+          {portalMode === 'staff' ? (
+          <>
           <div className="space-y-1">
             <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.16em] text-[#D4AF67]">
               <Lock className="w-3 h-3" />
@@ -221,11 +312,178 @@ export function LoginGate({ onSuccess }: Props) {
             <span>{submitting ? 'Verifying Session...' : mfaChallengeToken ? 'Verify MFA & Sign In' : 'Sign In'}</span>
           </button>
         </form>
+        </>
+        ) : (
+        <>
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.16em] text-[#10B981]">
+              <UserPlus className="w-3 h-3" />
+              <span>Client Credit-Building Portal</span>
+            </div>
+            <h1 className="font-display text-3xl text-[#F4F4F5]">
+              {clientTab === 'register' ? 'Create Your Credit Account' : 'Client Portal Sign In'}
+            </h1>
+            <p className="text-sm text-zinc-300 leading-relaxed">
+              Upload your ID, EIN &amp; credit reports to auto-fill your profile, build corporate Net-30 credit &amp; track disputes.
+            </p>
+          </div>
+
+          <div className="flex gap-2 text-xs">
+            <button
+              id="client-tab-signin"
+              type="button"
+              onClick={() => { setClientTab('signin'); setError(null); }}
+              className={`flex-1 py-2 rounded-lg border font-medium ${
+                clientTab === 'signin'
+                  ? 'border-[#D4AF67] bg-[#D4AF67]/15 text-[#D4AF67]'
+                  : 'border-white/[0.1] bg-[#09090B] text-zinc-400'
+              }`}
+            >
+              Existing Client Sign In
+            </button>
+            <button
+              id="client-tab-register"
+              type="button"
+              onClick={() => { setClientTab('register'); setError(null); }}
+              className={`flex-1 py-2 rounded-lg border font-medium ${
+                clientTab === 'register'
+                  ? 'border-[#D4AF67] bg-[#D4AF67]/15 text-[#D4AF67]'
+                  : 'border-white/[0.1] bg-[#09090B] text-zinc-400'
+              }`}
+            >
+              New Client Sign Up
+            </button>
+          </div>
+
+          {error && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-200 text-sm flex items-start gap-2.5"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <form onSubmit={submitClientAuth} className="space-y-4">
+            {clientTab === 'register' && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="client-reg-first" className="block text-xs font-medium text-zinc-300 mb-1.5">First Name</label>
+                    <input
+                      id="client-reg-first"
+                      type="text"
+                      required
+                      value={cFirstName}
+                      onChange={(e) => setCFirstName(e.target.value)}
+                      placeholder="Jordan"
+                      className="w-full rounded-xl bg-[#09090B] border border-white/[0.16] focus:border-[#D4AF67] px-3.5 py-2.5 text-sm text-[#F4F4F5] outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="client-reg-last" className="block text-xs font-medium text-zinc-300 mb-1.5">Last Name</label>
+                    <input
+                      id="client-reg-last"
+                      type="text"
+                      required
+                      value={cLastName}
+                      onChange={(e) => setCLastName(e.target.value)}
+                      placeholder="Taylor"
+                      className="w-full rounded-xl bg-[#09090B] border border-white/[0.16] focus:border-[#D4AF67] px-3.5 py-2.5 text-sm text-[#F4F4F5] outline-none"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="client-reg-company" className="block text-xs font-medium text-zinc-300 mb-1.5">Business / LLC Name (Optional)</label>
+                    <input
+                      id="client-reg-company"
+                      type="text"
+                      value={cCompanyName}
+                      onChange={(e) => setCCompanyName(e.target.value)}
+                      placeholder="Horizon Logistics LLC"
+                      className="w-full rounded-xl bg-[#09090B] border border-white/[0.16] focus:border-[#D4AF67] px-3.5 py-2.5 text-sm text-[#F4F4F5] outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="client-reg-plan" className="block text-xs font-medium text-zinc-300 mb-1.5">Program Track</label>
+                    <select
+                      id="client-reg-plan"
+                      value={cPlan}
+                      onChange={(e) => setCPlan(e.target.value as 'A' | 'B')}
+                      className="w-full rounded-xl bg-[#09090B] border border-white/[0.16] focus:border-[#D4AF67] px-3 py-2.5 text-sm text-[#F4F4F5] outline-none"
+                    >
+                      <option value="B">Credit Building &amp; Funding ($1,500)</option>
+                      <option value="A">Credit Restoration Only ($1,000)</option>
+                    </select>
+                  </div>
+                </div>
+              </>
+            )}
+
+            <div>
+              <label htmlFor="client-portal-email" className="block text-xs font-medium text-zinc-300 mb-1.5">Email Address</label>
+              <input
+                id="client-portal-email"
+                type="email"
+                required
+                value={cEmail}
+                onChange={(e) => setCEmail(e.target.value)}
+                placeholder="you@company.com"
+                className="w-full rounded-xl bg-[#09090B] border border-white/[0.16] focus:border-[#D4AF67] px-3.5 py-3 text-sm text-[#F4F4F5] outline-none"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="client-portal-password" className="block text-xs font-medium text-zinc-300 mb-1.5">
+                {clientTab === 'register' ? 'Create Password (8+ chars)' : 'Password (or Invite Token)'}
+              </label>
+              <div className="relative">
+                <input
+                  id="client-portal-password"
+                  type={cShowPassword ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  value={cPassword}
+                  onChange={(e) => setCPassword(e.target.value)}
+                  placeholder={clientTab === 'register' ? 'Choose a strong password' : 'Enter portal password'}
+                  className="w-full rounded-xl bg-[#09090B] border border-white/[0.16] focus:border-[#D4AF67] px-3.5 pr-12 py-3 text-sm text-[#F4F4F5] outline-none"
+                />
+                <button
+                  type="button"
+                  aria-label={cShowPassword ? 'Hide portal password' : 'Show portal password'}
+                  onClick={() => setCShowPassword((v) => !v)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-2.5 text-zinc-400 hover:text-[#D4AF67]"
+                >
+                  {cShowPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              id="client-portal-submit"
+              type="submit"
+              disabled={submitting}
+              className="w-full py-3.5 rounded-xl bg-[#10B981] hover:bg-emerald-400 text-[#09090B] font-semibold text-sm transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+            >
+              {submitting && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+              <span>
+                {submitting
+                  ? 'Accessing Portal...'
+                  : clientTab === 'register'
+                  ? 'Create Account & Upload Documents'
+                  : 'Sign In to Client Portal'}
+              </span>
+            </button>
+          </form>
+        </>
+        )}
 
         <div className="pt-3 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
-            <span>Restricted workspace. Authorized personnel only.</span>
+            <span>{portalMode === 'staff' ? 'Restricted workspace. Authorized personnel only.' : 'AES-256 encrypted consumer credit portal.'}</span>
           </div>
           <span className="font-mono text-[#10B981]">RBAC + TOTP MFA Ready</span>
         </div>

@@ -21,7 +21,7 @@ export interface CrmSessionUser {
   exp: number;
 }
 
-function resolveSessionSecret(): string | null {
+export function resolveSessionSecret(): string | null {
   const env = getEnvRuntimeConfig();
   if (env.sessionSecret && !isPlaceholderValue(env.sessionSecret)) {
     return env.sessionSecret;
@@ -312,7 +312,10 @@ export function verifySessionToken(token?: string | null): CrmSessionUser | null
   }
 
   try {
-    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as CrmSessionUser;
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as CrmSessionUser & { tokenKind?: string };
+    if (payload.tokenKind === 'client-portal' || (payload.role as string) === 'client') {
+      return null;
+    }
     if (!payload?.email || typeof payload.exp !== 'number' || Date.now() > payload.exp) {
       return null;
     }

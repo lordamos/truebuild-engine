@@ -143,8 +143,9 @@ def credit_crm_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
         _terminate_process(proc)
 
 
-@pytest.fixture(scope="session")
-def auth_credit_crm_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+def _spawn_auth_crm_server(
+    tmp_path_factory: pytest.TempPathFactory, data_dir_name: str
+) -> Iterator[str]:
     """Start an authenticated production-mode Credit Acceleration CRM server."""
     dist_index = CREDIT_CRM_DIR / "dist" / "index.html"
     if not dist_index.exists():
@@ -158,7 +159,7 @@ def auth_credit_crm_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[st
         raise RuntimeError("npm executable not found on PATH")
 
     port = _find_free_port()
-    data_dir = tmp_path_factory.mktemp("crm_auth_data")
+    data_dir = tmp_path_factory.mktemp(data_dir_name)
     env = os.environ.copy()
     env["PORT"] = str(port)
     env["NODE_ENV"] = "production"
@@ -184,6 +185,18 @@ def auth_credit_crm_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[st
         yield base_url
     finally:
         _terminate_process(proc)
+
+
+@pytest.fixture(scope="session")
+def auth_credit_crm_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """Start an isolated authenticated Credit CRM server for staff auth & monitoring tests."""
+    yield from _spawn_auth_crm_server(tmp_path_factory, "crm_auth_data")
+
+
+@pytest.fixture(scope="session")
+def portal_credit_crm_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """Start an isolated authenticated Credit CRM server for self-service client portal tests."""
+    yield from _spawn_auth_crm_server(tmp_path_factory, "crm_portal_data")
 
 
 @pytest.fixture(scope="session")

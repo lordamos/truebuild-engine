@@ -58,7 +58,7 @@ const AREA_META: Record<
 };
 
 export interface DocumentAutoFillPanelProps {
-  mode: 'onboarding' | 'client' | 'intake';
+  mode: 'onboarding' | 'client' | 'intake' | 'portal';
   clientId?: string;
   intakeToken?: string;
   existingDocuments?: ClientDocumentRecord[];
@@ -161,6 +161,8 @@ export function DocumentAutoFillPanel({
       const endpoint =
         mode === 'client' && clientId
           ? `${API}/clients/${clientId}/documents/extract`
+          : mode === 'portal'
+          ? `${API}/portal/documents/extract`
           : mode === 'intake' && intakeToken
           ? `${API}/clients/intake/${intakeToken}/extract-document`
           : `${API}/documents/extract`;
@@ -168,7 +170,7 @@ export function DocumentAutoFillPanel({
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ files: encoded }),
+        body: JSON.stringify(mode === 'portal' ? { files: encoded, autoApply: false } : { files: encoded }),
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
@@ -270,6 +272,29 @@ export function DocumentAutoFillPanel({
             : 'Document recorded in client vault.'
         );
         onClientUpdated?.(json.data.client);
+      } else if (mode === 'portal') {
+        const res = await fetch(`${API}/portal/documents/apply`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            extraction,
+            selectedAreas: chosen,
+            files: uploadedFiles,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          throw new Error(json?.error || `Failed to save auto-fill (HTTP ${res.status})`);
+        }
+        const updatedList: string[] = json.data.updatedFields || [];
+        setSuccessMsg(
+          updatedList.length > 0
+            ? `Saved & auto-filled ${updatedList.length} field(s): ${updatedList.slice(0, 6).join(', ')}${
+                updatedList.length > 6 ? '…' : ''
+              }`
+            : 'Document saved to your portal vault.'
+        );
+        if (json.data?.portal) onClientUpdated?.(json.data.portal);
       } else {
         await onApplyExtraction?.(extraction, chosen, uploadedFiles);
         setSuccessMsg(
@@ -466,7 +491,7 @@ export function DocumentAutoFillPanel({
               <span>
                 {applying
                   ? 'Applying…'
-                  : mode === 'client'
+                  : mode === 'client' || mode === 'portal'
                   ? 'Save & Auto-Fill Selected Areas'
                   : 'Apply Selected Fields to Form'}
               </span>
@@ -614,7 +639,7 @@ export function DocumentAutoFillPanel({
       )}
 
       {/* Missing Document Checklist + Field Source Attribution Summary */}
-      {mode === 'client' && missingChecklist.length > 0 && (
+      {(mode === 'client' || mode === 'portal') && missingChecklist.length > 0 && (
         <div className="rounded-xl bg-[#141418] border border-white/[0.08] p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-mono uppercase tracking-wider text-[#D4AF67] flex items-center gap-2">
@@ -677,7 +702,7 @@ export function DocumentAutoFillPanel({
       )}
 
       {/* Existing Document Vault List (Client Dossier Mode) with Side-by-Side Viewer */}
-      {mode === 'client' && existingDocuments.length > 0 && (
+      {(mode === 'client' || mode === 'portal') && existingDocuments.length > 0 && (
         <div className="rounded-xl bg-[#141418] border border-white/[0.08] p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-mono uppercase tracking-wider text-[#D4AF67]">
