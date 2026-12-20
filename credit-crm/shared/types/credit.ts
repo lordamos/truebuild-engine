@@ -1317,6 +1317,7 @@ export interface Client {
   portalPasswordHash?: string;
   selfRegistered?: boolean;
   portalLastLoginAt?: string;
+  hasCompany?: boolean;
   fieldSources?: Record<string, FieldSourceAttribution>;
   portalMessages?: ClientPortalMessage[];
   appointments?: ClientAppointment[];

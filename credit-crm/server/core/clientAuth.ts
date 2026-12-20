@@ -174,9 +174,142 @@ export function calculateTrueBuildMetrics(
   };
 }
 
+function buildPortalReadiness(client: Client, checklist: ReturnType<typeof computeMissingDocumentChecklist>) {
+  const hasCompany =
+    client.hasCompany !== undefined
+      ? client.hasCompany
+      : Boolean(
+          client.companyName?.trim() ||
+            client.ein?.trim() ||
+            client.businessType?.trim() ||
+            client.businessProfile?.entityType
+        );
+
+  const hasCreditReport =
+    checklist.some((i) => i.key === 'CREDIT_REPORT' && i.present) ||
+    Boolean(client.creditProfile?.reportText && client.creditProfile.reportText.length >= 50);
+  const hasLicense = checklist.some((i) => i.key === 'GOVERNMENT_ID' && i.present);
+  const hasPersonalAddress = Boolean(client.address?.trim() && client.state?.trim());
+  const hasAiAudit =
+    Object.keys(client.agentOutputs || {}).length > 0 ||
+    (client.disputes || []).length > 0 ||
+    (client.orchestrationRuns || []).length > 0;
+  const hasCompanyInfo = Boolean(client.companyName?.trim() && client.ein?.trim());
+  const hasCompanyDoc = checklist.some(
+    (i) => (i.key === 'IRS_EIN_LETTER' || i.key === 'BUSINESS_FORMATION') && i.present
+  );
+
+  const steps: Array<{
+    key: string;
+    label: string;
+    done: boolean;
+    targetTab: 'documents' | 'profile' | 'disputes' | 'credit-builder';
+    ctaLabel: string;
+  }> = [
+    {
+      key: 'CREDIT_REPORT',
+      label: 'Upload Credit Report (PDF / HTML / TXT)',
+      done: hasCreditReport,
+      targetTab: 'documents',
+      ctaLabel: 'Upload Report',
+    },
+    {
+      key: 'GOVERNMENT_ID',
+      label: "Upload Driver's License / State ID",
+      done: hasLicense,
+      targetTab: 'documents',
+      ctaLabel: 'Upload Photo ID',
+    },
+    {
+      key: 'PERSONAL_ADDRESS',
+      label: 'Confirm Mailing Address for Bureau Disputes',
+      done: hasPersonalAddress,
+      targetTab: 'profile',
+      ctaLabel: 'Complete Address',
+    },
+    {
+      key: 'AI_AUDIT',
+      label: 'Run AI Credit Forensic Audit',
+      done: hasAiAudit,
+      targetTab: 'documents',
+      ctaLabel: 'Run Instant Audit',
+    },
+  ];
+
+  if (hasCompany) {
+    steps.push({
+      key: 'COMPANY_INFO',
+      label: 'Save Company Legal Name & Federal EIN',
+      done: hasCompanyInfo,
+      targetTab: 'documents',
+      ctaLabel: 'Add Company Info',
+    });
+    steps.push({
+      key: 'COMPANY_DOCS',
+      label: 'Upload IRS EIN / LLC Formation Docs',
+      done: hasCompanyDoc,
+      targetTab: 'documents',
+      ctaLabel: 'Upload Entity Docs',
+    });
+  }
+
+  const completedCount = steps.filter((s) => s.done).length;
+  const totalCount = steps.length;
+  const percent = Math.round((completedCount / Math.max(1, totalCount)) * 100);
+  const missingSteps = steps.filter((s) => !s.done);
+  const nextStep = missingSteps[0] || {
+    key: 'BUILD_CREDIT',
+    label: hasCompany ? 'Build Business Net-30 Trade Lines' : 'Track Bureau Dispute Lifecycle',
+    done: false,
+    targetTab: hasCompany ? ('credit-builder' as const) : ('disputes' as const),
+    ctaLabel: hasCompany ? 'Open Net-30 Builder' : 'View Dispute Timeline',
+  };
+
+  const negCount = client.creditProfile?.negativeItems?.length || 0;
+  const util = client.creditProfile?.currentUtilization || 0;
+  const scores = [
+    client.creditProfile?.currentScores?.equifax,
+    client.creditProfile?.currentScores?.experian,
+    client.creditProfile?.currentScores?.transunion,
+  ].filter((n): n is number => typeof n === 'number' && n >= 300);
+  const avgScore = scores.length > 0 ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null;
+  const estimatedUpsidePoints = Math.min(
+    140,
+    Math.max(avgScore ? Math.max(15, 760 - avgScore) : 0, negCount * 14 + (util > 30 ? 25 : 0))
+  );
+
+  const warnings: string[] = [];
+  if (!hasLicense) {
+    warnings.push("Upload your Driver's License or State ID so bureaus can verify your identity in Round 1.");
+  }
+  if (!hasPersonalAddress) {
+    warnings.push('Add your current street address and ZIP in My Profile so bureau dispute letters mail accurately.');
+  }
+  if (hasCompany && !client.ein?.trim()) {
+    warnings.push('Company / LLC enabled: add your 9-digit Federal EIN or upload your IRS CP-575 notice.');
+  }
+
+  return {
+    percent,
+    completedCount,
+    totalCount,
+    hasCompany,
+    hasCreditReport,
+    hasLicense,
+    hasAiAudit,
+    estimatedUpsidePoints,
+    avgScore,
+    steps,
+    missingSteps,
+    nextStep,
+    warnings,
+  };
+}
+
 export function buildClientPortalBundle(client: Client) {
   const settings = getSettings();
   const checklist = computeMissingDocumentChecklist(client);
+  const readiness = buildPortalReadiness(client, checklist);
   const scoreHistory =
     client.creditProfile?.scoreHistory && client.creditProfile.scoreHistory.length > 0
       ? client.creditProfile.scoreHistory
@@ -253,6 +386,16 @@ export function buildClientPortalBundle(client: Client) {
       state: client.state,
       zip: client.zip,
       companyName: client.companyName,
+      businessType: client.businessType || '',
+      hasCompany:
+        client.hasCompany !== undefined
+          ? client.hasCompany
+          : Boolean(
+              client.companyName?.trim() ||
+                client.ein?.trim() ||
+                client.businessType?.trim() ||
+                client.businessProfile?.entityType
+            ),
       einMasked: client.ein ? maskEin(client.ein) : 'Pending Upload',
       businessProfile: client.businessProfile || {},
       plan: client.plan,
@@ -262,7 +405,10 @@ export function buildClientPortalBundle(client: Client) {
       currentScores: client.creditProfile?.currentScores || {},
       targetScore: client.creditProfile?.targetScore || 750,
       currentUtilization: client.creditProfile?.currentUtilization,
+      totalDebt: client.creditProfile?.totalDebt,
+      totalAvailableCredit: client.creditProfile?.totalAvailableCredit,
       numberOfInquiries: client.creditProfile?.numberOfInquiries,
+      hasReportText: Boolean(client.creditProfile?.reportText && client.creditProfile.reportText.length >= 50),
       negativeItemsCount: client.creditProfile?.negativeItems?.length || 0,
       negativeItems: (client.creditProfile?.negativeItems || []).map((ni) => ({
         id: ni.id,
@@ -289,6 +435,7 @@ export function buildClientPortalBundle(client: Client) {
     disputes: sanitizedDisputes,
     documents: safeDocuments,
     checklist,
+    readiness,
     messages: client.portalMessages || [],
     appointments: client.appointments || [],
     invoice: client.invoice || null,

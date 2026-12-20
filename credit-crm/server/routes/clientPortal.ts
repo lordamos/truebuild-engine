@@ -67,6 +67,10 @@ clientPortalRouter.post('/register', (req, res) => {
   const companyName = String(body.companyName || '').trim();
   const phone = String(body.phone || '').trim();
   const plan: PricingPlan = body.plan === 'B' ? 'B' : 'A';
+  const hasCompany =
+    typeof body.hasCompany === 'boolean'
+      ? body.hasCompany
+      : Boolean(companyName || (body.ein && String(body.ein).trim()) || plan === 'B');
   const inviteCode = String(body.inviteToken || body.accessCode || '').trim();
 
   if (!firstName || !lastName) {
@@ -158,6 +162,7 @@ clientPortalRouter.post('/register', (req, res) => {
     state: String(body.state || ''),
     zip: String(body.zip || ''),
     companyName,
+    hasCompany,
     ein: normalizedEin,
     selfRegistered: true,
     portalPasswordHash: hashPasswordScrypt(password),
@@ -318,7 +323,16 @@ clientPortalRouter.patch('/profile', requireClientPortalAuth, (req, res) => {
   if (typeof body.state === 'string') client.state = body.state.trim().toUpperCase().slice(0, 2);
   if (typeof body.zip === 'string') client.zip = body.zip.trim();
   if (typeof body.companyName === 'string') client.companyName = body.companyName.trim();
-  if (typeof body.businessType === 'string') client.businessType = body.businessType as any;
+  if (typeof body.businessType === 'string') client.businessType = body.businessType.trim() as any;
+  if (typeof body.hasCompany === 'boolean') {
+    client.hasCompany = body.hasCompany;
+    if (!body.hasCompany && !body.companyName) {
+      client.companyName = '';
+      client.businessType = undefined;
+    }
+  } else if (client.companyName?.trim() || client.ein?.trim() || client.businessProfile?.entityType) {
+    client.hasCompany = true;
+  }
 
   if (body.ein !== undefined && String(body.ein).trim() !== '' && !String(body.ein).includes('*')) {
     const seedEins = [
@@ -394,6 +408,12 @@ clientPortalRouter.post('/documents/extract', requireClientPortalAuth, async (re
       const out = applyIntelligentDocumentsToClient(client, merged, areas, files, { extraSeedEins: seedEins });
       updatedFields = out.updatedFields;
       rejectedFields = out.rejectedFields;
+      if (
+        files.some((f) => ['IRS_EIN_LETTER', 'BUSINESS_FORMATION', 'BANK_STATEMENT'].includes(String(f.category || '').toUpperCase())) ||
+        Boolean(client.companyName?.trim() || client.ein?.trim())
+      ) {
+        client.hasCompany = true;
+      }
       evaluateClientFundability(client);
       saveClient(client);
 
@@ -453,6 +473,12 @@ clientPortalRouter.post('/documents/apply', requireClientPortalAuth, (req, res) 
       Array.isArray(files) ? files : [],
       { extraSeedEins: seedEins }
     );
+    if (
+      (Array.isArray(files) && files.some((f: any) => ['IRS_EIN_LETTER', 'BUSINESS_FORMATION', 'BANK_STATEMENT'].includes(String(f?.category || '').toUpperCase()))) ||
+      Boolean(client.companyName?.trim() || client.ein?.trim())
+    ) {
+      client.hasCompany = true;
+    }
     evaluateClientFundability(client);
     saveClient(client);
 
@@ -654,4 +680,45 @@ clientPortalRouter.post('/appointments', requireClientPortalAuth, (req, res) => 
 clientPortalRouter.get('/progress-report', requireClientPortalAuth, (req, res) => {
   const client = getPortalClientFromReq(req);
   res.json({ success: true, data: buildBrandedProgressReport(client) });
+});
+
+// DELETE /api/portal/documents/:docId — Client removes a mistakenly uploaded or outdated file from their own vault
+clientPortalRouter.delete('/documents/:docId', requireClientPortalAuth, (req, res) => {
+  const client = getPortalClientFromReq(req);
+  const docId = String(req.params.docId || '').trim();
+  const docs = client.documents || [];
+  const target = docs.find((d) => d.id === docId && !d.archived);
+  if (!target) {
+    return res.status(404).json({ success: false, error: 'Document not found in your portal vault.' });
+  }
+
+  client.documents = docs.filter((d) => d.id !== docId);
+  if (client.fieldSources) {
+    for (const [fieldKey, attr] of Object.entries(client.fieldSources)) {
+      if (attr?.documentId === docId) {
+        delete client.fieldSources[fieldKey];
+      }
+    }
+  }
+
+  evaluateClientFundability(client);
+  saveClient(client);
+  recordAuditEvent({
+    workspaceId: client.workspaceId || DEFAULT_WORKSPACE_ID,
+    actorEmail: client.email,
+    actorRole: 'client_portal',
+    action: 'CLIENT_PORTAL_DOCUMENT_REMOVED',
+    resourceType: 'DOCUMENT',
+    resourceId: docId,
+    summary: `Client removed document "${target.fileName}" from self-service portal vault`,
+    ip: req.ip,
+  });
+
+  return res.json({
+    success: true,
+    data: {
+      removedFileName: target.fileName,
+      portal: buildClientPortalBundle(client),
+    },
+  });
 });

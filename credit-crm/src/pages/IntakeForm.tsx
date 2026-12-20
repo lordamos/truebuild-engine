@@ -27,11 +27,40 @@ import {
   Award,
   LogOut,
   Plus,
+  CreditCard,
+  Upload,
+  Check,
+  Sparkles,
+  Trash2,
+  ArrowRight,
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { DocumentAutoFillPanel } from '../components/DocumentAutoFillPanel';
 
 const API = '/api';
+
+function encodePortalUploadFile(file: File): Promise<{
+  fileName: string;
+  mimeType: string;
+  contentBase64: string;
+  sizeBytes: number;
+}> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const idx = result.indexOf(',');
+      resolve({
+        fileName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        contentBase64: idx >= 0 ? result.slice(idx + 1) : result,
+        sizeBytes: file.size,
+      });
+    };
+    reader.onerror = () => reject(new Error(`Unable to read "${file.name}".`));
+    reader.readAsDataURL(file);
+  });
+}
 
 type PortalTab =
   | 'overview'
@@ -72,8 +101,15 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
   const [stateCode, setStateCode] = useState('');
   const [zip, setZip] = useState('');
   const [companyName, setCompanyName] = useState('');
+  const [hasCompany, setHasCompany] = useState(false);
+  const [entityType, setEntityType] = useState('LLC');
+  const [formationState, setFormationState] = useState('');
   const [einInput, setEinInput] = useState('');
   const [reportText, setReportText] = useState('');
+  const [slotBusy, setSlotBusy] = useState<'CREDIT_REPORT' | 'GOVERNMENT_ID' | 'COMPANY_DOC' | 'ADDRESS_PROOF' | null>(null);
+  const [dragSlot, setDragSlot] = useState<'CREDIT_REPORT' | 'GOVERNMENT_ID' | 'COMPANY_DOC' | null>(null);
+  const [removingDocId, setRemovingDocId] = useState<string | null>(null);
+  const [licensePreviewUrl, setLicensePreviewUrl] = useState<string | null>(null);
 
   // Portal interactive states
   const [msgDraft, setMsgDraft] = useState('');
@@ -94,6 +130,18 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
     setStateCode(cl.state || '');
     setZip(cl.zip || '');
     setCompanyName(cl.companyName || '');
+    const inferredHasCompany =
+      cl.hasCompany !== undefined
+        ? Boolean(cl.hasCompany)
+        : Boolean(
+            cl.companyName ||
+              cl.businessType ||
+              cl.businessProfile?.entityType ||
+              (cl.einMasked && cl.einMasked !== 'Pending Upload')
+          );
+    setHasCompany(inferredHasCompany);
+    setEntityType(cl.businessProfile?.entityType || cl.businessType || 'LLC');
+    setFormationState(cl.businessProfile?.formationState || cl.state || '');
   };
 
   const loadPortal = async () => {
@@ -133,7 +181,8 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
   }, [token, authenticatedSession]);
 
   const submitIntake = async () => {
-    if (reportText.trim().length < 50) {
+    const canUseStoredReport = isSelfService && Boolean(portal?.client?.hasReportText);
+    if (reportText.trim().length < 50 && !canUseStoredReport) {
       setError('Please upload a credit report document or paste at least 50 characters of report text.');
       return;
     }
@@ -170,12 +219,12 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
     }
   };
 
-  const saveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const persistProfilePayload = async (override?: Partial<{ hasCompany: boolean }>) => {
     if (!isSelfService) return;
     setSavingProfile(true);
     setError('');
     setPortalNotice('');
+    const nextHasCompany = override?.hasCompany !== undefined ? override.hasCompany : hasCompany;
     try {
       const payload: Record<string, unknown> = {
         firstName,
@@ -185,9 +234,17 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
         city,
         state: stateCode,
         zip,
-        companyName,
+        hasCompany: nextHasCompany,
+        companyName: nextHasCompany ? companyName : '',
+        businessType: nextHasCompany ? entityType : '',
+        businessProfile: nextHasCompany
+          ? {
+              entityType,
+              ...(formationState.trim() ? { formationState: formationState.trim().toUpperCase().slice(0, 2) } : {}),
+            }
+          : {},
       };
-      if (einInput.trim()) payload.ein = einInput.trim();
+      if (nextHasCompany && einInput.trim()) payload.ein = einInput.trim();
       const res = await fetch(`${API}/portal/profile`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -201,9 +258,127 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
       setPortal(json.data);
       syncFormFieldsFromPortal(json.data);
       setEinInput('');
-      setPortalNotice('Profile, business entity & EIN saved cleanly.');
+      setPortalNotice(
+        nextHasCompany
+          ? 'Profile, company entity & EIN saved cleanly.'
+          : 'Personal profile saved cleanly (company info marked not applicable).'
+      );
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  const saveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await persistProfilePayload();
+  };
+
+  const handleGuidedSlotUpload = async (
+    slot: 'CREDIT_REPORT' | 'GOVERNMENT_ID' | 'COMPANY_DOC' | 'ADDRESS_PROOF',
+    fileList: FileList | null
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    if (files.some((f) => f.size === 0 || f.size > 15 * 1024 * 1024)) {
+      setError('Each uploaded file must be non-empty and under 15 MB.');
+      return;
+    }
+    if (slot === 'GOVERNMENT_ID' && files[0]?.type?.startsWith('image/')) {
+      setLicensePreviewUrl(URL.createObjectURL(files[0]));
+    }
+    const categoryHint =
+      slot === 'CREDIT_REPORT'
+        ? 'CREDIT_REPORT'
+        : slot === 'GOVERNMENT_ID'
+        ? 'GOVERNMENT_ID'
+        : slot === 'ADDRESS_PROOF'
+        ? 'UTILITY_OR_ADDRESS'
+        : 'BUSINESS_FORMATION';
+
+    setSlotBusy(slot);
+    setError('');
+    setPortalNotice('');
+    try {
+      const encoded = await Promise.all(
+        files.map(async (f) => ({
+          ...(await encodePortalUploadFile(f)),
+          categoryHint,
+        }))
+      );
+
+      if (isSelfService) {
+        const res = await fetch(`${API}/portal/documents/extract`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ files: encoded, autoApply: true }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          setError(json?.error || `Failed to upload ${slot.toLowerCase().replace('_', ' ')}.`);
+          return;
+        }
+        if (json.data?.portal) {
+          setPortal(json.data.portal);
+          syncFormFieldsFromPortal(json.data.portal);
+        }
+        if (slot === 'COMPANY_DOC') setHasCompany(true);
+        const updatedList: string[] = json.data?.updatedFields || [];
+        const rejectedList: string[] = json.data?.rejectedFields || [];
+        const labelMap = {
+          CREDIT_REPORT: 'Credit Report',
+          GOVERNMENT_ID: "Driver's License / ID",
+          COMPANY_DOC: 'Company Document',
+          ADDRESS_PROOF: 'Address Verification Document',
+        };
+        setPortalNotice(
+          `${labelMap[slot]} uploaded & encrypted (${files.map((f) => f.name).join(', ')})${
+            updatedList.length > 0 ? ` — auto-filled ${updatedList.length} field(s)` : ''
+          }.${rejectedList.length > 0 ? ` Blocked: ${rejectedList.join('; ')}` : ''}`
+        );
+      } else if (token) {
+        const res = await fetch(`${API}/clients/intake/${token}/extract-document`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ files: encoded }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          setError(json?.error || 'Could not process document upload.');
+          return;
+        }
+        const d = json.data || {};
+        if (d.firstName && !firstName) setFirstName(d.firstName);
+        if (d.lastName && !lastName) setLastName(d.lastName);
+        if (d.reportText) setReportText(d.reportText);
+        setPortalNotice(`Read ${files.map((f) => f.name).join(', ')} — review extracted fields below and click Submit Credit File Securely.`);
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Document upload failed.');
+    } finally {
+      setSlotBusy(null);
+      setDragSlot(null);
+    }
+  };
+
+  const handleRemovePortalDoc = async (docId: string) => {
+    if (!isSelfService) return;
+    setRemovingDocId(docId);
+    setError('');
+    setPortalNotice('');
+    try {
+      const res = await fetch(`${API}/portal/documents/${docId}`, { method: 'DELETE' });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setError(json?.error || 'Unable to remove document.');
+        return;
+      }
+      if (json.data?.portal) {
+        setPortal(json.data.portal);
+        syncFormFieldsFromPortal(json.data.portal);
+      }
+      setPortalNotice(`Removed "${json.data?.removedFileName || 'document'}" from your vault.`);
+    } finally {
+      setRemovingDocId(null);
     }
   };
 
@@ -370,6 +545,62 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
           </div>
         </div>
 
+        {/* Client Onboarding & Readiness Bar */}
+        {portal?.readiness && (
+          <div className="rounded-2xl bg-[#141418] border border-white/[0.08] p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-[#D4AF67]">
+                  <span>File Intake Readiness</span>
+                  <span className="px-2 py-0.5 rounded bg-white/[0.06] text-[#F4F4F5]">
+                    {portal.readiness.completedCount}/{portal.readiness.totalCount} Steps Complete ({portal.readiness.percent}%)
+                  </span>
+                  {portal.readiness.estimatedUpsidePoints > 0 && (
+                    <span className="px-2 py-0.5 rounded bg-[#10B981]/15 border border-[#10B981]/30 text-[#10B981]">
+                      Up to +{portal.readiness.estimatedUpsidePoints} pts Potential
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-zinc-400">
+                  {portal.readiness.percent === 100
+                    ? 'All required credit, identity, and entity checks complete — your TrueBuild advisor has live visibility.'
+                    : `Next recommended step: ${portal.readiness.nextStep?.label}`}
+                </p>
+              </div>
+              {portal.readiness.nextStep && (
+                <button
+                  type="button"
+                  onClick={() => setTab(portal.readiness.nextStep.targetTab)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D4AF67]/15 hover:bg-[#D4AF67] text-[#D4AF67] hover:text-[#09090B] border border-[#D4AF67]/35 text-xs font-semibold transition-colors"
+                >
+                  <span>{portal.readiness.nextStep.ctaLabel}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="h-2 w-full rounded-full bg-[#09090B] border border-white/[0.06] overflow-hidden">
+              <div
+                className={`h-full transition-all duration-500 ${
+                  portal.readiness.percent >= 100 ? 'bg-[#10B981]' : 'bg-[#D4AF67]'
+                }`}
+                style={{ width: `${Math.max(6, portal.readiness.percent)}%` }}
+              />
+            </div>
+            {portal.readiness.warnings?.length > 0 && (
+              <div className="flex flex-wrap gap-2 pt-0.5">
+                {portal.readiness.warnings.slice(0, 3).map((w: string, idx: number) => (
+                  <span
+                    key={idx}
+                    className="text-[11px] px-2.5 py-1 rounded-md bg-amber-500/10 border border-amber-500/25 text-amber-200"
+                  >
+                    {w}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Portal Tab Navigation */}
         <div className="flex flex-wrap gap-2">
           {navTabs.map((t) => {
@@ -481,9 +712,416 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
           </div>
         )}
 
-        {/* TAB 2: Document Uploads & Credit File Intake */}
-        {tab === 'documents' && (
-          <div className="rounded-2xl bg-[#141418] border border-white/[0.08] p-6 space-y-5">
+        {/* TAB 2: Guided Credit Report, License & Company Upload + AI Auto-Fill */}
+        {tab === 'documents' && (() => {
+          const docsList: any[] = portal?.documents || [];
+          const creditReportDocs = docsList.filter((d) => String(d.category || '').toUpperCase() === 'CREDIT_REPORT');
+          const licenseDocs = docsList.filter((d) => String(d.category || '').toUpperCase() === 'GOVERNMENT_ID');
+          const companyDocs = docsList.filter((d) =>
+            ['IRS_EIN_LETTER', 'BUSINESS_FORMATION', 'BANK_STATEMENT'].includes(String(d.category || '').toUpperCase())
+          );
+
+          return (
+          <div className="rounded-2xl bg-[#141418] border border-white/[0.08] p-6 space-y-6">
+            {/* Guided 3-Area Client Upload Cards */}
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-[#D4AF67]">
+                <Sparkles className="w-4 h-4" />
+                <span>Step-by-Step Secure Upload Center</span>
+              </div>
+              <p className="text-xs text-zinc-400">
+                Upload your Credit Report and Driver&apos;s License / Photo ID below. If you operate a business or LLC, enable Company Info to add your entity &amp; EIN documents.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {/* Slot 1: Tri-Bureau Credit Report */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragSlot('CREDIT_REPORT');
+                }}
+                onDragLeave={() => setDragSlot((prev) => (prev === 'CREDIT_REPORT' ? null : prev))}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragSlot(null);
+                  void handleGuidedSlotUpload('CREDIT_REPORT', e.dataTransfer.files);
+                }}
+                className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-colors ${
+                  dragSlot === 'CREDIT_REPORT'
+                    ? 'bg-[#D4AF67]/10 border-[#D4AF67]'
+                    : creditReportDocs.length > 0
+                    ? 'bg-[#10B981]/[0.07] border-[#10B981]/35'
+                    : 'bg-[#09090B] border-white/[0.1]'
+                }`}
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F4F4F5]">
+                      <CreditCard className="w-4 h-4 text-[#D4AF67]" />
+                      1. Credit Report
+                    </span>
+                    <span
+                      className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border ${
+                        creditReportDocs.length > 0
+                          ? 'bg-[#10B981]/15 border-[#10B981]/35 text-[#10B981]'
+                          : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                      }`}
+                    >
+                      {creditReportDocs.length > 0 ? 'Uploaded ✓' : 'Required'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-400 leading-relaxed">
+                    Drag &amp; drop or browse PDF, HTML, or TXT from Experian, Equifax, TransUnion, IdentityIQ, or SmartCredit.
+                  </p>
+                  {(c.currentScores?.equifax || c.currentScores?.experian || c.currentScores?.transunion || c.negativeItemsCount > 0) && (
+                    <div className="grid grid-cols-3 gap-1.5 pt-1 text-[10px] font-mono">
+                      <div className="rounded bg-[#141418] border border-white/[0.08] px-2 py-1 text-center">
+                        <div className="text-zinc-500">EQ</div>
+                        <div className="text-[#F4F4F5] font-bold">{c.currentScores?.equifax ?? '—'}</div>
+                      </div>
+                      <div className="rounded bg-[#141418] border border-white/[0.08] px-2 py-1 text-center">
+                        <div className="text-zinc-500">EX</div>
+                        <div className="text-[#F4F4F5] font-bold">{c.currentScores?.experian ?? '—'}</div>
+                      </div>
+                      <div className="rounded bg-[#141418] border border-white/[0.08] px-2 py-1 text-center">
+                        <div className="text-zinc-500">TU</div>
+                        <div className="text-[#F4F4F5] font-bold">{c.currentScores?.transunion ?? '—'}</div>
+                      </div>
+                    </div>
+                  )}
+                  {creditReportDocs.length > 0 && (
+                    <div className="text-[11px] font-mono text-[#10B981] truncate">
+                      {creditReportDocs.map((d) => d.fileName).join(', ')}
+                    </div>
+                  )}
+                </div>
+                <div className="space-y-2">
+                  <label className="w-full cursor-pointer inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-[#D4AF67] hover:bg-[#E5C47C] text-[#09090B] font-semibold text-xs transition-colors">
+                    {slotBusy === 'CREDIT_REPORT' ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {slotBusy === 'CREDIT_REPORT'
+                        ? 'Extracting Report...'
+                        : creditReportDocs.length > 0
+                        ? 'Upload New Report'
+                        : 'Upload Credit Report'}
+                    </span>
+                    <input
+                      id="portal-upload-credit-report"
+                      type="file"
+                      className="sr-only"
+                      accept=".pdf,.html,.htm,.txt,.csv,.docx,.png,.jpg,.jpeg,.webp"
+                      disabled={slotBusy !== null}
+                      onChange={(e) => {
+                        void handleGuidedSlotUpload('CREDIT_REPORT', e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {isSelfService && (c.hasReportText || creditReportDocs.length > 0 || reportText.trim().length >= 50) && (
+                    <button
+                      id="portal-run-ai-audit"
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => void submitIntake()}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#10B981]/15 hover:bg-[#10B981] text-[#10B981] hover:text-[#09090B] border border-[#10B981]/35 font-semibold text-[11px] transition-colors"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{submitting ? 'Running 8-Agent Audit...' : 'Run Instant AI Credit Audit'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Slot 2: Driver's License / Government ID */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragSlot('GOVERNMENT_ID');
+                }}
+                onDragLeave={() => setDragSlot((prev) => (prev === 'GOVERNMENT_ID' ? null : prev))}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragSlot(null);
+                  void handleGuidedSlotUpload('GOVERNMENT_ID', e.dataTransfer.files);
+                }}
+                className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-colors ${
+                  dragSlot === 'GOVERNMENT_ID'
+                    ? 'bg-[#D4AF67]/10 border-[#D4AF67]'
+                    : licenseDocs.length > 0
+                    ? 'bg-[#10B981]/[0.07] border-[#10B981]/35'
+                    : 'bg-[#09090B] border-white/[0.1]'
+                }`}
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F4F4F5]">
+                      <User className="w-4 h-4 text-[#D4AF67]" />
+                      2. Driver&apos;s License / ID
+                    </span>
+                    <span
+                      className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border ${
+                        licenseDocs.length > 0
+                          ? 'bg-[#10B981]/15 border-[#10B981]/35 text-[#10B981]'
+                          : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                      }`}
+                    >
+                      {licenseDocs.length > 0 ? 'Uploaded ✓' : 'Required'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-400 leading-relaxed">
+                    Drag &amp; drop or select front/back photo (`JPG`, `PNG`, `WEBP`) or PDF of your state Driver&apos;s License or Passport.
+                  </p>
+                  {licensePreviewUrl && (
+                    <img
+                      src={licensePreviewUrl}
+                      alt="Uploaded license preview"
+                      className="h-14 w-auto rounded border border-white/15 object-cover"
+                    />
+                  )}
+                  {licenseDocs.length > 0 && (
+                    <div className="text-[11px] font-mono text-[#10B981] truncate">
+                      {licenseDocs.map((d) => d.fileName).join(', ')}
+                    </div>
+                  )}
+                </div>
+                <div className="space-y-2">
+                  <label className="w-full cursor-pointer inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-[#D4AF67]/15 hover:bg-[#D4AF67] text-[#D4AF67] hover:text-[#09090B] border border-[#D4AF67]/40 font-semibold text-xs transition-colors">
+                    {slotBusy === 'GOVERNMENT_ID' ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {slotBusy === 'GOVERNMENT_ID'
+                        ? 'Encrypting ID...'
+                        : licenseDocs.length > 0
+                        ? 'Upload Another ID / Back'
+                        : "Upload Driver's License / ID"}
+                    </span>
+                    <input
+                      id="portal-upload-license"
+                      type="file"
+                      multiple
+                      className="sr-only"
+                      accept=".png,.jpg,.jpeg,.webp,.pdf"
+                      disabled={slotBusy !== null}
+                      onChange={(e) => {
+                        void handleGuidedSlotUpload('GOVERNMENT_ID', e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  <label className="w-full cursor-pointer inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/[0.1] bg-[#141418] hover:border-[#D4AF67]/40 text-[11px] text-zinc-300 transition-colors">
+                    <Upload className="w-3 h-3 text-zinc-400" />
+                    <span>
+                      {slotBusy === 'ADDRESS_PROOF' ? 'Uploading Proof...' : '+ Optional Proof of Address (Utility Bill)'}
+                    </span>
+                    <input
+                      id="portal-upload-address-proof"
+                      type="file"
+                      className="sr-only"
+                      accept=".pdf,.png,.jpg,.jpeg,.webp,.txt"
+                      disabled={slotBusy !== null}
+                      onChange={(e) => {
+                        void handleGuidedSlotUpload('ADDRESS_PROOF', e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Slot 3: Company Info & Docs (If Applicable) */}
+              <div
+                onDragOver={(e) => {
+                  if (!hasCompany) return;
+                  e.preventDefault();
+                  setDragSlot('COMPANY_DOC');
+                }}
+                onDragLeave={() => setDragSlot((prev) => (prev === 'COMPANY_DOC' ? null : prev))}
+                onDrop={(e) => {
+                  if (!hasCompany) return;
+                  e.preventDefault();
+                  setDragSlot(null);
+                  void handleGuidedSlotUpload('COMPANY_DOC', e.dataTransfer.files);
+                }}
+                className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-colors ${
+                  dragSlot === 'COMPANY_DOC'
+                    ? 'bg-[#D4AF67]/10 border-[#D4AF67]'
+                    : hasCompany
+                    ? companyDocs.length > 0 || companyName
+                      ? 'bg-[#10B981]/[0.07] border-[#10B981]/35'
+                      : 'bg-[#09090B] border-[#D4AF67]/35'
+                    : 'bg-[#09090B]/70 border-white/[0.08]'
+                }`}
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F4F4F5]">
+                      <Building2 className="w-4 h-4 text-[#D4AF67]" />
+                      3. Company Info
+                    </span>
+                    <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded border border-white/[0.12] text-zinc-300">
+                      {hasCompany ? (companyDocs.length > 0 || companyName ? 'Active ✓' : 'Applicable') : 'If Applicable'}
+                    </span>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer select-none">
+                    <input
+                      id="portal-has-company-toggle"
+                      type="checkbox"
+                      checked={hasCompany}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setHasCompany(checked);
+                        if (isSelfService) {
+                          void persistProfilePayload({ hasCompany: checked });
+                        }
+                      }}
+                      className="rounded border-white/25 bg-[#09090B] accent-[#D4AF67]"
+                    />
+                    <span>I have a Company / LLC (check if applicable)</span>
+                  </label>
+
+                  {hasCompany ? (
+                    <div className="space-y-2 pt-1">
+                      <input
+                        id="portal-quick-company"
+                        value={companyName}
+                        onChange={(e) => setCompanyName(e.target.value)}
+                        placeholder="Legal Company / LLC Name"
+                        className="w-full rounded-lg bg-[#141418] border border-white/[0.12] px-2.5 py-1.5 text-xs text-[#F4F4F5] placeholder-zinc-500 focus:outline-none focus:border-[#D4AF67]"
+                      />
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <select
+                          id="portal-quick-entity-type"
+                          value={entityType}
+                          onChange={(e) => setEntityType(e.target.value)}
+                          aria-label="Company Entity Type"
+                          className="rounded-lg bg-[#141418] border border-white/[0.12] px-2 py-1.5 text-xs text-[#F4F4F5] focus:outline-none focus:border-[#D4AF67]"
+                        >
+                          <option value="LLC">LLC</option>
+                          <option value="S-Corp">S-Corp</option>
+                          <option value="C-Corp">C-Corp</option>
+                          <option value="Sole Proprietor">Sole Prop</option>
+                          <option value="Partnership">Partnership</option>
+                        </select>
+                        <input
+                          id="portal-quick-state"
+                          maxLength={2}
+                          value={formationState}
+                          onChange={(e) => setFormationState(e.target.value.toUpperCase())}
+                          placeholder="State (FL)"
+                          aria-label="Formation State"
+                          className="rounded-lg bg-[#141418] border border-white/[0.12] px-2 py-1.5 text-xs uppercase text-[#F4F4F5] placeholder-zinc-500 focus:outline-none focus:border-[#D4AF67]"
+                        />
+                        <input
+                          id="portal-quick-ein"
+                          value={einInput}
+                          onChange={(e) => setEinInput(e.target.value)}
+                          placeholder={c.einMasked && c.einMasked !== 'Pending Upload' ? c.einMasked : 'EIN XX-XXXXXXX'}
+                          className="rounded-lg bg-[#141418] border border-white/[0.12] px-2 py-1.5 text-xs text-[#F4F4F5] placeholder-zinc-500 focus:outline-none focus:border-[#D4AF67]"
+                        />
+                      </div>
+                      {c.fundability?.score !== undefined && (
+                        <div className="text-[10px] font-mono text-[#D4AF67]">
+                          Funding Readiness: {c.fundability.score}/100 ({c.fundability.tier || 'Building'})
+                        </div>
+                      )}
+                      {companyDocs.length > 0 && (
+                        <div className="text-[11px] font-mono text-[#10B981] truncate">
+                          {companyDocs.map((d) => d.fileName).join(', ')}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-zinc-500 leading-relaxed">
+                      Personal credit only — skip unless you are building corporate credit or disputing business items.
+                    </p>
+                  )}
+                </div>
+
+                {hasCompany && (
+                  <div className="flex flex-wrap gap-2">
+                    <label className="flex-1 cursor-pointer inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-[#D4AF67]/15 hover:bg-[#D4AF67] text-[#D4AF67] hover:text-[#09090B] border border-[#D4AF67]/40 font-semibold text-[11px] transition-colors">
+                      {slotBusy === 'COMPANY_DOC' ? (
+                        <RefreshCw className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Upload className="w-3 h-3" />
+                      )}
+                      <span>{slotBusy === 'COMPANY_DOC' ? 'Uploading...' : 'Upload EIN / LLC'}</span>
+                      <input
+                        id="portal-upload-company-doc"
+                        type="file"
+                        multiple
+                        className="sr-only"
+                        accept=".pdf,.png,.jpg,.jpeg,.webp,.docx,.txt,.html"
+                        disabled={slotBusy !== null}
+                        onChange={(e) => {
+                          void handleGuidedSlotUpload('COMPANY_DOC', e.target.files);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    {isSelfService && (
+                      <button
+                        id="portal-quick-save-company"
+                        type="button"
+                        disabled={savingProfile}
+                        onClick={() => void persistProfilePayload({ hasCompany: true })}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-[#10B981] hover:bg-emerald-400 text-[#09090B] font-semibold text-[11px] transition-colors"
+                      >
+                        <Check className="w-3 h-3" />
+                        <span>{savingProfile ? 'Saving...' : 'Save Info'}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {isSelfService && docsList.length > 0 && (
+              <div id="portal-document-vault" className="rounded-xl bg-[#09090B] border border-white/[0.08] p-4 space-y-2.5">
+                <div className="flex items-center justify-between text-xs font-mono uppercase tracking-wider text-zinc-400">
+                  <span>Your Encrypted Upload Vault ({docsList.length})</span>
+                  <span className="text-[#10B981]">AES-256 Protected</span>
+                </div>
+                <div className="divide-y divide-white/[0.06]">
+                  {docsList.map((doc: any) => (
+                    <div
+                      key={doc.id}
+                      data-doc-name={doc.fileName}
+                      className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="px-2 py-0.5 rounded bg-white/[0.06] border border-white/[0.1] font-mono text-[10px] text-[#D4AF67] shrink-0">
+                          {String(doc.category || 'DOC').replace(/_/g, ' ')}
+                        </span>
+                        <span className="font-medium text-[#F4F4F5] truncate">{doc.fileName}</span>
+                        <span className="text-[10px] font-mono text-zinc-500 shrink-0">
+                          {doc.reviewStatus || 'NEEDS_REVIEW'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={removingDocId === doc.id}
+                        onClick={() => void handleRemovePortalDoc(doc.id)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-white/[0.08] hover:border-rose-500/40 text-[11px] text-zinc-400 hover:text-rose-300 transition-colors"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{removingDocId === doc.id ? 'Removing...' : 'Remove'}</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {portal?.checklist?.length > 0 && (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
                 {portal.checklist.map((item: any) => (
@@ -492,11 +1130,15 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                     className={`rounded-lg border p-3 text-xs flex items-center justify-between gap-2 ${
                       item.present
                         ? 'bg-[#10B981]/10 border-[#10B981]/30 text-[#10B981]'
+                        : !item.required
+                        ? 'bg-[#09090B]/60 border-white/[0.06] text-zinc-500'
                         : 'bg-[#09090B] border-white/[0.08] text-zinc-300'
                     }`}
                   >
                     <span className="truncate">{item.label}</span>
-                    <span className="text-[10px] font-mono uppercase">{item.status}</span>
+                    <span className="text-[10px] font-mono uppercase">
+                      {item.present ? item.status : item.required ? 'REQUIRED' : 'OPTIONAL'}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -542,7 +1184,8 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
               </button>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* TAB 3: Self-Service Identity, Business Entity & EIN Profile */}
         {tab === 'profile' && isSelfService && (
@@ -564,21 +1207,46 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                 <label className="block text-xs font-mono text-zinc-400 mb-1">Phone</label>
                 <input value={phone} onChange={(e) => setPhone(e.target.value)} className={inputCls} />
               </div>
-              <div>
-                <label className="block text-xs font-mono text-zinc-400 mb-1">Company / LLC Name</label>
-                <input value={companyName} onChange={(e) => setCompanyName(e.target.value)} className={inputCls} />
-              </div>
-              <div>
-                <label className="block text-xs font-mono text-zinc-400 mb-1">
-                  Federal EIN (Current: {c.einMasked || 'Pending'})
+              <div className="flex items-end pb-2">
+                <label className="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={hasCompany}
+                    onChange={(e) => setHasCompany(e.target.checked)}
+                    className="rounded border-white/25 bg-[#09090B] accent-[#D4AF67]"
+                  />
+                  <span>Company / Business Entity applies to my file</span>
                 </label>
-                <input
-                  value={einInput}
-                  onChange={(e) => setEinInput(e.target.value)}
-                  placeholder="Enter new 9-digit EIN (XX-XXXXXXX)"
-                  className={inputCls}
-                />
               </div>
+              {hasCompany && (
+                <>
+                  <div>
+                    <label className="block text-xs font-mono text-zinc-400 mb-1">Company / LLC Name</label>
+                    <input value={companyName} onChange={(e) => setCompanyName(e.target.value)} className={inputCls} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-mono text-zinc-400 mb-1">Entity Type</label>
+                    <select value={entityType} onChange={(e) => setEntityType(e.target.value)} className={inputCls}>
+                      <option value="LLC">LLC</option>
+                      <option value="S-Corp">S-Corp</option>
+                      <option value="C-Corp">C-Corp</option>
+                      <option value="Sole Proprietor">Sole Proprietor</option>
+                      <option value="Partnership">Partnership</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-mono text-zinc-400 mb-1">
+                      Federal EIN (Current: {c.einMasked || 'Pending'})
+                    </label>
+                    <input
+                      value={einInput}
+                      onChange={(e) => setEinInput(e.target.value)}
+                      placeholder="Enter new 9-digit EIN (XX-XXXXXXX)"
+                      className={inputCls}
+                    />
+                  </div>
+                </>
+              )}
               <div>
                 <label className="block text-xs font-mono text-zinc-400 mb-1">Street Address</label>
                 <input value={address} onChange={(e) => setAddress(e.target.value)} className={inputCls} />

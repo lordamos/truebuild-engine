@@ -27,16 +27,37 @@ export const CORE_DOCUMENT_CHECKLIST: ReadonlyArray<{
   label: string;
   required: boolean;
 }> = [
-  { key: 'IRS_EIN_LETTER', label: 'IRS EIN Confirmation (CP 575 / 147C)', required: true },
   { key: 'CREDIT_REPORT', label: 'Tri-Bureau Credit Report (PDF / HTML / TXT)', required: true },
-  { key: 'GOVERNMENT_ID', label: 'Government-Issued Photo ID', required: true },
-  { key: 'BUSINESS_FORMATION', label: 'LLC Articles / SOS Good Standing', required: true },
-  { key: 'BANK_STATEMENT', label: 'Business Bank Statements (3 Months)', required: false },
+  { key: 'GOVERNMENT_ID', label: "Driver's License / Government Photo ID", required: true },
+  { key: 'IRS_EIN_LETTER', label: 'IRS EIN Confirmation (CP 575 / 147C — If Applicable)', required: true },
+  { key: 'BUSINESS_FORMATION', label: 'Company Articles / SOS Filing (If Applicable)', required: true },
+  { key: 'BANK_STATEMENT', label: 'Business Bank Statements (If Applicable)', required: false },
   { key: 'UTILITY_OR_ADDRESS', label: 'Utility Bill / Proof of Address', required: false },
 ];
 
-export function computeMissingDocumentChecklist(client?: Pick<Client, 'documents' | 'ein' | 'creditProfile'> | null): MissingDocumentChecklistItem[] {
+export function computeMissingDocumentChecklist(
+  client?: Pick<
+    Client,
+    'documents' | 'ein' | 'creditProfile' | 'companyName' | 'businessProfile' | 'businessType' | 'hasCompany' | 'plan'
+  > | null
+): MissingDocumentChecklistItem[] {
   const docs = (client?.documents || []).filter((d) => !d.archived);
+  const companyApplicable =
+    client?.hasCompany === true ||
+    Boolean(
+      client?.hasCompany !== false &&
+        (client?.companyName?.trim() ||
+          client?.ein?.trim() ||
+          client?.businessType?.trim() ||
+          client?.businessProfile?.entityType ||
+          client?.plan === 'B' ||
+          docs.some((d) =>
+            ['IRS_EIN_LETTER', 'BUSINESS_FORMATION', 'BANK_STATEMENT'].includes(
+              String(d.category || '').toUpperCase()
+            )
+          ))
+    );
+
   return CORE_DOCUMENT_CHECKLIST.map((spec) => {
     const matches = docs.filter((d) => {
       const cat = String(d.category || '').toUpperCase();
@@ -51,6 +72,7 @@ export function computeMissingDocumentChecklist(client?: Pick<Client, 'documents
       return false;
     });
 
+    const isCompanyDoc = spec.key === 'IRS_EIN_LETTER' || spec.key === 'BUSINESS_FORMATION';
     const present = matches.length > 0;
     let status: MissingDocumentChecklistItem['status'] = 'MISSING';
     if (present) {
@@ -59,7 +81,7 @@ export function computeMissingDocumentChecklist(client?: Pick<Client, 'documents
     return {
       key: spec.key,
       label: spec.label,
-      required: spec.required,
+      required: isCompanyDoc ? companyApplicable : spec.required,
       present,
       status,
       documentIds: matches.map((m) => m.id),

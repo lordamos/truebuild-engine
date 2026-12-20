@@ -115,18 +115,34 @@ export function LoginGate({ onSuccess, onClientSuccess, initialMode = 'staff' }:
       />
 
       <div className="relative z-10 w-full max-w-6xl grid lg:grid-cols-2 rounded-3xl overflow-hidden border border-white/[0.12] bg-[#141418] shadow-lux-lg">
-        <section className="hidden lg:flex flex-col justify-between p-12 xl:p-16 border-r border-white/[0.08] login-brand-panel">
+        <section className="hidden lg:flex flex-col justify-between p-10 xl:p-14 border-r border-white/[0.08] login-brand-panel">
           <div>
             <div className="text-sm tracking-wide text-[#E5C47C] font-semibold">Sumthin3lse Global Solutions</div>
-            <h2 className="font-display text-6xl leading-[0.98] mt-16 max-w-md text-[#F4F4F5]">Credit operations.<br />In focus.</h2>
-            <p className="text-base text-zinc-300 mt-6 max-w-sm leading-relaxed">A private TrueBuild 2.0 workspace for client records, document intelligence, AI copilot forensics, and dispute management.</p>
+            {portalMode === 'client' ? (
+              <>
+                <h2 className="font-display text-5xl xl:text-6xl leading-[0.98] mt-12 max-w-md text-[#F4F4F5]">Your credit file.<br />Accelerated.</h2>
+                <p className="text-base text-zinc-300 mt-5 max-w-sm leading-relaxed">Sign in or register to upload your Credit Report, Driver&apos;s License, and optional Company Info inside one encrypted client vault.</p>
+              </>
+            ) : (
+              <>
+                <h2 className="font-display text-6xl leading-[0.98] mt-12 max-w-md text-[#F4F4F5]">Credit operations.<br />In focus.</h2>
+                <p className="text-base text-zinc-300 mt-5 max-w-sm leading-relaxed">A private TrueBuild 2.0 workspace for client records, document intelligence, AI copilot forensics, and dispute management.</p>
+              </>
+            )}
           </div>
-          <div className="space-y-4 mt-12">
-            {[
-              { icon: FileText, label: 'Client documents', detail: 'Encrypted intake, OCR extraction & conflict alerts' },
-              { icon: Activity, label: 'Credit operations', detail: 'Central command center & 9-stage dispute tracking' },
-              { icon: ShieldCheck, label: 'Restricted access', detail: 'RBAC staff permissions & TOTP MFA protection' },
-            ].map(({ icon: Icon, label, detail }) => (
+          <div className="space-y-4 mt-10">
+            {(portalMode === 'client'
+              ? [
+                  { icon: FileText, label: '1. Upload Credit Report', detail: 'Auto-extract Equifax, Experian & TransUnion scores & items' },
+                  { icon: UserPlus, label: "2. Driver's License & ID", detail: 'AES-256 encrypted identity verification for bureau disputes' },
+                  { icon: Activity, label: '3. Company Info (If Applicable)', detail: 'Optional LLC / EIN setup & Net-30 corporate credit builder' },
+                ]
+              : [
+                  { icon: FileText, label: 'Client documents', detail: 'Encrypted intake, OCR extraction & conflict alerts' },
+                  { icon: Activity, label: 'Credit operations', detail: 'Central command center & 9-stage dispute tracking' },
+                  { icon: ShieldCheck, label: 'Restricted access', detail: 'RBAC staff permissions & TOTP MFA protection' },
+                ]
+            ).map(({ icon: Icon, label, detail }) => (
               <div key={label} className="flex items-center gap-4 border-t border-white/[0.09] pt-4">
                 <Icon className="w-5 h-5 text-[#D4AF67]" />
                 <div><div className="text-sm font-semibold text-[#F4F4F5]">{label}</div><div className="text-sm text-zinc-400">{detail}</div></div>
@@ -135,7 +151,7 @@ export function LoginGate({ onSuccess, onClientSuccess, initialMode = 'staff' }:
           </div>
         </section>
 
-        <div className="w-full max-w-xl mx-auto p-7 sm:p-10 lg:p-14 space-y-7">
+        <div className="w-full max-w-xl mx-auto p-6 sm:p-9 lg:p-11 space-y-5">
           <div className="flex items-center gap-3.5 pb-5 border-b border-white/[0.08]">
             <div className="w-10 h-10 rounded-lg border border-[#D4AF67]/45 bg-[#09090B] flex items-center justify-center shadow-lux-sm shrink-0">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -324,7 +340,7 @@ export function LoginGate({ onSuccess, onClientSuccess, initialMode = 'staff' }:
               {clientTab === 'register' ? 'Create Your Credit Account' : 'Client Portal Sign In'}
             </h1>
             <p className="text-sm text-zinc-300 leading-relaxed">
-              Upload your ID, EIN &amp; credit reports to auto-fill your profile, build corporate Net-30 credit &amp; track disputes.
+              Sign in or create an account to upload your Credit Report, Driver&apos;s License / ID, and Company Info (if applicable).
             </p>
           </div>
 
@@ -396,13 +412,13 @@ export function LoginGate({ onSuccess, onClientSuccess, initialMode = 'staff' }:
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label htmlFor="client-reg-company" className="block text-xs font-medium text-zinc-300 mb-1.5">Business / LLC Name (Optional)</label>
+                    <label htmlFor="client-reg-company" className="block text-xs font-medium text-zinc-300 mb-1.5">Company / LLC Name (If Applicable)</label>
                     <input
                       id="client-reg-company"
                       type="text"
                       value={cCompanyName}
                       onChange={(e) => setCCompanyName(e.target.value)}
-                      placeholder="Horizon Logistics LLC"
+                      placeholder="Optional — leave blank if personal"
                       className="w-full rounded-xl bg-[#09090B] border border-white/[0.16] focus:border-[#D4AF67] px-3.5 py-2.5 text-sm text-[#F4F4F5] outline-none"
                     />
                   </div>
@@ -414,8 +430,8 @@ export function LoginGate({ onSuccess, onClientSuccess, initialMode = 'staff' }:
                       onChange={(e) => setCPlan(e.target.value as 'A' | 'B')}
                       className="w-full rounded-xl bg-[#09090B] border border-white/[0.16] focus:border-[#D4AF67] px-3 py-2.5 text-sm text-[#F4F4F5] outline-none"
                     >
-                      <option value="B">Credit Building &amp; Funding ($1,500)</option>
-                      <option value="A">Credit Restoration Only ($1,000)</option>
+                      <option value="B">Funding + Credit ($1,500)</option>
+                      <option value="A">Credit Repair ($1,000)</option>
                     </select>
                   </div>
                 </div>
@@ -459,6 +475,22 @@ export function LoginGate({ onSuccess, onClientSuccess, initialMode = 'staff' }:
                   {cShowPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+              {clientTab === 'register' && cPassword.length > 0 && (() => {
+                const strong = cPassword.length >= 10 && /[A-Z]/.test(cPassword) && /\d/.test(cPassword);
+                const fair = cPassword.length >= 8;
+                return (
+                  <div className="mt-1.5 flex items-center justify-between text-[10px] font-mono">
+                    <div className="flex gap-1 flex-1 max-w-[140px]">
+                      <span className={`h-1 flex-1 rounded ${cPassword.length >= 4 ? 'bg-[#D4AF67]' : 'bg-white/10'}`} />
+                      <span className={`h-1 flex-1 rounded ${fair ? 'bg-[#D4AF67]' : 'bg-white/10'}`} />
+                      <span className={`h-1 flex-1 rounded ${strong ? 'bg-[#10B981]' : 'bg-white/10'}`} />
+                    </div>
+                    <span className={strong ? 'text-[#10B981]' : fair ? 'text-[#D4AF67]' : 'text-amber-300'}>
+                      {strong ? 'Strong password' : fair ? 'Good — add caps/number' : 'Min 8 characters required'}
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
 
             <button

@@ -3,6 +3,7 @@ import type { Client } from '../../shared/types/credit.js';
 import {
   extractDocumentAutoFill,
   mergeDocumentAutoFills,
+  normalizeDocumentCategoryHint,
   type UploadFileInput,
 } from '../core/documentExtractor.js';
 import { enrichAutoFillBatch } from '../core/documentIntelligence.js';
@@ -17,6 +18,7 @@ export function normalizeUploadInputs(body: any): UploadFileInput[] {
       contentBase64: typeof f?.contentBase64 === 'string' ? f.contentBase64 : undefined,
       rawText: typeof f?.rawText === 'string' ? f.rawText : undefined,
       sizeBytes: typeof f?.sizeBytes === 'number' ? f.sizeBytes : undefined,
+      categoryHint: normalizeDocumentCategoryHint(f?.categoryHint),
     }));
   }
 
@@ -28,6 +30,7 @@ export function normalizeUploadInputs(body: any): UploadFileInput[] {
         contentBase64: typeof body.contentBase64 === 'string' ? body.contentBase64 : undefined,
         rawText: typeof body.rawText === 'string' ? body.rawText : undefined,
         sizeBytes: typeof body.sizeBytes === 'number' ? body.sizeBytes : undefined,
+        categoryHint: normalizeDocumentCategoryHint(body.categoryHint),
       },
     ];
   }

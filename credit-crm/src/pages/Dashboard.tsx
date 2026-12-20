@@ -924,6 +924,16 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
+                            {c.selfRegistered && (
+                              <span className="text-[9px] font-mono font-semibold text-sky-300 bg-sky-500/10 px-1.5 py-0.5 rounded border border-sky-500/25">
+                                PORTAL
+                              </span>
+                            )}
+                            {(c.documents?.length ?? 0) > 0 && (
+                              <span className="text-[9px] font-mono font-semibold text-zinc-300 bg-white/[0.06] px-1.5 py-0.5 rounded border border-white/[0.1]">
+                                {c.documents!.length} doc{c.documents!.length === 1 ? '' : 's'}
+                              </span>
+                            )}
                             {c.agentOutputs?.['BIZ_FUNDING_READINESS']?.verdict === 'READY' && (
                               <span className="text-[9px] font-mono font-semibold text-emerald-300 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/25">
                                 5P: READY
@@ -998,11 +1008,21 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
                 className="w-full text-left rounded-xl p-4 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 group bg-surface-subtle hover:bg-surface-elevated border border-white/[0.07] hover:border-[#D4AF6A]/45"
               >
                 <div className="flex-1 min-w-0 w-full break-words">
-                  <div className="font-semibold text-sm text-white group-hover:text-[#E4C484] transition-colors">
-                    {c.firstName} {c.lastName}
-                    <span className="text-lux-secondary font-normal text-xs ml-2">
+                  <div className="font-semibold text-sm text-white group-hover:text-[#E4C484] transition-colors flex flex-wrap items-center gap-2">
+                    <span>{c.firstName} {c.lastName}</span>
+                    <span className="text-lux-secondary font-normal text-xs">
                       · {c.companyName || 'Private Asset'}
                     </span>
+                    {c.selfRegistered && (
+                      <span className="text-[9px] font-mono font-semibold text-sky-300 bg-sky-500/10 px-1.5 py-0.5 rounded border border-sky-500/25">
+                        CLIENT PORTAL
+                      </span>
+                    )}
+                    {(c.documents?.length ?? 0) > 0 && (
+                      <span className="text-[9px] font-mono text-zinc-300 bg-white/[0.06] px-1.5 py-0.5 rounded border border-white/[0.1]">
+                        {c.documents!.length} doc{c.documents!.length === 1 ? '' : 's'}
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs text-lux-tertiary mt-0.5 font-mono">
                     {c.email || 'No email'} · {c.phone || 'No phone'}

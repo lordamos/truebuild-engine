@@ -235,4 +235,122 @@ Account: Capital One Auto Balance $12,300 Current`,
     });
     assert.equal(goodLogin.status, 200);
   });
+
+  it('supports personal-only clients (company info optional) and honors Driver License photo categoryHint', async () => {
+    const baseUrl = await setupIsolatedEnv();
+
+    const regRes = await fetch(`${baseUrl}/api/portal/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        firstName: 'Samira',
+        lastName: 'Patel',
+        email: 'samira.patel@example.com',
+        password: 'PersonalCredit!2026',
+        plan: 'A',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const regJson = await regRes.json();
+    const token: string = regJson.data.token;
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+
+    const meRes = await fetch(`${baseUrl}/api/portal/me`, { headers });
+    assert.equal(meRes.status, 200);
+    const meJson = await meRes.json();
+    assert.equal(meJson.data.client.hasCompany, false);
+    assert.ok(typeof meJson.data.readiness?.percent === 'number');
+    assert.ok(meJson.data.readiness.percent < 100);
+    assert.ok(meJson.data.readiness.warnings.length >= 1);
+    const einChecklistItem = meJson.data.checklist.find((i: any) => i.key === 'IRS_EIN_LETTER');
+    assert.equal(einChecklistItem?.required, false);
+
+    // Upload a mobile photo of a Driver's License with categoryHint: 'GOVERNMENT_ID'
+    const fakePng = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]).toString('base64');
+    const idUploadRes = await fetch(`${baseUrl}/api/portal/documents/extract`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        autoApply: true,
+        files: [
+          {
+            fileName: 'IMG_4821.png',
+            mimeType: 'image/png',
+            contentBase64: fakePng,
+            categoryHint: 'GOVERNMENT_ID',
+          },
+        ],
+      }),
+    });
+    assert.equal(idUploadRes.status, 200);
+    const idJson = await idUploadRes.json();
+    assert.equal(idJson.data.files[0].category, 'GOVERNMENT_ID');
+    const uploadedDocId: string = idJson.data.files[0].id;
+    const govChecklist = idJson.data.portal.checklist.find((i: any) => i.key === 'GOVERNMENT_ID');
+    assert.equal(govChecklist?.present, true);
+
+    // Upload a Credit Report file via slot with autoApply: true and trigger audit without re-pasting text
+    const rptText = [
+      'TRI-BUREAU CREDIT SUMMARY',
+      'Experian Score: 642 | Equifax Score: 635 | TransUnion Score: 648',
+      'Account: Portfolio Recovery Associates Balance $1,850 Collection Past Due',
+    ].join('\n');
+    const rptUploadRes = await fetch(`${baseUrl}/api/portal/documents/extract`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        autoApply: true,
+        files: [
+          {
+            fileName: 'credit-summary.txt',
+            mimeType: 'text/plain',
+            contentBase64: Buffer.from(rptText, 'utf8').toString('base64'),
+            categoryHint: 'CREDIT_REPORT',
+          },
+        ],
+      }),
+    });
+    assert.equal(rptUploadRes.status, 200);
+    const rptJson = await rptUploadRes.json();
+    assert.equal(rptJson.data.portal.client.hasReportText, true);
+
+    const instantAuditRes = await fetch(`${baseUrl}/api/portal/submit-report`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(instantAuditRes.status, 200);
+    const instantAuditJson = await instantAuditRes.json();
+    assert.equal(instantAuditJson.data.portal.readiness.hasAiAudit, true);
+
+    // Remove the uploaded ID doc via DELETE /api/portal/documents/:docId and verify readiness reflects removal
+    const delDocRes = await fetch(`${baseUrl}/api/portal/documents/${uploadedDocId}`, {
+      method: 'DELETE',
+      headers,
+    });
+    assert.equal(delDocRes.status, 200);
+    const delDocJson = await delDocRes.json();
+    assert.equal(delDocJson.data.portal.readiness.hasLicense, false);
+
+    // Enable optional company info via PATCH /api/portal/profile and confirm EIN checklist updates
+    const compRes = await fetch(`${baseUrl}/api/portal/profile`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({
+        hasCompany: true,
+        companyName: 'Patel Consulting LLC',
+        businessType: 'LLC',
+        ein: '84-3910482',
+      }),
+    });
+    assert.equal(compRes.status, 200);
+    const compJson = await compRes.json();
+    assert.equal(compJson.data.client.hasCompany, true);
+    assert.equal(compJson.data.client.einMasked, '**-***0482');
+    const einRequiredAfter = compJson.data.checklist.find((i: any) => i.key === 'IRS_EIN_LETTER');
+    assert.equal(einRequiredAfter?.required, true);
+  });
 });

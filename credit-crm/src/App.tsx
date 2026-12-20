@@ -18,6 +18,8 @@ import {
   WifiOff,
   LogOut,
   RefreshCw,
+  Link2,
+  Check,
 } from 'lucide-react';
 import { motion, MotionConfig } from 'framer-motion';
 
@@ -49,36 +51,61 @@ export default function App() {
   const [simulatedDispatchAllowed, setSimulatedDispatchAllowed] = useState(false);
   const [workspaceId, setWorkspaceId] = useState<string>('ALL');
   const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([]);
+  const [copiedPortalUrl, setCopiedPortalUrl] = useState(false);
 
-  // Simple hash-based routing
+  // Support both hash routes (#/portal, #/client-login) and direct path routes (/client-login, /portal)
   useEffect(() => {
-    const onHash = () => {
+    const resolvePageFromLocation = (): Page => {
       const hash = window.location.hash;
       const cleanHash = hash.split('?')[0];
       if (cleanHash.startsWith('#/client/')) {
-        const cleanId = cleanHash.replace('#/client/', '');
-        setPage({ name: 'client', id: cleanId });
-      } else if (cleanHash.startsWith('#/intake/')) {
-        setPage({ name: 'intake', token: cleanHash.replace('#/intake/', '') });
-      } else if (cleanHash.startsWith('#/portal/')) {
-        setPage({ name: 'intake', token: cleanHash.replace('#/portal/', '') });
-      } else if (cleanHash === '#/portal' || cleanHash === '#/client-login') {
-        setPage({ name: 'portal-auth' });
-      } else if (cleanHash === '#/new' || cleanHash === '#/new-client') {
-        setPage({ name: 'new-client' });
-      } else if (cleanHash === '#/settings') {
-        setPage({ name: 'settings' });
-      } else if (cleanHash === '#/analytics') {
-        setPage({ name: 'analytics' });
-      } else if (cleanHash === '#/hub') {
-        setPage({ name: 'hub' });
-      } else {
-        setPage({ name: 'dashboard' });
+        return { name: 'client', id: cleanHash.replace('#/client/', '') };
       }
+      if (cleanHash.startsWith('#/intake/')) {
+        return { name: 'intake', token: cleanHash.replace('#/intake/', '') };
+      }
+      if (cleanHash.startsWith('#/portal/')) {
+        return { name: 'intake', token: cleanHash.replace('#/portal/', '') };
+      }
+      if (cleanHash === '#/portal' || cleanHash === '#/client-login') {
+        return { name: 'portal-auth' };
+      }
+      if (cleanHash === '#/new' || cleanHash === '#/new-client') {
+        return { name: 'new-client' };
+      }
+      if (cleanHash === '#/settings') {
+        return { name: 'settings' };
+      }
+      if (cleanHash === '#/analytics') {
+        return { name: 'analytics' };
+      }
+      if (cleanHash === '#/hub') {
+        return { name: 'hub' };
+      }
+
+      const cleanPath = window.location.pathname.replace(/\/+$/, '') || '/';
+      if (cleanPath === '/portal' || cleanPath === '/client-login') {
+        return { name: 'portal-auth' };
+      }
+      if (cleanPath.startsWith('/portal/')) {
+        return { name: 'intake', token: cleanPath.replace('/portal/', '') };
+      }
+      if (cleanPath.startsWith('/intake/')) {
+        return { name: 'intake', token: cleanPath.replace('/intake/', '') };
+      }
+      return { name: 'dashboard' };
     };
-    window.addEventListener('hashchange', onHash);
-    onHash();
-    return () => window.removeEventListener('hashchange', onHash);
+
+    const onHashOrPop = () => {
+      setPage(resolvePageFromLocation());
+    };
+    window.addEventListener('hashchange', onHashOrPop);
+    window.addEventListener('popstate', onHashOrPop);
+    onHashOrPop();
+    return () => {
+      window.removeEventListener('hashchange', onHashOrPop);
+      window.removeEventListener('popstate', onHashOrPop);
+    };
   }, []);
 
   // Verify live backend health and auth session status
@@ -200,6 +227,9 @@ export default function App() {
         onSuccess={(user) => {
           setAuthUser(user);
           setAuthenticated(true);
+          if (window.location.pathname === '/portal' || window.location.pathname === '/client-login') {
+            window.history.replaceState(null, '', '/#/');
+          }
           if (window.location.hash === '#/portal' || window.location.hash === '#/client-login') {
             window.location.hash = '#/';
           }
@@ -343,6 +373,20 @@ export default function App() {
                 <span className="hidden xl:inline">{apiStatus === 'online' ? 'Engine Connected' : 'Connecting…'}</span>
               </div>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                const url = `${window.location.origin}/client-login`;
+                navigator.clipboard?.writeText(url).catch(() => {});
+                setCopiedPortalUrl(true);
+                setTimeout(() => setCopiedPortalUrl(false), 2000);
+              }}
+              title="Copy direct Client Portal Login & Upload URL (/client-login)"
+              className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#10B981]/30 bg-[#10B981]/10 hover:bg-[#10B981]/20 text-[11px] font-mono text-[#10B981] transition-colors"
+            >
+              {copiedPortalUrl ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+              <span>{copiedPortalUrl ? 'Copied /client-login' : 'Client Login Link'}</span>
+            </button>
             {authRequired && (
               <button
                 type="button"

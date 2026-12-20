@@ -69,6 +69,7 @@ export interface UploadFileInput {
   contentBase64?: string;
   rawText?: string;
   sizeBytes?: number;
+  categoryHint?: UploadedDocumentCategory;
 }
 
 export interface FileExtractionResult {
@@ -370,7 +371,7 @@ function extractIdentityFields(text: string): DocumentAutoFillPayload['identity'
 
   if (!identity.firstName || !identity.lastName) {
     const fullName = matchFirst(text, [
-      /(?:^|\n)\s*(?:Consumer Name|Guarantor Name|Applicant Name|Account Holder|Managing Member|Sole Member|Authorized Officer|Client Name|Full Name|Prepared For|Name)\s*[:=]\s*([A-Z][a-zA-Z'-]+(?:\s+[A-Z]\.?)?\s+[A-Z][a-zA-Z'-]+)/m,
+      /(?:^|\n)\s*(?:Consumer Name|Guarantor Name|Applicant Name|Account Holder|Managing Member|Sole Member|Authorized Officer|Client Name|License Holder|Cardholder|Full Name|Prepared For|Name)\s*[:=]\s*([A-Z][a-zA-Z'-]+(?:\s+[A-Z]\.?)?\s+[A-Z][a-zA-Z'-]+)/m,
     ]);
     if (fullName && !isIgnoredName(fullName)) {
       const parts = fullName.split(/\s+/).filter(Boolean);
@@ -405,7 +406,7 @@ function extractIdentityFields(text: string): DocumentAutoFillPayload['identity'
 
   // Address fields
   const labeledStreet = matchFirst(text, [
-    /(?:^|\n)\s*(?:Street Address|Physical Address|Mailing Address|Principal Address|Home Address|Service Address|Address)\s*[:=]\s*([^\n]{5,90})/i,
+    /(?:^|\n)\s*(?:Street Address|Physical Address|Mailing Address|Principal Address|Home Address|Residential Address|Driver License Address|Service Address|Address)\s*[:=]\s*([^\n]{5,90})/i,
   ]);
   if (labeledStreet && !/P\.?\s*O\.?\s*Box\s*(?:740241|4500|2000)/i.test(labeledStreet)) {
     // Handle single-line "123 Main St, Miami, FL 33131"
@@ -816,6 +817,22 @@ async function enhanceWithNvidiaIfAvailable(options: {
   }
 }
 
+export const ALLOWED_DOCUMENT_CATEGORIES = new Set<UploadedDocumentCategory>([
+  'CREDIT_REPORT',
+  'GOVERNMENT_ID',
+  'IRS_EIN_LETTER',
+  'BUSINESS_FORMATION',
+  'BANK_STATEMENT',
+  'UTILITY_OR_ADDRESS',
+  'OTHER',
+]);
+
+export function normalizeDocumentCategoryHint(raw: unknown): UploadedDocumentCategory | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const upper = raw.trim().toUpperCase() as UploadedDocumentCategory;
+  return ALLOWED_DOCUMENT_CATEGORIES.has(upper) && upper !== 'OTHER' ? upper : undefined;
+}
+
 /**
  * Extracts readable text and structured auto-fill fields from an uploaded document.
  */
@@ -826,7 +843,15 @@ export async function extractDocumentAutoFill(
   const fileName = (input.fileName || 'uploaded-document.txt').trim();
   const decoded = await extractRawTextFromInput(input);
   const text = decoded.text;
-  const category = classifyDocument(text, fileName);
+  const detectedCategory = classifyDocument(text, fileName);
+  const normalizedHint = normalizeDocumentCategoryHint(input.categoryHint);
+  const category: UploadedDocumentCategory =
+    normalizedHint &&
+    (detectedCategory === 'OTHER' ||
+      normalizedHint === 'GOVERNMENT_ID' ||
+      normalizedHint === 'CREDIT_REPORT')
+      ? normalizedHint
+      : detectedCategory;
 
   const identity = extractIdentityFields(text);
   const business = extractBusinessFields(text);
@@ -1126,6 +1151,14 @@ export function applyAutoFillToClient(
     if (cp.reportText && cp.reportText.trim().length > 20) {
       client.creditProfile.reportText = cp.reportText;
       updatedFields.push('creditProfile.reportText');
+      if (cp.reportText.trim().length >= 50) {
+        const parsedSummary = parseReport(cp.reportText);
+        if (parsedSummary.totalAvailableCredit) client.creditProfile.totalAvailableCredit = parsedSummary.totalAvailableCredit;
+        if (parsedSummary.totalDebt) client.creditProfile.totalDebt = parsedSummary.totalDebt;
+        if (parsedSummary.currentUtilization !== undefined) client.creditProfile.currentUtilization = parsedSummary.currentUtilization;
+        if (parsedSummary.numberOfInquiries !== undefined) client.creditProfile.numberOfInquiries = parsedSummary.numberOfInquiries;
+        if (parsedSummary.oldestAccountAge) client.creditProfile.oldestAccountAge = parsedSummary.oldestAccountAge;
+      }
     }
 
     if (cp.negativeItems && cp.negativeItems.length > 0) {
