@@ -14,24 +14,67 @@ from cryptography.fernet import Fernet
 from .engine import RuleError, apply, digest, new_case
 
 
-def _resolve_fernet_key(explicit_key=None) -> bytes:
-    raw = explicit_key or os.environ.get("TRUEBUILD_ENCRYPTION_KEY", "").strip()
-    if raw:
-        return raw.encode() if isinstance(raw, str) else raw
-    fallback_secret = (
-        os.environ.get("DOCUMENT_ENCRYPTION_KEY")
-        or os.environ.get("CRM_SESSION_SECRET")
-        or os.environ.get("SECRET_KEY")
-        or "truebuild-v3-local-engine-key"
+def _is_production_runtime() -> bool:
+    return (
+        os.environ.get("NODE_ENV", "").strip().lower() == "production"
+        or bool(os.environ.get("RENDER", "").strip())
+        or bool(os.environ.get("VERCEL", "").strip())
     )
-    derived = hashlib.sha256(fallback_secret.encode("utf-8")).digest()
-    return base64.urlsafe_b64encode(derived)
+
+
+def _derive_or_validate_fernet_key(raw_key: bytes | str) -> bytes:
+    raw_bytes = raw_key.encode("utf-8") if isinstance(raw_key, str) else bytes(raw_key)
+    try:
+        Fernet(raw_bytes)
+        return raw_bytes
+    except Exception:
+        return base64.urlsafe_b64encode(hashlib.sha256(raw_bytes).digest())
+
+
+def _resolve_fernet_key(explicit_key=None, db_path: str | None = None) -> bytes:
+    raw = explicit_key
+    if not raw:
+        for env_name in ("TRUEBUILD_ENCRYPTION_KEY", "DOCUMENT_ENCRYPTION_KEY", "CRM_SESSION_SECRET", "SECRET_KEY"):
+            candidate = os.environ.get(env_name, "").strip()
+            if candidate:
+                raw = candidate
+                break
+
+    if raw:
+        if isinstance(raw, str):
+            norm = raw.strip().lower()
+            if any(p in norm for p in ("placeholder", "changeme", "change-in-prod", "change_me", "your_", "your-", "replace_me", "dummy", "local-engine-key")):
+                raise RuntimeError("Invalid placeholder encryption key configured; set a real cryptographic secret.")
+        return _derive_or_validate_fernet_key(raw)
+
+    if _is_production_runtime():
+        raise RuntimeError(
+            "Production encryption key missing: configure TRUEBUILD_ENCRYPTION_KEY, "
+            "DOCUMENT_ENCRYPTION_KEY, or CRM_SESSION_SECRET."
+        )
+
+    if db_path and str(db_path) != ":memory:":
+        key_file = Path(f"{db_path}.key")
+        if key_file.exists():
+            stored = key_file.read_bytes().strip()
+            if stored:
+                return _derive_or_validate_fernet_key(stored)
+        generated = Fernet.generate_key()
+        key_file.parent.mkdir(parents=True, exist_ok=True)
+        key_file.write_bytes(generated)
+        try:
+            os.chmod(key_file, 0o600)
+        except OSError:
+            pass
+        return generated
+
+    return Fernet.generate_key()
 
 
 class Store:
     def __init__(self, path=None, key=None):
         self.path = path or os.environ.get("TRUEBUILD_DB", "./data/truebuild_v3.db")
-        self.cipher = Fernet(_resolve_fernet_key(key))
+        self.cipher = Fernet(_resolve_fernet_key(key, self.path))
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with self.db() as con:
             con.executescript(
@@ -68,9 +111,30 @@ class Store:
     def open(self, v):
         return json.loads(self.cipher.decrypt(v))
 
-    def create_case(self, client_ref, consent=True, compliance_cleared=True, case_id=None):
+    def create_case(
+        self,
+        client_ref,
+        consent=True,
+        compliance_cleared=True,
+        case_id=None,
+        consumer_name=None,
+        consumer_address=None,
+        consumer_city=None,
+        consumer_state=None,
+        consumer_zip=None,
+    ):
         cid = case_id or str(uuid.uuid4())
-        c = new_case(cid, client_ref, consent, compliance_cleared)
+        c = new_case(
+            cid,
+            client_ref,
+            consent,
+            compliance_cleared,
+            consumer_name=consumer_name,
+            consumer_address=consumer_address,
+            consumer_city=consumer_city,
+            consumer_state=consumer_state,
+            consumer_zip=consumer_zip,
+        )
         with self.db() as conn:
             conn.execute("INSERT INTO cases VALUES (?,?,0)", (cid, self.seal(c)))
         return cid

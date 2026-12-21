@@ -1282,8 +1282,8 @@ clientRouter.post('/:id/positive-reporting/rent-profile', (req, res) => {
   });
 });
 
-// POST /api/clients/:id/positive-reporting/simulate
-clientRouter.post('/:id/positive-reporting/simulate', (req, res) => {
+// POST /api/clients/:id/positive-reporting/project
+clientRouter.post('/:id/positive-reporting/project', (req, res) => {
   const client = getClientById(req.params.id);
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
 

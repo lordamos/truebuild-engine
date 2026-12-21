@@ -51,7 +51,7 @@ export interface EnvRuntimeConfig {
 export function isDemoModeEnabled(): boolean {
   if (process.env.ALLOW_DEMO_MODE === 'true') return true;
   if (process.env.ALLOW_DEMO_MODE === 'false') return false;
-  return process.env.NODE_ENV !== 'production';
+  return false;
 }
 
 export function isSimulatedDispatchAllowed(): boolean {
@@ -91,6 +91,12 @@ export function detectEnvPlaceholders(): string[] {
     'CRM_ADMIN_PASSWORD',
     'CRM_SESSION_SECRET',
     'SECRET_KEY',
+    'WEBHOOK_SIGNING_SECRET',
+    'TRUEBUILD_API_KEY',
+    'TRUEBUILD_ENCRYPTION_KEY',
+    'DOCUMENT_ENCRYPTION_KEY',
+    'NVIDIA_API_KEY',
+    'OPENAI_API_KEY',
   ];
 
   const flagged: string[] = [];

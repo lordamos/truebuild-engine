@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import {
   detectEnvPlaceholders,
+  isDemoModeEnabled,
   isPlaceholderValue,
   isValidEin,
 } from '../server/core/envConfig.js';
@@ -52,8 +53,18 @@ describe('envConfig, auth, and monitoring', () => {
     assert.equal(isValidEin('88-4192041'), true);
 
     process.env.CRM_ADMIN_PASSWORD = 'changeme';
+    process.env.WEBHOOK_SIGNING_SECRET = 'dev-webhook-secret-change-in-prod';
+    process.env.TRUEBUILD_ENCRYPTION_KEY = 'placeholder-key';
     const flagged = detectEnvPlaceholders();
-    assert.deepEqual(flagged, ['CRM_ADMIN_PASSWORD']);
+    assert.deepEqual(flagged, [
+      'CRM_ADMIN_PASSWORD',
+      'WEBHOOK_SIGNING_SECRET',
+      'TRUEBUILD_ENCRYPTION_KEY',
+    ]);
+
+    delete process.env.ALLOW_DEMO_MODE;
+    process.env.NODE_ENV = 'development';
+    assert.equal(isDemoModeEnabled(), false);
   });
 
   it('signs and verifies HMAC session tokens and rejects wrong or placeholder credentials', () => {
@@ -123,5 +134,79 @@ describe('envConfig, auth, and monitoring', () => {
     assert.deepEqual(getClientReadiness(client).missing, []);
     assert.equal(maskEin(client.ein), '**-***2041');
     assert.equal(isValidEin('99-1234567'), false);
+  });
+
+  it('renders real consumer identity with zero bracket placeholders in inquiry and v3 dispute drafts', async () => {
+    isolateStore();
+    const { saveClient } = await import('../server/core/dataStore.js');
+    const { runAgent } = await import('../server/core/agentRunner.js');
+    const { runV3ParallelResolution } = await import('../server/core/v3Engine.js');
+
+    const baseClient: any = {
+      id: 'client-no-placeholders',
+      firstName: 'Jordan',
+      lastName: 'Rivera',
+      email: 'jordan@example.org',
+      phone: '5125550199',
+      address: '450 Congress Ave',
+      city: 'Austin',
+      state: 'TX',
+      zip: '78701',
+      companyName: 'Rivera Consulting LLC',
+      ein: '88-4192041',
+      plan: 'A',
+      stage: 'DISPUTING',
+      intakeToken: 'tok-live',
+      creditProfile: {
+        currentScores: { equifax: 640, experian: 645, transunion: 638 },
+        targetScore: 760,
+        reportText: '',
+        negativeItems: [
+          {
+            id: 'neg-inq-1',
+            type: 'INQUIRY',
+            creditor: 'Unknown Auto Finance',
+            bureau: 'Experian',
+            dateOpened: '2026-08-12',
+            balance: 0,
+            status: 'Unverified Inquiry',
+          },
+          {
+            id: 'neg-col-1',
+            type: 'COLLECTION',
+            creditor: 'Example Recovery Partners',
+            bureau: 'Equifax',
+            accountNumber: '****9182',
+            balance: 620,
+            status: 'Open Collection',
+          },
+        ],
+        debtAccounts: [],
+      },
+      agentOutputs: {},
+      emailLog: [],
+      disputes: [],
+      notes: '',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    saveClient(baseClient);
+
+    const inquiryRes = await runAgent(baseClient, 'INQUIRY_MINIMIZER');
+    assert.ok(inquiryRes.letters && inquiryRes.letters.length === 1);
+    const inqBody = inquiryRes.letters[0].content;
+    assert.match(inqBody, /Jordan Rivera/);
+    assert.match(inqBody, /450 Congress Ave/);
+    assert.match(inqBody, /Austin, TX 78701/);
+    assert.doesNotMatch(inqBody, /\[Your Name\]|\[Your Address\]|\[City, State, Zip\]/);
+
+    const v3Out = await runV3ParallelResolution({ ...baseClient, address: '', city: '', state: '', zip: '' });
+    assert.ok(v3Out.draftsCreated >= 1);
+    for (const letter of v3Out.client.disputes) {
+      assert.doesNotMatch(
+        letter.content,
+        /\[Consumer Address\]|\[CONSUMER NAME \/ ADDRESS\]|\[CONSUMER SIGNATURE\]|\[Your Name\]|\[Your Address\]|\[City, State, Zip\]/
+      );
+    }
   });
 });

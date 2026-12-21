@@ -97,11 +97,11 @@ export function PositiveTradelinesEngine({ client, onUpdate }: Props) {
     }
   }, [client.id]);
 
-  // Recalculate simulation with slider changes
-  const runSimulation = async () => {
+  // Recalculate forward score trajectory with slider changes
+  const runProjection = async () => {
     try {
       setSimulating(true);
-      const res = await fetch(`${API}/clients/${client.id}/positive-reporting/simulate`, {
+      const res = await fetch(`${API}/clients/${client.id}/positive-reporting/project`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -316,14 +316,14 @@ export function PositiveTradelinesEngine({ client, onUpdate }: Props) {
         </div>
       </div>
 
-      {/* ── Section 2: Interactive 6-Month Dual-Action Simulator ─────── */}
+      {/* ── Section 2: Interactive 6-Month Dual-Action Forecaster ─────── */}
       <div className="rounded-2xl border border-border-hairline bg-surface-subtle/80 p-6 shadow-lux-md space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
               <Sliders className="w-4 h-4 text-lux-gold" />
               <h3 className="text-sm font-bold text-white">
-                Interactive 6-Month Score Trajectory Simulator
+                Interactive 6-Month Score Trajectory Forecaster
               </h3>
             </div>
             <p className="text-xs text-slate-400">
@@ -332,7 +332,7 @@ export function PositiveTradelinesEngine({ client, onUpdate }: Props) {
           </div>
 
           <button
-            onClick={runSimulation}
+            onClick={runProjection}
             disabled={simulating}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-border-gold bg-lux-gold text-canvas-base text-xs font-bold shadow-lux-sm hover:brightness-110 disabled:opacity-50 transition-all self-start sm:self-auto"
           >

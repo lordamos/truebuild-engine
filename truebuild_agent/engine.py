@@ -175,11 +175,26 @@ def validate_row(r):
     }
 
 
-def new_case(case_id, client_ref, consent=True, compliance_cleared=True):
+def new_case(
+    case_id,
+    client_ref,
+    consent=True,
+    compliance_cleared=True,
+    consumer_name=None,
+    consumer_address=None,
+    consumer_city=None,
+    consumer_state=None,
+    consumer_zip=None,
+):
     ref_val = clean_text(client_ref, "client reference", 120) or case_id
     return {
         "case_id": case_id,
         "client_ref": ref_val,
+        "consumer_name": clean_text(consumer_name, "consumer name", 160),
+        "consumer_address": clean_text(consumer_address, "consumer address", 240),
+        "consumer_city": clean_text(consumer_city, "consumer city", 120),
+        "consumer_state": clean_text(consumer_state, "consumer state", 60),
+        "consumer_zip": clean_text(consumer_zip, "consumer zip", 32),
         "snapshots": [],
         "evidence": [],
         "issues": {},
@@ -191,6 +206,21 @@ def new_case(case_id, client_ref, consent=True, compliance_cleared=True):
         "consent": bool(consent if consent is not None else True),
         "compliance_cleared": bool(compliance_cleared if compliance_cleared is not None else True),
     }
+
+
+def _format_consumer_identity(c):
+    name = (c.get("consumer_name") or "").strip()
+    street = (c.get("consumer_address") or "").strip()
+    city = (c.get("consumer_city") or "").strip()
+    state = (c.get("consumer_state") or "").strip()
+    zip_code = (c.get("consumer_zip") or "").strip()
+    city_part = f"{city}," if city and (state or zip_code) else city
+    city_state_zip = " ".join(part for part in (city_part, state, zip_code) if part).strip()
+    addr_lines = [line for line in (street, city_state_zip) if line]
+    sig = name or c.get("client_ref") or "Authorized Consumer"
+    from_parts = [part for part in (name, *addr_lines) if part]
+    from_header = f"From: {', '.join(from_parts)}\n" if from_parts else ""
+    return from_header, sig
 
 
 def task(c, key, kind, detail, **kw):
@@ -286,15 +316,17 @@ def draft_round1(c, i, comparison=None):
         else "15 U.S.C. 1681i / 1681s-2(b) (FCRA Reinvestigation & Furnisher Duty)"
     )
 
+    from_header, consumer_sig = _format_consumer_identity(c)
     text = (
         f"To: {r['agency']}\n"
+        f"{from_header}"
         f"Re: {subject}\n\n"
         f"I formally dispute the reported {i['field']} as of {r['as_of']} listing {i['reported']!r} "
         f"({refstr(r['source'])}).\n"
         + " ".join(details)
         + f"\n\nPursuant to {statutory}, please conduct a full reinvestigation, provide the complete method of verification and original signed creditor/collector documentation, "
         "and permanently delete or correct this item if not 100% verified.\n\n"
-        "Sincerely,\n[CONSUMER SIGNATURE]"
+        f"Sincerely,\n{consumer_sig}"
     )
     i["state"] = "DRAFT_REVIEW"
     return write_draft(c, i, "ROUND_1", text, sources, preview=False)
@@ -560,12 +592,13 @@ def apply(c, event_type, d=None):
         i = get_issue(c, d)
         r = i["row"]
         resp_date = (i.get("response") or {}).get("date") or d.get("date") or date.today().isoformat()
+        from_header, consumer_sig = _format_consumer_identity(c)
         body = (
-            f"To: {i['agency']}\nFrom: [CONSUMER NAME / ADDRESS]\n"
+            f"To: {i['agency']}\n{from_header}"
             f"Re: {r['furnisher']}, ending {r['account_mask'] or 'N/A'}\n\n"
             f"Regarding your investigation of my dispute (reference date {resp_date}) over {i['field']}, "
             "demand is hereby made for the complete Method of Verification under 15 U.S.C. 1681i(a)(6)(B)(iii) and (a)(7), "
-            "including the full name, address, telephone number of every furnisher contacted, and copies of all verification documents within 15 days.\n\n[CONSUMER SIGNATURE]"
+            f"including the full name, address, telephone number of every furnisher contacted, and copies of all verification documents within 15 days.\n\nSincerely,\n{consumer_sig}"
         )
         i["state"] = "MOV_REVIEW"
         write_draft(c, i, "MOV", body, [r["source"]])
@@ -581,11 +614,12 @@ def apply(c, event_type, d=None):
         r = i["row"]
         del_date = (i.get("confirmed_deletion") or {}).get("date") or d.get("prior_deletion_date") or "prior cycle"
         actual = parse_iso_date(d.get("actual_reinsertion_date") or d.get("date")).isoformat()
+        from_header, consumer_sig = _format_consumer_identity(c)
         body = (
-            f"To: {i['agency']}\nFrom: [CONSUMER NAME / ADDRESS]\n\n"
+            f"To: {i['agency']}\n{from_header}\n"
             f"The previously deleted account {r['furnisher']} (ending {r['account_mask'] or 'N/A'}, deleted {del_date}) "
             f"reappeared as of {actual}. Under 15 U.S.C. 1681i(a)(5)(B), provide proof of written 5-business-day reinsertion notice and furnisher certification of accuracy, "
-            "or immediately suppress and permanently delete this account.\n\n[CONSUMER SIGNATURE]"
+            f"or immediately suppress and permanently delete this account.\n\nSincerely,\n{consumer_sig}"
         )
         i["state"] = "REINSERTION_DRAFT_REVIEW"
         write_draft(c, i, "REINSERTION", body, [r["source"]])

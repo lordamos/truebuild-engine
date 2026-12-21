@@ -111,7 +111,8 @@ def health_check():
         "status": "healthy",
         "service": "TrueBuild Corporate Credit Engine",
         "version": "1.0.0",
-        "demo_enabled": ALLOW_DEMO_MODE,
+        "demo_enabled": False,
+        "simulation_enabled": False,
     }
 
 # ---------------------------------------------------------------------------
@@ -517,23 +518,6 @@ def link_tradeline(company_id: int, payload: TradelineLink, current_user: User =
     db.commit()
     return {"status": "Tradeline Linked"}
 
-@app.post("/api/engine/simulate-month/{company_id}")
-def simulate_month(company_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    if not ALLOW_DEMO_MODE:
-        raise HTTPException(status_code=403, detail="Simulated payment cycles are disabled in production.")
-    co = db.query(CompanyDossier).filter(CompanyDossier.id == company_id, CompanyDossier.owner_id == current_user.id).first()
-    if not co: raise HTTPException(status_code=403, detail="Access denied.")
-    now, count = datetime.now(timezone.utc), 0
-    for t, v in db.query(Tradeline, Vendor).join(Vendor).filter(Tradeline.company_id == company_id).all():
-        amt = round(v.min_invoice + random.uniform(10, 50), 2)
-        inv = now - timedelta(days=random.randint(15, 30))
-        due = inv + timedelta(days=30)
-        paid = due - timedelta(days=random.randint(10, 20))
-        db.add(PaymentRecord(tradeline_id=t.id, invoice_number=f"INV-{random.randint(10000,99999)}", invoice_amount=amt, invoice_date=inv.strftime("%Y-%m-%d"), due_date=due.strftime("%Y-%m-%d"), paid_date=paid.strftime("%Y-%m-%d"), days_relative_to_due=(paid-due).days))
-        count += 1
-    db.commit()
-    return {"status": "Simulation Complete", "invoices_generated": count}
-
 @app.get("/api/company/{company_id}/business-audit")
 @app.post("/api/company/{company_id}/run-business-audit")
 def get_company_business_audit(company_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -705,10 +689,6 @@ def serve_dashboard():
 
     <!-- Portfolio Tab -->
     <div id="view-portfolio" class="view-section space-y-6">
-      <div id="sim-month-card" class="__SIM_CARD_CLASS__ bg-indigo-950/30 border border-indigo-900/50 rounded-xl p-6 flex justify-between items-center">
-        <div><h3 class="text-lg font-bold text-indigo-400"><i class="fa-solid fa-clock-rotate-left mr-2"></i> Time Machine Simulator</h3><p class="text-sm text-slate-400">Generate 30 days of mock invoices & early payments to build scores instantly.</p></div>
-        <button onclick="simulateMonth()" class="bg-indigo-600 hover:bg-indigo-500 text-white px-6 py-3 rounded-lg font-bold transition">Simulate 30 Days</button>
-      </div>
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div class="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-xl p-6">
           <h3 class="text-lg font-bold mb-4">Active Tradelines</h3>
@@ -953,10 +933,6 @@ document.getElementById('payments-list').innerHTML = port.recent_payments.map(p 
 
   function copyDossier() { navigator.clipboard.writeText(dossierJson); alert('Copied!'); }
 
-  async function simulateMonth() {
-    await apiFetch(`/api/engine/simulate-month/${COMPANY_ID}`, { method: 'POST' });
-    setTimeout(loadAllData, 500);
-  }
 </script>
 </body>
-</html>""".replace("__CRM_URL__", crm_href).replace("__SIM_CARD_CLASS__", "" if ALLOW_DEMO_MODE else "hidden")
+</html>""".replace("__CRM_URL__", crm_href)

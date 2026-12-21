@@ -103,7 +103,16 @@ async function syncSnapshotToPythonV3(client: Client, rows: Array<Record<string,
       const rCase = await fetch(`${baseUrl}/v3/cases`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ client_ref: client.id, consent: true, compliance_cleared: true }),
+        body: JSON.stringify({
+          client_ref: client.id,
+          consent: true,
+          compliance_cleared: true,
+          consumer_name: `${client.firstName || ''} ${client.lastName || ''}`.trim() || undefined,
+          consumer_address: client.address?.trim() || undefined,
+          consumer_city: client.city?.trim() || undefined,
+          consumer_state: client.state?.trim() || undefined,
+          consumer_zip: client.zip?.trim() || undefined,
+        }),
         signal: AbortSignal.timeout(4000),
       });
       if (!rCase.ok) return false;
@@ -272,6 +281,12 @@ export async function runV3ParallelResolution(
           ? 'LATE_PAYMENT_REVERSAL'
           : 'FCRA_FORMAL_DISPUTE';
 
+      const consumerAddr = [
+        client.address?.trim(),
+        [client.city?.trim(), [client.state?.trim(), client.zip?.trim()].filter(Boolean).join(' ')].filter(Boolean).join(', '),
+      ]
+        .filter(Boolean)
+        .join(', ');
       queueDraft(
         buildLetter({
           client,
@@ -279,7 +294,7 @@ export async function runV3ParallelResolution(
           bureau,
           creditor: item.creditor,
           accountNumber: item.accountNumber,
-          content: `Consumer: ${client.firstName} ${client.lastName}\nAddress: ${client.address || '[Consumer Address]'}, ${client.city || ''} ${client.state || ''} ${client.zip || ''}\nTo: ${bureau}\nRe: ${item.creditor}${item.accountNumber ? ` (Acct ${item.accountNumber})` : ''}\n\nPursuant to 15 U.S.C. § 1681i and § 1692g, I formally dispute this ${item.type.replace(/_/g, ' ')} entry ($${(item.balance ?? 0).toLocaleString()}${item.dateOfFirstDelinquency ? `, DOFD ${item.dateOfFirstDelinquency}` : ''}). Provide strict documentary verification, chain of title, and method of verification or delete permanently.`,
+          content: `Consumer: ${`${client.firstName || ''} ${client.lastName || ''}`.trim() || client.id}\n${consumerAddr ? `Address: ${consumerAddr}\n` : ''}To: ${bureau}\nRe: ${item.creditor}${item.accountNumber ? ` (Acct ${item.accountNumber})` : ''}\n\nPursuant to 15 U.S.C. § 1681i and § 1692g, I formally dispute this ${item.type.replace(/_/g, ' ')} entry ($${(item.balance ?? 0).toLocaleString()}${item.dateOfFirstDelinquency ? `, DOFD ${item.dateOfFirstDelinquency}` : ''}). Provide strict documentary verification, chain of title, and method of verification or delete permanently.`,
         })
       );
 

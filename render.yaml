@@ -12,6 +12,14 @@ services:
         value: 10000
       - key: CRM_URL
         value: https://credit.sumthin3lse.com
+      - key: ALLOW_DEMO_MODE
+        value: "false"
+      - key: ALLOW_SIMULATED_DISPATCH
+        value: "false"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: TRUEBUILD_ENCRYPTION_KEY
+        generateValue: true
 
   - type: web
     name: credit-acceleration-crm
@@ -33,6 +41,14 @@ services:
         value: production
       - key: CRM_AUTH_REQUIRED
         value: "true"
+      - key: ALLOW_DEMO_MODE
+        value: "false"
+      - key: ALLOW_SIMULATED_DISPATCH
+        value: "false"
+      - key: CRM_SESSION_SECRET
+        generateValue: true
+      - key: DOCUMENT_ENCRYPTION_KEY
+        generateValue: true
       - key: TRUEBUILD_V3_ENGINE_URL
         fromService:
           type: web

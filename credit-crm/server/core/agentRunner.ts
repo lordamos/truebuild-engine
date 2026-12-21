@@ -588,9 +588,13 @@ function runInquiryMinimizer(client: Client, profile: CreditProfile): AgentResul
     creditor: inq.creditor,
     status: 'DRAFT',
     createdAt: new Date().toISOString(),
-    content: `[Your Name]
-[Your Address]
-[City, State, Zip]
+    content: `${[
+      `${client.firstName} ${client.lastName}`.trim(),
+      client.address?.trim(),
+      [client.city?.trim(), [client.state?.trim(), client.zip?.trim()].filter(Boolean).join(' ')].filter(Boolean).join(', '),
+    ]
+      .filter(Boolean)
+      .join('\n')}
 
 Date: ${new Date().toLocaleDateString()}
 

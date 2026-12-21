@@ -39,6 +39,11 @@ class CaseRequest(BaseModel):
     client_ref: str
     consent: bool = True
     compliance_cleared: bool = True
+    consumer_name: str | None = None
+    consumer_address: str | None = None
+    consumer_city: str | None = None
+    consumer_state: str | None = None
+    consumer_zip: str | None = None
 
 
 class Event(BaseModel):
@@ -53,7 +58,18 @@ def v3_health():
 
 @router.post("/cases", status_code=201, dependencies=[Depends(auth)])
 def create_case(body: CaseRequest):
-    return {"case_id": get_store().create_case(body.client_ref, body.consent, body.compliance_cleared)}
+    return {
+        "case_id": get_store().create_case(
+            body.client_ref,
+            body.consent,
+            body.compliance_cleared,
+            consumer_name=body.consumer_name,
+            consumer_address=body.consumer_address,
+            consumer_city=body.consumer_city,
+            consumer_state=body.consumer_state,
+            consumer_zip=body.consumer_zip,
+        )
+    }
 
 
 @router.get("/cases/{case_id}", dependencies=[Depends(auth)])

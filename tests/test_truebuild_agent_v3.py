@@ -122,13 +122,31 @@ class UnrestrictedEngineV3Tests(unittest.TestCase):
                     time.sleep(0.1)
 
             try:
+                with urllib.request.urlopen(f"{base}/api/health", timeout=5) as r_app_health:
+                    self.assertEqual(r_app_health.status, 200)
+                    app_health = json.loads(r_app_health.read().decode())
+                self.assertFalse(app_health["demo_enabled"])
+                self.assertFalse(app_health["simulation_enabled"])
+
+                req_sim = urllib.request.Request(f"{base}/api/engine/simulate-month/1", data=b"{}", method="POST")
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req_sim, timeout=5)
+                self.assertEqual(ctx.exception.code, 404)
+
                 with urllib.request.urlopen(f"{base}/v3/health", timeout=5) as r_health:
                     self.assertEqual(r_health.status, 200)
                     self.assertEqual(json.loads(r_health.read().decode())["version"], "3.0-unrestricted")
 
                 req_case = urllib.request.Request(
                     f"{base}/v3/cases",
-                    data=json.dumps({"client_ref": "portal-client-1"}).encode(),
+                    data=json.dumps({
+                        "client_ref": "portal-client-1",
+                        "consumer_name": "Jordan Rivera",
+                        "consumer_address": "450 Congress Ave",
+                        "consumer_city": "Austin",
+                        "consumer_state": "TX",
+                        "consumer_zip": "78701",
+                    }).encode(),
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
@@ -147,6 +165,9 @@ class UnrestrictedEngineV3Tests(unittest.TestCase):
                     body = json.loads(r_ev.read().decode())
                 self.assertEqual(body["status"], "completed")
                 self.assertGreaterEqual(len(body["case"]["drafts"]), 1)
+                for d in body["case"]["drafts"].values():
+                    self.assertIn("Jordan Rivera", d["body"])
+                    self.assertNotIn("[CONSUMER", d["body"])
 
                 draft_id = next(iter(body["case"]["drafts"]))
                 with urllib.request.urlopen(f"{base}/v3/cases/{cid}/drafts/{draft_id}/packet", timeout=5) as r_zip:
@@ -155,6 +176,67 @@ class UnrestrictedEngineV3Tests(unittest.TestCase):
             finally:
                 server.should_exit = True
                 thread.join(timeout=3)
+
+    def test_zero_placeholders_and_production_encryption_key_enforcement(self):
+        c_named = new_case(
+            "case-named",
+            "Jordan Rivera",
+            consumer_name="Jordan Rivera",
+            consumer_address="450 Congress Ave",
+            consumer_city="Austin",
+            consumer_state="TX",
+            consumer_zip="78701",
+        )
+        c_named = apply(c_named, "snapshot_received", snapshot("EQUIFAX", 550, when="2026-11-01"))
+        issue_id = next(iter(c_named["issues"]))
+        c_named = apply(c_named, "request_mov", {"issue_id": issue_id})
+        c_named = apply(c_named, "request_reinsertion_review", {"issue_id": issue_id, "date": "2026-11-03"})
+        c_named = apply(c_named, "request_cfpb", {"issue_id": issue_id, "date": "2026-11-04"})
+
+        for d in c_named["drafts"].values():
+            self.assertNotIn("[CONSUMER", d["body"])
+            self.assertNotIn("[Your", d["body"])
+            self.assertNotIn("[Consumer", d["body"])
+            if d["kind"] in ("ROUND_1", "MOV", "REINSERTION"):
+                self.assertIn("Jordan Rivera", d["body"])
+                self.assertIn("450 Congress Ave", d["body"])
+
+        c_anon = new_case("case-anon", "Jordan Rivera")
+        c_anon = apply(c_anon, "snapshot_received", snapshot("EQUIFAX", 550, when="2026-11-01"))
+        anon_issue = next(iter(c_anon["issues"]))
+        c_anon = apply(c_anon, "request_mov", {"issue_id": anon_issue})
+        c_anon = apply(c_anon, "request_reinsertion_review", {"issue_id": anon_issue, "date": "2026-11-03"})
+        for d in c_anon["drafts"].values():
+            self.assertNotIn("[CONSUMER", d["body"])
+
+        orig_env = os.environ.copy()
+        try:
+            for k in ("TRUEBUILD_ENCRYPTION_KEY", "DOCUMENT_ENCRYPTION_KEY", "CRM_SESSION_SECRET", "SECRET_KEY", "RENDER", "VERCEL"):
+                os.environ.pop(k, None)
+            os.environ["NODE_ENV"] = "production"
+            with tempfile.TemporaryDirectory() as tmp:
+                db_path = os.path.join(tmp, "prod.db")
+                with self.assertRaises(RuntimeError):
+                    Store(db_path)
+                os.environ["TRUEBUILD_ENCRYPTION_KEY"] = "changeme-secret"
+                with self.assertRaises(RuntimeError):
+                    Store(db_path)
+                os.environ["TRUEBUILD_ENCRYPTION_KEY"] = "render-generated-strong-secret-string-012345"
+                s_prod = Store(db_path)
+                cid = s_prod.create_case("prod-client")
+                self.assertEqual(Store(db_path).case(cid)["client_ref"], "prod-client")
+
+            os.environ.pop("NODE_ENV", None)
+            os.environ.pop("TRUEBUILD_ENCRYPTION_KEY", None)
+            with tempfile.TemporaryDirectory() as tmp:
+                local_db = os.path.join(tmp, "local.db")
+                s1 = Store(local_db)
+                cid = s1.create_case("local-client")
+                self.assertTrue(os.path.exists(f"{local_db}.key"))
+                self.assertEqual(Store(local_db).case(cid)["client_ref"], "local-client")
+        finally:
+            os.environ.clear()
+            os.environ.update(orig_env)
 
 
 if __name__ == "__main__":

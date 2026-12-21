@@ -383,7 +383,7 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
         },
         {
           id: 'positive-tradelines',
-          label: 'Positive Tradelines & Simulator',
+          label: 'Positive Tradelines & Forecaster',
           icon: TrendingUp,
           count: client.positiveReportingSuite?.tradelines?.length ?? 4,
         },
@@ -849,7 +849,7 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                         <span>Pillar 2 · Positive Tradeline Acceleration</span>
                       </div>
                       <h3 className="text-base font-semibold text-white">
-                        24-Mo Rent Reporting &amp; 6-Month Score Simulator
+                        24-Mo Rent Reporting &amp; 6-Month Score Forecaster
                       </h3>
                       <p className="text-xs text-lux-secondary leading-relaxed">
                         Convert rent, electric, gas, and internet payments into primary tradelines with up to 24 months of backdating alongside bank stacking readiness.
@@ -860,7 +860,7 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                         onClick={() => setTab('positive-tradelines')}
                         className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500 hover:text-[#08090C] transition-colors"
                       >
-                        <span>Launch Positive Builder &amp; Simulator</span>
+                        <span>Launch Positive Builder &amp; Forecaster</span>
                         <ChevronRight className="w-4 h-4" />
                       </button>
                     </div>
