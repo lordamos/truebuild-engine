@@ -187,6 +187,14 @@ export function DocumentAutoFillPanel({
           business: {},
           creditProfile: {
             scores: d.scores || {},
+            negativeItems: d.negativeItems || [],
+            debtAccounts: d.debtAccounts || [],
+            inquiries: d.inquiries || [],
+            currentUtilization: d.currentUtilization,
+            totalAvailableCredit: d.totalAvailableCredit,
+            totalDebt: d.totalDebt,
+            oldestAccountAge: d.oldestAccountAge,
+            numberOfInquiries: d.inquiriesCount,
             reportText: d.reportText || '',
           },
           serviceConnections: {},
@@ -236,7 +244,7 @@ export function DocumentAutoFillPanel({
     setSelectedAreas((prev) => ({ ...prev, [area]: !prev[area] }));
   };
 
-  const applySelected = async () => {
+  const applySelected = async (runAiAnalysis = false) => {
     if (!extraction || busyRef.current) return;
     const chosen = (Object.keys(selectedAreas) as AutoFillArea[]).filter((a) => selectedAreas[a]);
     if (chosen.length === 0) {
@@ -257,6 +265,7 @@ export function DocumentAutoFillPanel({
             extraction,
             selectedAreas: chosen,
             files: uploadedFiles,
+            runAiAnalysis,
           }),
         });
         const json = await res.json();
@@ -264,11 +273,14 @@ export function DocumentAutoFillPanel({
           throw new Error(json?.error || `Failed to save auto-fill (HTTP ${res.status})`);
         }
         const updatedList: string[] = json.data.updatedFields || [];
+        const aiCount: number = Number(json.data.agentsCompleted || 0);
         setSuccessMsg(
           updatedList.length > 0
-            ? `Saved & auto-filled ${updatedList.length} field(s): ${updatedList.slice(0, 6).join(', ')}${
+            ? `Saved & auto-filled ${updatedList.length} field(s)${aiCount > 0 ? ` + ran ${aiCount} AI agents` : ''}: ${updatedList.slice(0, 6).join(', ')}${
                 updatedList.length > 6 ? '…' : ''
               }`
+            : aiCount > 0
+            ? `Document recorded and ${aiCount} AI agents analyzed the profile.`
             : 'Document recorded in client vault.'
         );
         onClientUpdated?.(json.data.client);
@@ -479,7 +491,7 @@ export function DocumentAutoFillPanel({
             <button type="button" disabled={applying || extracting} onClick={() => { setExtraction(null); setUploadedFiles([]); setError(''); }} className="px-3 py-2 text-sm font-medium text-lux-secondary hover:text-white rounded-lg border border-white/[0.12]">Discard preview</button>
             <button
               type="button"
-              onClick={applySelected}
+              onClick={() => applySelected(false)}
               disabled={applying || extracting || !Object.values(selectedAreas).some(Boolean)}
               className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-[#08090C] font-semibold px-4 py-2 text-xs transition-colors"
             >
@@ -496,6 +508,17 @@ export function DocumentAutoFillPanel({
                   : 'Apply Selected Fields to Form'}
               </span>
             </button>
+            {mode === 'client' && clientId && (extraction.creditProfile.reportText || detectedByArea('creditProfile').length > 0) && (
+              <button
+                type="button"
+                onClick={() => applySelected(true)}
+                disabled={applying || extracting || !Object.values(selectedAreas).some(Boolean)}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#D4AF6A] hover:bg-[#E4C484] disabled:opacity-50 text-[#08090C] font-semibold px-4 py-2 text-xs transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Save, Fill File &amp; Run 8-Agent AI</span>
+              </button>
+            )}
             </div>
           </div>
 
@@ -554,6 +577,60 @@ export function DocumentAutoFillPanel({
                   </span>
                 </div>
               ))}
+            </div>
+          )}
+
+          {/* Detailed Extracted Personal Credit Accounts / Negative Items / Inquiries Preview */}
+          {(Boolean(extraction.creditProfile.debtAccounts?.length) ||
+            Boolean(extraction.creditProfile.negativeItems?.length) ||
+            Boolean(extraction.creditProfile.inquiries?.length) ||
+            Boolean(extraction.creditProfile.personalInfoOnReport)) && (
+            <div className="rounded-lg bg-canvas-base border border-[#D4AF6A]/30 p-4 space-y-3">
+              <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-[#D4AF6A]">
+                <span>Extracted Personal Credit Breakdown Ready to Fill Client File</span>
+                <span className="text-slate-400">
+                  {extraction.creditProfile.debtAccounts?.length || 0} acct · {extraction.creditProfile.negativeItems?.length || 0} neg · {extraction.creditProfile.inquiries?.length || 0} inq
+                </span>
+              </div>
+              {extraction.creditProfile.personalInfoOnReport && (
+                <div className="text-[11px] text-slate-300 font-mono bg-surface-subtle rounded px-3 py-2 border border-white/[0.06]">
+                  {[
+                    extraction.creditProfile.personalInfoOnReport.fullName,
+                    extraction.creditProfile.personalInfoOnReport.dateOfBirth ? `DOB ${extraction.creditProfile.personalInfoOnReport.dateOfBirth}` : null,
+                    extraction.creditProfile.personalInfoOnReport.ssnLast4 ? `SSN ***-**-${extraction.creditProfile.personalInfoOnReport.ssnLast4}` : null,
+                    extraction.creditProfile.personalInfoOnReport.currentAddress,
+                    extraction.creditProfile.personalInfoOnReport.employers?.[0] ? `Employer: ${extraction.creditProfile.personalInfoOnReport.employers[0]}` : null,
+                  ].filter(Boolean).join(' · ')}
+                </div>
+              )}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+                {(extraction.creditProfile.debtAccounts?.length ?? 0) > 0 && (
+                  <div className="space-y-1">
+                    <div className="font-mono uppercase text-[10px] text-emerald-300">Open / Debt Accounts ({extraction.creditProfile.debtAccounts!.length})</div>
+                    <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                      {extraction.creditProfile.debtAccounts!.map((d, idx) => (
+                        <div key={idx} className="flex items-center justify-between rounded bg-surface-subtle px-2.5 py-1 border border-white/[0.05]">
+                          <span className="text-white truncate mr-2">{d.creditor} <span className="text-slate-500">({d.type.replace(/_/g, ' ')})</span></span>
+                          <span className="font-mono text-emerald-300 shrink-0">${d.balance.toLocaleString()}{d.creditLimit ? ` / $${d.creditLimit.toLocaleString()}` : ''}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {((extraction.creditProfile.negativeItems?.length ?? 0) + (extraction.creditProfile.inquiries?.length ?? 0)) > 0 && (
+                  <div className="space-y-1">
+                    <div className="font-mono uppercase text-[10px] text-rose-300">Negative Items &amp; Inquiries ({(extraction.creditProfile.negativeItems?.length ?? 0) + (extraction.creditProfile.inquiries?.length ?? 0)})</div>
+                    <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                      {[...(extraction.creditProfile.negativeItems || []), ...(extraction.creditProfile.inquiries || [])].map((n, idx) => (
+                        <div key={idx} className="flex items-center justify-between rounded bg-surface-subtle px-2.5 py-1 border border-white/[0.05]">
+                          <span className="text-white truncate mr-2">{n.creditor} <span className="text-rose-300">({n.type.replace(/_/g, ' ')})</span></span>
+                          <span className="font-mono text-slate-300 shrink-0">{n.bureau}{n.balance !== undefined ? ` · $${n.balance.toLocaleString()}` : ''}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

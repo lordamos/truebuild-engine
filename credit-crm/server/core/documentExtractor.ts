@@ -2,8 +2,9 @@ import { createRequire } from 'module';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import mammoth from 'mammoth';
-import { parseReport } from './reportParser.js';
+import { normalizeDateIso, parseReport, syncParsedCreditIntoClient } from './reportParser.js';
 import { isPlaceholderValue } from './envConfig.js';
+import { redactSensitiveText } from './security.js';
 import { validateEin } from '../../shared/einGenerator.js';
 import type {
   AutoFillArea,
@@ -618,14 +619,45 @@ function buildDetectedFields(payload: Pick<DocumentAutoFillPayload, 'identity' |
   if (s?.equifax) push('creditProfile', 'scores.equifax', 'Equifax Score', s.equifax);
   if (s?.experian) push('creditProfile', 'scores.experian', 'Experian Score', s.experian);
   if (s?.transunion) push('creditProfile', 'scores.transunion', 'TransUnion Score', s.transunion);
+  if (
+    payload.creditProfile.currentUtilization !== undefined &&
+    (payload.creditProfile.totalAvailableCredit || payload.creditProfile.currentUtilization > 0)
+  ) {
+    push('creditProfile', 'currentUtilization', 'Revolving Utilization', `${payload.creditProfile.currentUtilization}%`);
+  }
+  if (payload.creditProfile.totalAvailableCredit) {
+    push('creditProfile', 'totalAvailableCredit', 'Total Revolving Limit', `$${payload.creditProfile.totalAvailableCredit.toLocaleString()}`);
+  }
+  if (payload.creditProfile.totalDebt) {
+    push('creditProfile', 'totalDebt', 'Total Reported Debt', `$${payload.creditProfile.totalDebt.toLocaleString()}`);
+  }
+  if (payload.creditProfile.oldestAccountAge) {
+    const yrs = Math.floor(payload.creditProfile.oldestAccountAge / 12);
+    const mos = payload.creditProfile.oldestAccountAge % 12;
+    push('creditProfile', 'oldestAccountAge', 'Oldest Account Age', `${yrs}y ${mos}m (${payload.creditProfile.oldestAccountAge} mos)`);
+  }
   if (payload.creditProfile.negativeItems?.length) {
     push('creditProfile', 'negativeItems', 'Negative Items', `${payload.creditProfile.negativeItems.length} item(s)`);
   }
   if (payload.creditProfile.debtAccounts?.length) {
-    push('creditProfile', 'debtAccounts', 'Debt Accounts', `${payload.creditProfile.debtAccounts.length} account(s)`);
+    push('creditProfile', 'debtAccounts', 'Open / Debt Accounts', `${payload.creditProfile.debtAccounts.length} account(s)`);
   }
   if (payload.creditProfile.inquiries?.length) {
     push('creditProfile', 'inquiries', 'Hard Inquiries', `${payload.creditProfile.inquiries.length} inquiry(ies)`);
+  } else if (payload.creditProfile.numberOfInquiries) {
+    push('creditProfile', 'numberOfInquiries', 'Hard Inquiries', `${payload.creditProfile.numberOfInquiries} inquiry(ies)`);
+  }
+  const pi = payload.creditProfile.personalInfoOnReport;
+  if (pi?.dateOfBirth || pi?.ssnLast4 || pi?.currentAddress || pi?.employers?.length) {
+    const parts = [
+      pi.dateOfBirth ? `DOB ${pi.dateOfBirth}` : null,
+      pi.ssnLast4 ? `SSN ***-**-${pi.ssnLast4}` : null,
+      pi.currentAddress ? pi.currentAddress : null,
+      pi.employers?.length ? `Employer: ${pi.employers[0]}` : null,
+    ].filter(Boolean);
+    if (parts.length > 0) {
+      push('creditProfile', 'personalInfoOnReport', 'Report Header Identity', parts.join(' · '));
+    }
   }
 
   push('serviceConnections', 'monitoringProvider', 'Monitoring Provider', payload.serviceConnections.monitoringProvider);
@@ -660,7 +692,7 @@ function applyDirectJsonHints(
     serviceConnections.monitoringProvider = serviceConnections.monitoringProvider || str('monitoringProvider');
   }
   const cp = directJson.creditProfile as Record<string, unknown> | undefined;
-  const scoresObj = (cp?.currentScores || directJson.scores) as Record<string, unknown> | undefined;
+  const scoresObj = (cp?.currentScores || cp?.scores || directJson.scores) as Record<string, unknown> | undefined;
   if (scoresObj) {
     creditProfile.scores = creditProfile.scores || {};
     for (const b of ['equifax', 'experian', 'transunion'] as const) {
@@ -669,6 +701,63 @@ function applyDirectJsonHints(
         creditProfile.scores[b] = val;
       }
     }
+  }
+
+  const rawDebts = (cp?.debtAccounts || directJson.debtAccounts) as any[] | undefined;
+  if (Array.isArray(rawDebts) && rawDebts.length > 0 && (!creditProfile.debtAccounts || creditProfile.debtAccounts.length === 0)) {
+    creditProfile.debtAccounts = rawDebts
+      .filter((d) => d && typeof d.creditor === 'string')
+      .map((d) => ({
+        id: uuidv4(),
+        creditor: String(d.creditor).trim(),
+        accountNumber: d.accountNumber ? String(d.accountNumber) : undefined,
+        balance: Number(d.balance) || 0,
+        interestRate: Number(d.interestRate) || 0,
+        minimumPayment: Number(d.minimumPayment) || 0,
+        creditLimit: d.creditLimit !== undefined ? Number(d.creditLimit) : undefined,
+        dateOpened: normalizeDateIso(d.dateOpened),
+        status: d.status ? String(d.status) : undefined,
+        bureau: d.bureau ? String(d.bureau) : undefined,
+        type: (['CREDIT_CARD', 'PERSONAL_LOAN', 'AUTO', 'STUDENT', 'MEDICAL', 'MORTGAGE', 'OTHER'].includes(String(d.type))
+          ? String(d.type)
+          : 'OTHER') as DebtAccount['type'],
+      }));
+  }
+
+  const rawNegs = (cp?.negativeItems || directJson.negativeItems) as any[] | undefined;
+  if (Array.isArray(rawNegs) && rawNegs.length > 0 && (!creditProfile.negativeItems || creditProfile.negativeItems.length === 0)) {
+    creditProfile.negativeItems = rawNegs
+      .filter((n) => n && typeof n.creditor === 'string')
+      .map((n) => ({
+        id: uuidv4(),
+        type: (['LATE_PAYMENT', 'COLLECTION', 'CHARGE_OFF', 'INQUIRY', 'BANKRUPTCY', 'JUDGMENT'].includes(String(n.type))
+          ? String(n.type)
+          : 'COLLECTION') as NegativeItem['type'],
+        bureau: String(n.bureau || 'All 3 Bureaus'),
+        creditor: String(n.creditor).trim(),
+        accountNumber: n.accountNumber ? String(n.accountNumber) : undefined,
+        balance: n.balance !== undefined ? Number(n.balance) : undefined,
+        dateOpened: normalizeDateIso(n.dateOpened),
+        dateOfFirstDelinquency: normalizeDateIso(n.dateOfFirstDelinquency),
+        impactScore: (Number(n.impactScore) >= 1 && Number(n.impactScore) <= 5 ? Number(n.impactScore) : 4) as NegativeItem['impactScore'],
+        disputeStrategy: 'FORMAL_FCRA',
+        notes: n.notes ? String(n.notes) : undefined,
+      }));
+  }
+
+  const rawInq = (cp?.inquiries || directJson.inquiries) as any[] | undefined;
+  if (Array.isArray(rawInq) && rawInq.length > 0 && (!creditProfile.inquiries || creditProfile.inquiries.length === 0)) {
+    creditProfile.inquiries = rawInq
+      .filter((q) => q && typeof q.creditor === 'string')
+      .map((q) => ({
+        id: uuidv4(),
+        type: 'INQUIRY' as const,
+        bureau: String(q.bureau || 'All 3 Bureaus'),
+        creditor: String(q.creditor).trim(),
+        dateOpened: normalizeDateIso(q.dateOpened || q.date),
+        impactScore: 2 as const,
+        disputeStrategy: 'FORMAL_FCRA' as const,
+      }));
   }
 }
 
@@ -690,22 +779,39 @@ async function enhanceWithNvidiaIfAvailable(options: {
     return { used: false, method: 'DETERMINISTIC' };
   }
 
-  // Only invoke remote AI when dealing with an image OR sparse unstructured text (< 3 deterministic fields)
-  if (!options.imageBuffer && options.current.detectedFields.length >= 3) {
+  // Invoke remote AI for images, sparse unstructured text (< 3 fields), OR any uploaded CREDIT_REPORT so complex tables & accounts are extracted cleanly
+  const isCreditReport = options.current.category === 'CREDIT_REPORT';
+  if (!options.imageBuffer && !isCreditReport && options.current.detectedFields.length >= 3) {
+    return { used: false, method: 'DETERMINISTIC' };
+  }
+  if (!options.imageBuffer && options.text.trim().length < 40) {
     return { used: false, method: 'DETERMINISTIC' };
   }
 
-  const prompt =
-    'Extract only explicitly visible client, business EIN/entity, monitoring provider, and credit score fields from this document. ' +
-    'Return strict JSON with optional keys: identity{firstName,lastName,email,phone,address,city,state,zip}, ' +
-    'business{companyName,ein,entityType,formationState,formationYear,currentNaicsCode,websiteUrl,businessBankName}, ' +
-    'scores{equifax,experian,transunion}, monitoringProvider, summary. Never invent placeholders like XX-XXXXXXX.';
+  const prompt = isCreditReport || options.imageBuffer
+    ? 'Extract ALL visible personal credit, tradeline, derogatory, inquiry, business, and identity fields from this document. ' +
+      'Return strict JSON with optional keys: ' +
+      'identity{firstName,lastName,email,phone,address,city,state,zip}, ' +
+      'personalInfoOnReport{fullName,dateOfBirth,ssnLast4,currentAddress,previousAddresses,employers}, ' +
+      'business{companyName,ein,entityType,formationState,formationYear,currentNaicsCode,websiteUrl,businessBankName}, ' +
+      'scores{equifax,experian,transunion}, monitoringProvider, ' +
+      'summaryMetrics{totalAvailableCredit,totalDebt,currentUtilization,oldestAccountAgeMonths,numberOfInquiries,openAccountsCount,closedAccountsCount,publicRecordsCount}, ' +
+      'debtAccounts[{creditor,type,balance,creditLimit,interestRate,minimumPayment,dateOpened,status,accountNumber,bureau}], ' +
+      'negativeItems[{type,bureau,creditor,accountNumber,balance,dateOpened,dateOfFirstDelinquency,status,notes}], ' +
+      'inquiries[{creditor,bureau,date}], summary. ' +
+      'Valid debtAccounts.type values: CREDIT_CARD,PERSONAL_LOAN,AUTO,STUDENT,MEDICAL,MORTGAGE,OTHER. ' +
+      'Valid negativeItems.type values: LATE_PAYMENT,COLLECTION,CHARGE_OFF,INQUIRY,BANKRUPTCY,JUDGMENT. Never invent placeholders or full 9-digit SSNs.'
+    : 'Extract only explicitly visible client, business EIN/entity, monitoring provider, and credit score fields from this document. ' +
+      'Return strict JSON with optional keys: identity{firstName,lastName,email,phone,address,city,state,zip}, ' +
+      'business{companyName,ein,entityType,formationState,formationYear,currentNaicsCode,websiteUrl,businessBankName}, ' +
+      'scores{equifax,experian,transunion}, monitoringProvider, summary. Never invent placeholders like XX-XXXXXXX.';
 
   try {
     const model = options.imageBuffer
       ? 'meta/llama-3.2-90b-vision-instruct'
       : 'meta/llama-3.1-70b-instruct';
 
+    const redactedSource = redactSensitiveText(options.text).redacted;
     const content = options.imageBuffer
       ? [
           { type: 'text', text: prompt },
@@ -714,7 +820,7 @@ async function enhanceWithNvidiaIfAvailable(options: {
             image_url: { url: `data:${options.mimeType};base64,${options.imageBuffer.toString('base64')}` },
           },
         ]
-      : `${prompt}\n\nDOCUMENT TEXT:\n${options.text.slice(0, 5000)}`;
+      : `${prompt}\n\nDOCUMENT TEXT:\n${redactedSource.slice(0, 12000)}`;
 
     const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
       method: 'POST',
@@ -726,9 +832,9 @@ async function enhanceWithNvidiaIfAvailable(options: {
         model,
         messages: [{ role: 'user', content }],
         temperature: 0.1,
-        max_tokens: 900,
+        max_tokens: 1800,
       }),
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(15000),
     });
 
     if (!res.ok) {
@@ -797,6 +903,121 @@ async function enhanceWithNvidiaIfAvailable(options: {
       const s = Number(aiScores[b]);
       if (s >= 300 && s <= 850 && !options.current.creditProfile.scores[b]) {
         options.current.creditProfile.scores[b] = s;
+      }
+    }
+
+    if (parsed.personalInfoOnReport && typeof parsed.personalInfoOnReport === 'object') {
+      const pi = parsed.personalInfoOnReport;
+      const curPi = options.current.creditProfile.personalInfoOnReport || {};
+      const last4Match = typeof pi.ssnLast4 === 'string' ? pi.ssnLast4.match(/(\d{4})$/)?.[1] : undefined;
+      options.current.creditProfile.personalInfoOnReport = {
+        ...curPi,
+        fullName: curPi.fullName || (typeof pi.fullName === 'string' && !isIgnoredName(pi.fullName) ? pi.fullName.trim() : undefined),
+        dateOfBirth: curPi.dateOfBirth || (typeof pi.dateOfBirth === 'string' ? pi.dateOfBirth.trim() : undefined),
+        ssnLast4: curPi.ssnLast4 || last4Match,
+        currentAddress: curPi.currentAddress || (typeof pi.currentAddress === 'string' ? pi.currentAddress.trim() : undefined),
+        previousAddresses: curPi.previousAddresses?.length ? curPi.previousAddresses : Array.isArray(pi.previousAddresses) ? pi.previousAddresses.map(String) : undefined,
+        employers: curPi.employers?.length ? curPi.employers : Array.isArray(pi.employers) ? pi.employers.map(String) : undefined,
+      };
+    }
+
+    const aiSummary = parsed.summaryMetrics || {};
+    if (typeof aiSummary.totalAvailableCredit === 'number' && !options.current.creditProfile.totalAvailableCredit) {
+      options.current.creditProfile.totalAvailableCredit = aiSummary.totalAvailableCredit;
+    }
+    if (typeof aiSummary.totalDebt === 'number' && !options.current.creditProfile.totalDebt) {
+      options.current.creditProfile.totalDebt = aiSummary.totalDebt;
+    }
+    if (typeof aiSummary.currentUtilization === 'number' && options.current.creditProfile.currentUtilization === undefined) {
+      options.current.creditProfile.currentUtilization = aiSummary.currentUtilization;
+    }
+    if (typeof aiSummary.oldestAccountAgeMonths === 'number' && !options.current.creditProfile.oldestAccountAge) {
+      options.current.creditProfile.oldestAccountAge = aiSummary.oldestAccountAgeMonths;
+    }
+
+    if (Array.isArray(parsed.debtAccounts)) {
+      options.current.creditProfile.debtAccounts = options.current.creditProfile.debtAccounts || [];
+      const existingDebtKeys = new Set(
+        options.current.creditProfile.debtAccounts.map((d) => `${d.creditor.toLowerCase()}:${d.balance}`)
+      );
+      for (const d of parsed.debtAccounts) {
+        if (!d || typeof d.creditor !== 'string' || !d.creditor.trim()) continue;
+        const cred = d.creditor.trim();
+        const bal = Number(d.balance) || 0;
+        if (existingDebtKeys.has(`${cred.toLowerCase()}:${bal}`)) continue;
+        existingDebtKeys.add(`${cred.toLowerCase()}:${bal}`);
+        options.current.creditProfile.debtAccounts.push({
+          id: uuidv4(),
+          creditor: cred,
+          accountNumber: d.accountNumber ? String(d.accountNumber).slice(0, 20) : undefined,
+          balance: bal,
+          creditLimit: typeof d.creditLimit === 'number' ? d.creditLimit : undefined,
+          interestRate: typeof d.interestRate === 'number' ? d.interestRate : 0,
+          minimumPayment: typeof d.minimumPayment === 'number' ? d.minimumPayment : 0,
+          dateOpened: normalizeDateIso(d.dateOpened),
+          status: typeof d.status === 'string' ? d.status : undefined,
+          bureau: typeof d.bureau === 'string' ? d.bureau : undefined,
+          type: (['CREDIT_CARD', 'PERSONAL_LOAN', 'AUTO', 'STUDENT', 'MEDICAL', 'MORTGAGE', 'OTHER'].includes(String(d.type))
+            ? String(d.type)
+            : 'OTHER') as DebtAccount['type'],
+        });
+      }
+    }
+
+    if (Array.isArray(parsed.negativeItems)) {
+      options.current.creditProfile.negativeItems = options.current.creditProfile.negativeItems || [];
+      const existingNegKeys = new Set(
+        options.current.creditProfile.negativeItems.map(
+          (n) => `${n.type}:${n.creditor.toLowerCase()}:${n.bureau.toLowerCase()}`
+        )
+      );
+      for (const n of parsed.negativeItems) {
+        if (!n || typeof n.creditor !== 'string' || !n.creditor.trim()) continue;
+        const negType = (['LATE_PAYMENT', 'COLLECTION', 'CHARGE_OFF', 'INQUIRY', 'BANKRUPTCY', 'JUDGMENT'].includes(String(n.type))
+          ? String(n.type)
+          : 'COLLECTION') as NegativeItem['type'];
+        const bureau = typeof n.bureau === 'string' && n.bureau.trim() ? n.bureau.trim() : 'All 3 Bureaus';
+        const cred = n.creditor.trim();
+        const k = `${negType}:${cred.toLowerCase()}:${bureau.toLowerCase()}`;
+        if (existingNegKeys.has(k)) continue;
+        existingNegKeys.add(k);
+        options.current.creditProfile.negativeItems.push({
+          id: uuidv4(),
+          type: negType,
+          bureau,
+          creditor: cred,
+          accountNumber: n.accountNumber ? String(n.accountNumber).slice(0, 20) : undefined,
+          balance: typeof n.balance === 'number' ? n.balance : undefined,
+          dateOpened: normalizeDateIso(n.dateOpened),
+          dateOfFirstDelinquency: normalizeDateIso(n.dateOfFirstDelinquency),
+          impactScore: negType === 'INQUIRY' ? 2 : negType === 'LATE_PAYMENT' ? 3 : 5,
+          disputeStrategy: negType === 'COLLECTION' ? 'DEBT_VALIDATION' : negType === 'LATE_PAYMENT' ? 'GOODWILL' : 'FORMAL_FCRA',
+          notes: typeof n.status === 'string' ? n.status : typeof n.notes === 'string' ? n.notes : undefined,
+        });
+      }
+    }
+
+    if (Array.isArray(parsed.inquiries)) {
+      options.current.creditProfile.inquiries = options.current.creditProfile.inquiries || [];
+      const existingInqKeys = new Set(
+        options.current.creditProfile.inquiries.map((q) => `${q.creditor.toLowerCase()}:${q.bureau.toLowerCase()}`)
+      );
+      for (const q of parsed.inquiries) {
+        if (!q || typeof q.creditor !== 'string' || !q.creditor.trim()) continue;
+        const bureau = typeof q.bureau === 'string' && q.bureau.trim() ? q.bureau.trim() : 'All 3 Bureaus';
+        const cred = q.creditor.trim();
+        const k = `${cred.toLowerCase()}:${bureau.toLowerCase()}`;
+        if (existingInqKeys.has(k)) continue;
+        existingInqKeys.add(k);
+        options.current.creditProfile.inquiries.push({
+          id: uuidv4(),
+          type: 'INQUIRY',
+          bureau,
+          creditor: cred,
+          dateOpened: normalizeDateIso(q.date),
+          impactScore: 2,
+          disputeStrategy: 'FORMAL_FCRA',
+        });
       }
     }
 
@@ -871,7 +1092,41 @@ export async function extractDocumentAutoFill(
     creditProfile.negativeItems = report.negativeItems;
     creditProfile.debtAccounts = report.debtAccounts;
     creditProfile.inquiries = report.inquiries;
-    if (category === 'CREDIT_REPORT' || report.negativeItems.length > 0 || report.scores.equifax || report.scores.experian || report.scores.transunion) {
+    creditProfile.totalAvailableCredit = report.totalAvailableCredit;
+    creditProfile.totalDebt = report.totalDebt;
+    creditProfile.currentUtilization = report.currentUtilization;
+    creditProfile.oldestAccountAge = report.oldestAccountAge;
+    creditProfile.numberOfInquiries = report.numberOfInquiries;
+    creditProfile.personalInfoOnReport = report.personalInfoOnReport;
+    creditProfile.reportSummary = {
+      ...report.reportSummary,
+      sourceFileName: fileName,
+      monitoringProvider: serviceConnections.monitoringProvider,
+    };
+
+    if (report.personalInfoOnReport) {
+      if (report.personalInfoOnReport.fullName && (!identity.firstName || !identity.lastName)) {
+        const parts = report.personalInfoOnReport.fullName.split(/\s+/).filter(Boolean);
+        if (parts.length >= 2) {
+          if (!identity.firstName && !isIgnoredName(parts[0])) identity.firstName = parts[0];
+          if (!identity.lastName && !isIgnoredName(parts[parts.length - 1])) identity.lastName = parts[parts.length - 1];
+        }
+      }
+      if (report.personalInfoOnReport.phone && !identity.phone) identity.phone = report.personalInfoOnReport.phone;
+      if (report.personalInfoOnReport.currentAddress && !identity.address) {
+        const single = report.personalInfoOnReport.currentAddress.match(/^([^,\n]+),\s*([A-Za-z .'-]+),\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)$/);
+        if (single) {
+          identity.address = single[1].trim();
+          if (!identity.city) identity.city = single[2].trim();
+          if (!identity.state) identity.state = single[3].toUpperCase();
+          if (!identity.zip) identity.zip = single[4];
+        } else {
+          identity.address = report.personalInfoOnReport.currentAddress;
+        }
+      }
+    }
+
+    if (category === 'CREDIT_REPORT' || report.negativeItems.length > 0 || report.debtAccounts.length > 0 || report.scores.equifax || report.scores.experian || report.scores.transunion) {
       creditProfile.reportText = text;
     }
     parseNotes = report.parseNotes;
@@ -989,7 +1244,7 @@ export function mergeDocumentAutoFills(results: FileExtractionResult[]): {
       }
     }
     for (const debt of e.creditProfile.debtAccounts || []) {
-      const key = `${debt.creditor.toLowerCase()}:${debt.balance}`;
+      const key = `${debt.creditor.toLowerCase()}:${(debt.accountNumber || debt.type).toLowerCase()}:${debt.balance}`;
       if (!debtSeen.has(key)) {
         debtSeen.add(key);
         merged.creditProfile.debtAccounts!.push(debt);
@@ -1001,6 +1256,27 @@ export function mergeDocumentAutoFills(results: FileExtractionResult[]): {
         inqSeen.add(key);
         merged.creditProfile.inquiries!.push(inq);
       }
+    }
+    if (e.creditProfile.totalAvailableCredit && !merged.creditProfile.totalAvailableCredit) {
+      merged.creditProfile.totalAvailableCredit = e.creditProfile.totalAvailableCredit;
+    }
+    if (e.creditProfile.totalDebt && !merged.creditProfile.totalDebt) {
+      merged.creditProfile.totalDebt = e.creditProfile.totalDebt;
+    }
+    if (e.creditProfile.currentUtilization !== undefined && merged.creditProfile.currentUtilization === undefined) {
+      merged.creditProfile.currentUtilization = e.creditProfile.currentUtilization;
+    }
+    if (e.creditProfile.oldestAccountAge && (!merged.creditProfile.oldestAccountAge || e.creditProfile.oldestAccountAge > merged.creditProfile.oldestAccountAge)) {
+      merged.creditProfile.oldestAccountAge = e.creditProfile.oldestAccountAge;
+    }
+    if (e.creditProfile.numberOfInquiries !== undefined) {
+      merged.creditProfile.numberOfInquiries = Math.max(merged.creditProfile.numberOfInquiries ?? 0, e.creditProfile.numberOfInquiries);
+    }
+    if (e.creditProfile.personalInfoOnReport && !merged.creditProfile.personalInfoOnReport) {
+      merged.creditProfile.personalInfoOnReport = e.creditProfile.personalInfoOnReport;
+    }
+    if (e.creditProfile.reportSummary && !merged.creditProfile.reportSummary) {
+      merged.creditProfile.reportSummary = e.creditProfile.reportSummary;
     }
     if (e.creditProfile.reportText) {
       reportChunks.push(e.creditProfile.reportText);
@@ -1131,69 +1407,34 @@ export function applyAutoFillToClient(
 
   if (areaSet.has('creditProfile')) {
     const cp = extraction.creditProfile;
-    if (cp.scores) {
-      const mergedScores = { ...client.creditProfile.currentScores };
-      if (cp.scores.equifax) {
-        mergedScores.equifax = cp.scores.equifax;
-        updatedFields.push('creditProfile.currentScores.equifax');
-      }
-      if (cp.scores.experian) {
-        mergedScores.experian = cp.scores.experian;
-        updatedFields.push('creditProfile.currentScores.experian');
-      }
-      if (cp.scores.transunion) {
-        mergedScores.transunion = cp.scores.transunion;
-        updatedFields.push('creditProfile.currentScores.transunion');
-      }
-      client.creditProfile.currentScores = mergedScores;
+    let reparsed: ReturnType<typeof parseReport> | null = null;
+    if (cp.reportText && cp.reportText.trim().length >= 50) {
+      reparsed = parseReport(cp.reportText);
     }
 
-    if (cp.reportText && cp.reportText.trim().length > 20) {
-      client.creditProfile.reportText = cp.reportText;
-      updatedFields.push('creditProfile.reportText');
-      if (cp.reportText.trim().length >= 50) {
-        const parsedSummary = parseReport(cp.reportText);
-        if (parsedSummary.totalAvailableCredit) client.creditProfile.totalAvailableCredit = parsedSummary.totalAvailableCredit;
-        if (parsedSummary.totalDebt) client.creditProfile.totalDebt = parsedSummary.totalDebt;
-        if (parsedSummary.currentUtilization !== undefined) client.creditProfile.currentUtilization = parsedSummary.currentUtilization;
-        if (parsedSummary.numberOfInquiries !== undefined) client.creditProfile.numberOfInquiries = parsedSummary.numberOfInquiries;
-        if (parsedSummary.oldestAccountAge) client.creditProfile.oldestAccountAge = parsedSummary.oldestAccountAge;
+    const syncedFields = syncParsedCreditIntoClient(
+      client,
+      {
+        scores: { ...(reparsed?.scores || {}), ...(cp.scores || {}) },
+        negativeItems: cp.negativeItems?.length ? cp.negativeItems : reparsed?.negativeItems,
+        inquiries: cp.inquiries?.length ? cp.inquiries : reparsed?.inquiries,
+        debtAccounts: cp.debtAccounts?.length ? cp.debtAccounts : reparsed?.debtAccounts,
+        reportText: cp.reportText,
+        totalAvailableCredit: cp.totalAvailableCredit ?? reparsed?.totalAvailableCredit,
+        totalDebt: cp.totalDebt ?? reparsed?.totalDebt,
+        currentUtilization: cp.currentUtilization ?? reparsed?.currentUtilization,
+        numberOfInquiries: cp.numberOfInquiries ?? reparsed?.numberOfInquiries,
+        oldestAccountAge: cp.oldestAccountAge ?? reparsed?.oldestAccountAge,
+        personalInfoOnReport: cp.personalInfoOnReport ?? reparsed?.personalInfoOnReport,
+        reportSummary: cp.reportSummary ?? reparsed?.reportSummary,
+      },
+      {
+        sourceLabel: uploadedDocs[0]?.fileName || 'Document Upload',
+        monitoringProvider: extraction.serviceConnections?.monitoringProvider,
+        fillIdentityFromReport: areaSet.has('identity') || !client.address || !client.phone,
       }
-    }
-
-    if (cp.negativeItems && cp.negativeItems.length > 0) {
-      const existingKeys = new Set(
-        client.creditProfile.negativeItems.map(
-          (i) => `${i.type}:${i.creditor.toLowerCase()}:${i.bureau.toLowerCase()}`
-        )
-      );
-      let addedNeg = 0;
-      for (const item of cp.negativeItems) {
-        const key = `${item.type}:${item.creditor.toLowerCase()}:${item.bureau.toLowerCase()}`;
-        if (!existingKeys.has(key)) {
-          existingKeys.add(key);
-          client.creditProfile.negativeItems.push(item as NegativeItem);
-          addedNeg += 1;
-        }
-      }
-      if (addedNeg > 0) updatedFields.push(`creditProfile.negativeItems(+${addedNeg})`);
-    }
-
-    if (cp.debtAccounts && cp.debtAccounts.length > 0) {
-      const existingDebt = new Set(
-        client.creditProfile.debtAccounts.map((d) => `${d.creditor.toLowerCase()}:${d.balance}`)
-      );
-      let addedDebt = 0;
-      for (const debt of cp.debtAccounts) {
-        const key = `${debt.creditor.toLowerCase()}:${debt.balance}`;
-        if (!existingDebt.has(key)) {
-          existingDebt.add(key);
-          client.creditProfile.debtAccounts.push(debt as DebtAccount);
-          addedDebt += 1;
-        }
-      }
-      if (addedDebt > 0) updatedFields.push(`creditProfile.debtAccounts(+${addedDebt})`);
-    }
+    );
+    updatedFields.push(...syncedFields);
   }
 
   if (areaSet.has('serviceConnections') && extraction.serviceConnections.monitoringProvider) {

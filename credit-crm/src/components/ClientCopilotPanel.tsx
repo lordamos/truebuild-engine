@@ -14,6 +14,7 @@ import {
 import type { Client, CopilotAnswer, CopilotRecommendation } from '../types/credit';
 
 const PRESET_QUESTIONS = [
+  'Analyze personal credit utilization & accounts',
   'What inaccurate items need investigation?',
   'Which documents are missing?',
   'What changed since the previous credit report?',

@@ -290,11 +290,42 @@ export interface NegativeItem {
 export interface DebtAccount {
   id: string;
   creditor: string;
+  accountNumber?: string;
   balance: number;
   interestRate: number;
   minimumPayment: number;
   creditLimit?: number;
-  type: 'CREDIT_CARD' | 'PERSONAL_LOAN' | 'AUTO' | 'STUDENT' | 'MEDICAL' | 'OTHER';
+  highBalance?: number;
+  dateOpened?: string;
+  status?: string;
+  paymentStatus?: string;
+  bureau?: string;
+  type: 'CREDIT_CARD' | 'PERSONAL_LOAN' | 'AUTO' | 'STUDENT' | 'MEDICAL' | 'MORTGAGE' | 'OTHER';
+}
+
+export interface CreditReportPersonalInfo {
+  fullName?: string;
+  dateOfBirth?: string;
+  yearOfBirth?: string;
+  ssnLast4?: string;
+  currentAddress?: string;
+  previousAddresses?: string[];
+  employers?: string[];
+  phone?: string;
+}
+
+export interface CreditReportSummaryMetrics {
+  openAccountsCount?: number;
+  closedAccountsCount?: number;
+  positiveAccountsCount?: number;
+  delinquentAccountsCount?: number;
+  publicRecordsCount?: number;
+  totalBalances?: number;
+  totalCreditLimits?: number;
+  monthlyPaymentsTotal?: number;
+  lastParsedAt?: string;
+  sourceFileName?: string;
+  monitoringProvider?: string;
 }
 
 export interface CreditProfile {
@@ -312,6 +343,8 @@ export interface CreditProfile {
   totalDebt?: number;
   oldestAccountAge?: number; // months
   numberOfInquiries?: number;
+  personalInfoOnReport?: CreditReportPersonalInfo;
+  reportSummary?: CreditReportSummaryMetrics;
 }
 
 export interface ShellEntityRecord {
@@ -474,6 +507,13 @@ export interface DocumentAutoFillPayload {
     negativeItems?: NegativeItem[];
     debtAccounts?: DebtAccount[];
     inquiries?: NegativeItem[];
+    totalAvailableCredit?: number;
+    totalDebt?: number;
+    currentUtilization?: number;
+    oldestAccountAge?: number;
+    numberOfInquiries?: number;
+    personalInfoOnReport?: CreditReportPersonalInfo;
+    reportSummary?: CreditReportSummaryMetrics;
     reportText?: string;
   };
   serviceConnections: {
@@ -1451,6 +1491,15 @@ export interface ClientProgressReport {
   discrepanciesCount: number;
   documentsCollected: number;
   nextMilestones: string[];
+  personalSummary?: {
+    utilizationPct: number;
+    totalAvailableCredit: number;
+    totalDebt: number;
+    oldestAccountAgeMonths: number;
+    inquiriesCount: number;
+    debtAccountsCount: number;
+    negativeItemsCount: number;
+  };
   croaComplianceNotice: string;
 }
 

@@ -36,6 +36,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { DocumentAutoFillPanel } from '../components/DocumentAutoFillPanel';
+import { PersonalCreditBreakdown } from '../components/PersonalCreditBreakdown';
 
 const API = '/api';
 
@@ -709,7 +710,25 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                 </ResponsiveContainer>
               </div>
             </div>
-          </div>
+
+          <PersonalCreditBreakdown
+            scores={c.currentScores}
+            targetScore={c.targetScore}
+            currentUtilization={c.currentUtilization}
+            totalAvailableCredit={c.totalAvailableCredit}
+            totalDebt={c.totalDebt}
+            oldestAccountAge={c.oldestAccountAge}
+            numberOfInquiries={c.numberOfInquiries}
+            personalInfoOnReport={c.personalInfoOnReport}
+            reportSummary={c.reportSummary}
+            debtAccounts={c.debtAccounts || []}
+            negativeItems={c.negativeItems || []}
+            hasReportText={c.hasReportText}
+            onUploadReport={() => setTab('documents')}
+            onRunAiAnalysis={isSelfService ? () => void submitIntake() : undefined}
+            aiBusy={submitting}
+          />
+        </div>
         )}
 
         {/* TAB 2: Guided Credit Report, License & Company Upload + AI Auto-Fill */}
@@ -774,19 +793,24 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                   <p className="text-[11px] text-zinc-400 leading-relaxed">
                     Drag &amp; drop or browse PDF, HTML, or TXT from Experian, Equifax, TransUnion, IdentityIQ, or SmartCredit.
                   </p>
-                  {(c.currentScores?.equifax || c.currentScores?.experian || c.currentScores?.transunion || c.negativeItemsCount > 0) && (
-                    <div className="grid grid-cols-3 gap-1.5 pt-1 text-[10px] font-mono">
-                      <div className="rounded bg-[#141418] border border-white/[0.08] px-2 py-1 text-center">
-                        <div className="text-zinc-500">EQ</div>
-                        <div className="text-[#F4F4F5] font-bold">{c.currentScores?.equifax ?? '—'}</div>
+                  {(c.currentScores?.equifax || c.currentScores?.experian || c.currentScores?.transunion || c.negativeItemsCount > 0 || (c.debtAccountsCount ?? 0) > 0) && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono">
+                        <div className="rounded bg-[#141418] border border-white/[0.08] px-2 py-1 text-center">
+                          <div className="text-zinc-500">EQ</div>
+                          <div className="text-[#F4F4F5] font-bold">{c.currentScores?.equifax ?? '—'}</div>
+                        </div>
+                        <div className="rounded bg-[#141418] border border-white/[0.08] px-2 py-1 text-center">
+                          <div className="text-zinc-500">EX</div>
+                          <div className="text-[#F4F4F5] font-bold">{c.currentScores?.experian ?? '—'}</div>
+                        </div>
+                        <div className="rounded bg-[#141418] border border-white/[0.08] px-2 py-1 text-center">
+                          <div className="text-zinc-500">TU</div>
+                          <div className="text-[#F4F4F5] font-bold">{c.currentScores?.transunion ?? '—'}</div>
+                        </div>
                       </div>
-                      <div className="rounded bg-[#141418] border border-white/[0.08] px-2 py-1 text-center">
-                        <div className="text-zinc-500">EX</div>
-                        <div className="text-[#F4F4F5] font-bold">{c.currentScores?.experian ?? '—'}</div>
-                      </div>
-                      <div className="rounded bg-[#141418] border border-white/[0.08] px-2 py-1 text-center">
-                        <div className="text-zinc-500">TU</div>
-                        <div className="text-[#F4F4F5] font-bold">{c.currentScores?.transunion ?? '—'}</div>
+                      <div className="text-[10px] font-mono text-zinc-400 text-center">
+                        Util {c.currentUtilization ?? 0}% · {c.debtAccountsCount ?? 0} acct · {c.negativeItemsCount ?? 0} neg · {c.numberOfInquiries ?? 0} inq
                       </div>
                     </div>
                   )}
@@ -1347,7 +1371,25 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                 ))}
               </div>
             </div>
-          </div>
+
+          <PersonalCreditBreakdown
+            scores={c.currentScores}
+            targetScore={c.targetScore}
+            currentUtilization={c.currentUtilization}
+            totalAvailableCredit={c.totalAvailableCredit}
+            totalDebt={c.totalDebt}
+            oldestAccountAge={c.oldestAccountAge}
+            numberOfInquiries={c.numberOfInquiries}
+            personalInfoOnReport={c.personalInfoOnReport}
+            reportSummary={c.reportSummary}
+            debtAccounts={c.debtAccounts || []}
+            negativeItems={c.negativeItems || []}
+            hasReportText={c.hasReportText}
+            onUploadReport={() => setTab('documents')}
+            onRunAiAnalysis={isSelfService ? () => void submitIntake() : undefined}
+            aiBusy={submitting}
+          />
+        </div>
         )}
 
         {/* TAB 5: Dispute Status */}

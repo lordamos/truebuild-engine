@@ -924,6 +924,16 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
+                            {(c.creditProfile?.currentScores?.equifax || c.creditProfile?.currentScores?.experian || c.creditProfile?.currentScores?.transunion) && (
+                              <span className="text-[9px] font-mono font-semibold text-white bg-white/[0.06] px-1.5 py-0.5 rounded border border-white/[0.12] tabular-nums">
+                                EQ {c.creditProfile.currentScores.equifax ?? '—'} · EX {c.creditProfile.currentScores.experian ?? '—'} · TU {c.creditProfile.currentScores.transunion ?? '—'}
+                              </span>
+                            )}
+                            {c.creditProfile?.currentUtilization !== undefined && (c.creditProfile?.totalAvailableCredit || c.creditProfile.currentUtilization > 0) && (
+                              <span className="text-[9px] font-mono font-semibold text-sky-300 bg-sky-500/10 px-1.5 py-0.5 rounded border border-sky-500/25 tabular-nums">
+                                Util {c.creditProfile.currentUtilization}%
+                              </span>
+                            )}
                             {c.selfRegistered && (
                               <span className="text-[9px] font-mono font-semibold text-sky-300 bg-sky-500/10 px-1.5 py-0.5 rounded border border-sky-500/25">
                                 PORTAL
@@ -1029,6 +1039,14 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-3 shrink-0">
+                  {(c.creditProfile?.currentScores?.equifax || c.creditProfile?.currentScores?.experian || c.creditProfile?.currentScores?.transunion) && (
+                    <span className="text-[10px] font-mono font-semibold text-white bg-white/[0.06] px-2.5 py-1 rounded-lg border border-white/[0.12] tabular-nums">
+                      EQ {c.creditProfile.currentScores.equifax ?? '—'} · EX {c.creditProfile.currentScores.experian ?? '—'} · TU {c.creditProfile.currentScores.transunion ?? '—'}
+                      {c.creditProfile.currentUtilization !== undefined && (c.creditProfile.totalAvailableCredit || c.creditProfile.currentUtilization > 0)
+                        ? ` · ${c.creditProfile.currentUtilization}% util`
+                        : ''}
+                    </span>
+                  )}
                   <span
                     className={`text-[10px] px-2.5 py-1 rounded-full font-semibold border ${STAGE_BADGE[meta.color]}`}
                   >

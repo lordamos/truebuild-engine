@@ -188,4 +188,140 @@ describe('documentExtractor', () => {
     assert.equal(csvRes.extracted.business.ein, '71-8280188');
     assert.equal(csvRes.extracted.identity.zip, '32801');
   });
+
+  it('extracts complete personal credit details, fills client dossier, syncs funding readiness, and feeds AI analyzers', async () => {
+    const { runAllAgents } = await import('../server/core/agentRunner.js');
+    const { answerClientCopilotQuestion } = await import('../server/core/copilot.js');
+
+    const fullPersonalReport = `
+      IdentityIQ Tri-Bureau Personal Credit Report
+      Consumer Name: Marcus Vance
+      Date of Birth: 05/14/1986
+      SSN: XXX-XX-4912
+      Current Address: 742 Palm Bay Rd, Palm Bay, FL 32905
+      Employer: Space Coast Engineering
+      Phone: (321) 555-0192
+
+      TransUnion | Experian | Equifax
+      648 | 635 | 642
+
+      Revolving Accounts
+      Account: Chase Sapphire Preferred
+      Account #: 4412-XXXX-XXXX-8812
+      Credit Card | Status: Open / Pays as agreed
+      Date Opened: 03/2018
+      Balance: $1,500
+      Credit Limit: $10,000
+      APR: 21.99%
+      Monthly Payment: $45
+      Bureau: All 3 Bureaus
+
+      Account: Navy Federal CashRewards
+      Credit Card | Status: Open / Current
+      Date Opened: 06/2020
+      Balance: $0
+      Credit Limit: $10,000
+      Monthly Payment: $0
+      Bureau: Equifax
+
+      Installment & Mortgage Loans
+      Account: Ally Financial Auto
+      Auto Loan | Status: Open / Current
+      Date Opened: 02/2022
+      Balance: $14,200
+      Original Amount: $24,000
+      APR: 6.49%
+      Monthly Payment: $485
+
+      Account: Wells Fargo Home Mortgage
+      Mortgage | Status: Open / Current
+      Date Opened: 01/2019
+      Balance: $210,000
+      Original Amount: $260,000
+      APR: 4.25%
+      Monthly Payment: $1,490
+
+      Derogatory Accounts
+      Account: Midland Credit Management
+      TransUnion: Balance $1,250 | DOFD 04/2022 | In Collections
+      Experian: Balance $1,580 | DOFD 08/2022 | Collection Account
+      Equifax: Balance $1,250 | DOFD 04/2022 | In Collections
+
+      Account: Capital One Quicksilver
+      Credit Card | Status: Open - 30 Days Late 01/2025
+      Date Opened: 05/2021
+      Balance: $2,500
+      Credit Limit: $5,000
+      Monthly Payment: $75
+      Bureau: Experian
+
+      Hard Inquiries
+      02/14/2025 | Chase Card Services | Experian
+      01/10/2025 | Amex Bank | TransUnion
+    `;
+
+    const extractionRes = await extractDocumentAutoFill(
+      {
+        fileName: 'marcus_tri_bureau_report.txt',
+        mimeType: 'text/plain',
+        contentBase64: Buffer.from(fullPersonalReport, 'utf8').toString('base64'),
+      },
+      { useAi: false }
+    );
+
+    const cp = extractionRes.extracted.creditProfile;
+    assert.equal(cp.scores?.transunion, 648);
+    assert.equal(cp.scores?.experian, 635);
+    assert.equal(cp.scores?.equifax, 642);
+    assert.equal(cp.personalInfoOnReport?.ssnLast4, '4912');
+    assert.equal(cp.personalInfoOnReport?.dateOfBirth, '1986-05-14');
+    assert.equal(cp.personalInfoOnReport?.employers?.[0], 'Space Coast Engineering');
+
+    // Should capture ALL debt/open cards ($10k + $10k + $5k = $25k limit, $4k card balances => 16% util) + Auto + Mortgage
+    assert.ok((cp.debtAccounts?.length ?? 0) >= 5, `Expected >=5 debt accounts, got ${cp.debtAccounts?.length}`);
+    assert.equal(cp.totalAvailableCredit, 25000);
+    assert.equal(cp.currentUtilization, 16);
+    assert.ok((cp.oldestAccountAge ?? 0) >= 60);
+    // Midland split across 3 bureaus + Capital One 30d late + 2 inquiries
+    assert.ok((cp.negativeItems?.length ?? 0) >= 4);
+    assert.equal(cp.inquiries?.length, 2);
+    assert.equal(cp.numberOfInquiries, 2);
+
+    const blankClient = makeBlankClient();
+    blankClient.firstName = '';
+    blankClient.lastName = '';
+    applyAutoFillToClient(
+      blankClient,
+      extractionRes.extracted,
+      ['identity', 'creditProfile', 'serviceConnections'],
+      [extractionRes.fileRecord]
+    );
+
+    assert.equal(blankClient.firstName, 'Marcus');
+    assert.equal(blankClient.lastName, 'Vance');
+    assert.equal(blankClient.city, 'Palm Bay');
+    assert.equal(blankClient.state, 'FL');
+    assert.equal(blankClient.zip, '32905');
+    assert.equal(blankClient.creditProfile.totalAvailableCredit, 25000);
+    assert.equal(blankClient.creditProfile.currentUtilization, 16);
+    assert.equal(blankClient.creditProfile.numberOfInquiries, 2);
+    assert.ok((blankClient.fundingReadiness?.trackedAccounts?.length ?? 0) >= 5);
+    assert.ok(blankClient.creditProfile.negativeItems.some((n) => n.type === 'INQUIRY' && n.creditor.includes('Amex')));
+
+    // Verify AI analyzers ingest all extracted personal credit data
+    const agentOutputs = await runAllAgents(blankClient);
+    const auditText = agentOutputs.COMPREHENSIVE_AUDIT?.output || '';
+    assert.ok(auditText.includes('Chase Sapphire Preferred'));
+    assert.ok(auditText.includes('$25,000'));
+    assert.ok(auditText.includes('16%'));
+    assert.ok(auditText.includes('Space Coast Engineering'));
+
+    const copilotAnswer = await answerClientCopilotQuestion(
+      blankClient,
+      'Analyze personal credit utilization and accounts'
+    );
+    assert.ok(copilotAnswer.answer.includes('16%'));
+    assert.ok(copilotAnswer.answer.includes('$25,000'));
+    assert.ok(copilotAnswer.answer.includes('Chase Sapphire Preferred'));
+  });
 });

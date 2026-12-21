@@ -3,8 +3,10 @@ import { v4 as uuidv4 } from 'uuid';
 import { getAllClients, getClientById, getRawStore, saveClient, deleteClient, getClientByToken } from '../core/dataStore.js';
 import { dispatchEmail, getClientsNeedingOverdueAlert, getClientsNeedingPostCare } from '../core/emailScheduler.js';
 import { runAllAgents, runAllBusinessAudits, runAgent } from '../core/agentRunner.js';
-import { parseReport } from '../core/reportParser.js';
+import { parseReport, syncParsedCreditIntoClient } from '../core/reportParser.js';
 import { applyIntelligentDocumentsToClient, computeMissingDocumentChecklist } from '../core/documentIntelligence.js';
+import { evaluateClientFundability } from '../../shared/fundingReadiness.js';
+import { runOverseerOrchestration } from '../core/orchestrator.js';
 import { extractBatchFromBody } from './documents.js';
 import type {
   AutoFillArea,
@@ -518,17 +520,13 @@ clientRouter.post('/intake/:token/submit', async (req, res) => {
   const reportText: string = body.reportText ?? '';
 
   // AUTO-PARSE the credit report
-  if (reportText.length > 100) {
+  if (reportText.length > 50) {
     const parsed = parseReport(reportText);
-    client.creditProfile.reportText = reportText;
-    client.creditProfile.currentScores = { ...client.creditProfile.currentScores, ...parsed.scores };
-    client.creditProfile.negativeItems = parsed.negativeItems;
-    client.creditProfile.debtAccounts = parsed.debtAccounts;
-    client.creditProfile.totalAvailableCredit = parsed.totalAvailableCredit;
-    client.creditProfile.totalDebt = parsed.totalDebt;
-    client.creditProfile.currentUtilization = parsed.currentUtilization;
-    client.creditProfile.numberOfInquiries = parsed.numberOfInquiries;
-    client.creditProfile.oldestAccountAge = parsed.oldestAccountAge;
+    syncParsedCreditIntoClient(
+      client,
+      { ...parsed, reportText },
+      { sourceLabel: 'Client Intake Form', fillIdentityFromReport: true }
+    );
   }
 
   if (body.firstName) client.firstName = body.firstName;
@@ -536,16 +534,21 @@ clientRouter.post('/intake/:token/submit', async (req, res) => {
   if (body.email) client.email = body.email;
   if (body.phone) client.phone = body.phone;
 
+  evaluateClientFundability(client);
   saveClient(client);
 
-  // Auto-run all 8 agents immediately
+  // Trigger Overseer orchestration synchronously + run full 8-agent suite in background
+  runOverseerOrchestration(client, client.email || 'intake-submit');
   runAllAgents(client).then(outputs => {
     const updated = getClientById(client.id);
     if (!updated) return;
     const newDisputes = Object.values(outputs).flatMap(r => r?.letters ?? []);
     updated.agentOutputs = { ...updated.agentOutputs, ...outputs };
-    updated.disputes = [...updated.disputes, ...newDisputes];
-    updated.stage = 'DOCS_VERIFIED';
+    if (newDisputes.length > 0 && updated.disputes.length === 0) {
+      updated.disputes = newDisputes;
+    }
+    if (updated.stage === 'NEW') updated.stage = 'DOCS_VERIFIED';
+    evaluateClientFundability(updated);
     saveClient(updated);
     console.log(`[AutoAgent] ✅ All 8 agents completed for ${client.firstName} ${client.lastName}`);
   }).catch(e => console.error('[AutoAgent] Error:', e.message));
@@ -566,41 +569,47 @@ clientRouter.post('/:id/parse-and-run', async (req, res) => {
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
 
   const { reportText } = req.body;
-  if (!reportText || reportText.trim().length < 50) {
-    return res.status(400).json({ success: false, error: 'Report text is too short. Paste the full credit report.' });
+  const effectiveReport = (typeof reportText === 'string' && reportText.trim().length >= 50)
+    ? reportText.trim()
+    : (client.creditProfile.reportText || '').trim();
+  if (effectiveReport.length < 50) {
+    return res.status(400).json({ success: false, error: 'Report text is too short. Upload a report document or paste the full credit report.' });
   }
 
-  // Step 1: Parse
-  const parsed = parseReport(reportText);
-  client.creditProfile.reportText = reportText;
-  client.creditProfile.currentScores = { ...client.creditProfile.currentScores, ...parsed.scores };
-  client.creditProfile.negativeItems = parsed.negativeItems;
-  client.creditProfile.debtAccounts = parsed.debtAccounts;
-  client.creditProfile.totalAvailableCredit = parsed.totalAvailableCredit;
-  client.creditProfile.totalDebt = parsed.totalDebt;
-  client.creditProfile.currentUtilization = parsed.currentUtilization;
-  client.creditProfile.numberOfInquiries = parsed.numberOfInquiries;
-  client.creditProfile.oldestAccountAge = parsed.oldestAccountAge;
+  // Step 1: Parse & Fill complete Personal Credit profile into client dossier
+  const parsed = parseReport(effectiveReport);
+  syncParsedCreditIntoClient(
+    client,
+    { ...parsed, reportText: effectiveReport },
+    { sourceLabel: 'Auto Repair / Parse & Run', fillIdentityFromReport: true }
+  );
+  evaluateClientFundability(client);
   saveClient(client);
 
-  // Step 2: Run all 8 agents
+  // Step 2: Run all 8 agents + Overseer Orchestrator
   const outputs = await runAllAgents(client);
   const newDisputes = Object.values(outputs).flatMap(r => r?.letters ?? []);
   client.agentOutputs = { ...client.agentOutputs, ...outputs };
-  client.disputes = [...(client.disputes ?? []), ...newDisputes];
+  if (newDisputes.length > 0 && client.disputes.length === 0) {
+    client.disputes = newDisputes;
+  } else if (newDisputes.length > 0) {
+    client.disputes = [...client.disputes, ...newDisputes];
+  }
   if (client.stage === 'NEW') client.stage = 'DOCS_VERIFIED';
-  
+
   if (newDisputes.length > 0) {
     const entry = await dispatchEmail(client, 'LETTERS_READY');
     client.emailLog.push(entry);
   }
-  
+
+  const actor = getRequestUser(req);
+  runOverseerOrchestration(client, actor.email);
   saveClient(client);
 
   res.json({
     success: true,
     data: {
-      client,
+      client: maskClient(client),
       parseNotes: parsed.parseNotes,
       summary: {
         scoresFound: Object.keys(parsed.scores).length,
@@ -1349,6 +1358,14 @@ clientRouter.post('/intake/:token/extract-document', async (req, res) => {
         scores: merged.creditProfile.scores || {},
         negativeItemsCount: merged.creditProfile.negativeItems?.length || 0,
         debtAccountsCount: merged.creditProfile.debtAccounts?.length || 0,
+        inquiriesCount: merged.creditProfile.inquiries?.length || 0,
+        currentUtilization: merged.creditProfile.currentUtilization,
+        totalAvailableCredit: merged.creditProfile.totalAvailableCredit,
+        totalDebt: merged.creditProfile.totalDebt,
+        oldestAccountAge: merged.creditProfile.oldestAccountAge,
+        negativeItems: merged.creditProfile.negativeItems || [],
+        debtAccounts: merged.creditProfile.debtAccounts || [],
+        inquiries: merged.creditProfile.inquiries || [],
         warnings: merged.warnings,
         files,
       },
@@ -1388,6 +1405,17 @@ clientRouter.post('/:id/documents/extract', async (req, res) => {
       const appliedOut = applyIntelligentDocumentsToClient(client, merged, selectedAreas, files, {
         extraSeedEins: seedEins,
       });
+      evaluateClientFundability(client);
+      if (req.body?.runAiAnalysis === true) {
+        const outputs = await runAllAgents(client);
+        const newDisputes = Object.values(outputs).flatMap((r) => r?.letters ?? []);
+        client.agentOutputs = { ...client.agentOutputs, ...outputs };
+        if (newDisputes.length > 0 && client.disputes.length === 0) {
+          client.disputes = newDisputes;
+        }
+        if (client.stage === 'NEW') client.stage = 'DOCS_VERIFIED';
+        runOverseerOrchestration(client, actor.email);
+      }
       saveClient(client);
       recordAuditEvent({
         workspaceId: client.workspaceId || DEFAULT_WORKSPACE_ID,
@@ -1435,12 +1463,12 @@ clientRouter.post('/:id/documents/extract', async (req, res) => {
 });
 
 // POST /api/clients/:id/documents/apply
-clientRouter.post('/:id/documents/apply', (req, res) => {
+clientRouter.post('/:id/documents/apply', async (req, res) => {
   const actor = getRequestUser(req);
   const client = getClientById(req.params.id);
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
 
-  const { extraction, selectedAreas, files } = req.body || {};
+  const { extraction, selectedAreas, files, runAiAnalysis } = req.body || {};
   if (!extraction || typeof extraction !== 'object') {
     return res.status(400).json({ success: false, error: 'Missing extracted document payload.' });
   }
@@ -1463,6 +1491,19 @@ clientRouter.post('/:id/documents/apply', (req, res) => {
       Array.isArray(files) ? files : [],
       { extraSeedEins: seedEins }
     );
+    evaluateClientFundability(client);
+    let agentsCompleted = 0;
+    if (runAiAnalysis === true) {
+      const outputs = await runAllAgents(client);
+      const newDisputes = Object.values(outputs).flatMap((r) => r?.letters ?? []);
+      client.agentOutputs = { ...client.agentOutputs, ...outputs };
+      if (newDisputes.length > 0 && client.disputes.length === 0) {
+        client.disputes = newDisputes;
+      }
+      if (client.stage === 'NEW') client.stage = 'DOCS_VERIFIED';
+      agentsCompleted = Object.keys(outputs).length;
+      runOverseerOrchestration(client, actor.email);
+    }
     saveClient(client);
     recordAuditEvent({
       workspaceId: client.workspaceId || DEFAULT_WORKSPACE_ID,
@@ -1471,7 +1512,7 @@ clientRouter.post('/:id/documents/apply', (req, res) => {
       action: 'DOCUMENTS_APPLIED',
       resourceType: 'DOCUMENT',
       resourceId: client.id,
-      summary: `Saved ${Array.isArray(files) ? files.length : 0} document(s) and updated ${appliedOut.updatedFields.length} field(s)`,
+      summary: `Saved ${Array.isArray(files) ? files.length : 0} document(s) and updated ${appliedOut.updatedFields.length} field(s)${agentsCompleted ? ` + ran ${agentsCompleted} AI agents` : ''}`,
       ip: req.ip,
     });
     return res.json({
@@ -1480,6 +1521,7 @@ clientRouter.post('/:id/documents/apply', (req, res) => {
         updatedFields: appliedOut.updatedFields,
         rejectedFields: appliedOut.rejectedFields,
         conflicts: appliedOut.conflicts,
+        agentsCompleted,
         missingChecklist: computeMissingDocumentChecklist(client),
         client: maskClient(client),
       },

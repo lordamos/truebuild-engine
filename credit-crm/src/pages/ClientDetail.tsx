@@ -20,6 +20,7 @@ import { FcraWalkthroughEngine } from '../components/FcraWalkthroughEngine';
 import { PositiveTradelinesEngine } from '../components/PositiveTradelinesEngine';
 import { FundingReadinessPanel } from '../components/FundingReadinessPanel';
 import { DocumentAutoFillPanel } from '../components/DocumentAutoFillPanel';
+import { PersonalCreditBreakdown } from '../components/PersonalCreditBreakdown';
 import { ClientCopilotPanel } from '../components/ClientCopilotPanel';
 import { TrueBuildOrchestratorPanel } from '../components/TrueBuildOrchestratorPanel';
 import { DisputeLifecycleTimeline } from '../components/DisputeLifecycleTimeline';
@@ -519,7 +520,13 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
         </div>
 
         <div className="flex flex-wrap items-center gap-4 border-t xl:border-t-0 xl:border-l border-white/[0.08] pt-4 xl:pt-0 xl:pl-6 shrink-0">
-          <div className="flex items-center gap-5 text-xs pr-2">
+          <div className="flex flex-wrap items-center gap-5 text-xs pr-2">
+            <div>
+              <div className="text-[10px] font-mono uppercase text-lux-tertiary">Personal Credit</div>
+              <div className="font-mono font-semibold text-white tabular-nums mt-0.5">
+                Util {client.creditProfile.currentUtilization ?? 0}% · ${(client.creditProfile.totalAvailableCredit ?? 0).toLocaleString()} lim · {client.creditProfile.debtAccounts?.length ?? 0} acct
+              </div>
+            </div>
             <div>
               <div className="text-[10px] font-mono uppercase text-lux-tertiary">Fee Status</div>
               <div
@@ -715,9 +722,9 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                         </div>
                       </div>
                       <div className="rounded-lg bg-canvas-base border border-white/[0.08] p-3">
-                        <div className="text-[10px] font-mono uppercase text-lux-tertiary">Derogatories / Monitoring</div>
-                        <div className="text-xs font-medium text-white mt-1">
-                          {client.creditProfile.negativeItems.length} item(s) · {client.serviceConnections?.monitoring?.provider || 'Unconnected'}
+                        <div className="text-[10px] font-mono uppercase text-lux-tertiary">Personal Accounts / Util</div>
+                        <div className="text-xs font-medium text-white mt-1 tabular-nums">
+                          {client.creditProfile.debtAccounts?.length ?? 0} acct · {client.creditProfile.currentUtilization ?? 0}% util · {client.creditProfile.negativeItems.length} items · {client.serviceConnections?.monitoring?.provider || 'Unconnected'}
                         </div>
                       </div>
                     </div>
@@ -784,6 +791,30 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
 
               {/* Tab: Overview */}
               {tab === 'overview' && (
+                <div className="space-y-5">
+                  <PersonalCreditBreakdown
+                    scores={client.creditProfile.currentScores}
+                    targetScore={client.creditProfile.targetScore}
+                    currentUtilization={client.creditProfile.currentUtilization}
+                    totalAvailableCredit={client.creditProfile.totalAvailableCredit}
+                    totalDebt={client.creditProfile.totalDebt}
+                    oldestAccountAge={client.creditProfile.oldestAccountAge}
+                    numberOfInquiries={client.creditProfile.numberOfInquiries}
+                    personalInfoOnReport={client.creditProfile.personalInfoOnReport}
+                    reportSummary={client.creditProfile.reportSummary}
+                    debtAccounts={client.creditProfile.debtAccounts || []}
+                    negativeItems={client.creditProfile.negativeItems || []}
+                    hasReportText={Boolean(client.creditProfile.reportText && client.creditProfile.reportText.length >= 50)}
+                    onUploadReport={() => setTab('documents')}
+                    onRunAiAnalysis={runAgents}
+                    aiBusy={runningAgents}
+                    aiStatusText={
+                      agentsDone > 0
+                        ? `${agentsDone}/8 AI Credit Agents complete (${client.disputes.length} draft/dispute letter(s) generated). Open AI Agents or TrueBuild AI Agents to inspect full breakdowns.`
+                        : undefined
+                    }
+                  />
+
                 <div className="grid md:grid-cols-2 gap-5">
                   {/* Pillar 1 */}
                   <div className="rounded-xl bg-surface-subtle border border-white/[0.08] border-t-2 border-t-[#D4AF6A] p-6 flex flex-col justify-between">
@@ -938,9 +969,10 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                     </div>
                   </div>
                 </div>
+                </div>
               )}
 
-          {/* Tab: Commercial Audit (5 Prompts) */}
+              {/* Tab: Commercial Audit (5 Prompts) */}
           {tab === 'business-audit' && (
             <div className="space-y-6">
               {/* Executive Suite Summary Banner */}

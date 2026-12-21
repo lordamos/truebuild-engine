@@ -67,25 +67,58 @@ export async function runAllAgents(client: Client): Promise<Partial<Record<Agent
 
 // ── Agent 1: Comprehensive Forensic Audit ────────────────────
 function runComprehensiveAudit(client: Client, profile: CreditProfile): AgentResult {
-  const items = profile.negativeItems;
+  const items = profile.negativeItems || [];
+  const debts = profile.debtAccounts || [];
   const chargeOffs = items.filter(i => i.type === 'CHARGE_OFF');
   const collections = items.filter(i => i.type === 'COLLECTION');
   const latePayments = items.filter(i => i.type === 'LATE_PAYMENT');
   const inquiries = items.filter(i => i.type === 'INQUIRY');
+  const publicRecords = items.filter(i => i.type === 'BANKRUPTCY' || i.type === 'JUDGMENT');
   const sorted = [...items].sort((a, b) => b.impactScore - a.impactScore);
 
-  const output = `# 🔍 Forensic Credit Audit Report
-**Client:** ${client.firstName} ${client.lastName} | **Company:** ${client.companyName}
+  const cards = debts.filter(d => d.type === 'CREDIT_CARD');
+  const computedLimit = cards.reduce((s, c) => s + (c.creditLimit ?? 0), 0);
+  const computedCardBal = cards.reduce((s, c) => s + (c.balance || 0), 0);
+  const computedDebt = debts.reduce((s, d) => s + (d.balance || 0), 0) +
+    items.filter(i => i.type === 'COLLECTION' || i.type === 'CHARGE_OFF').reduce((s, i) => s + (i.balance ?? 0), 0);
+
+  const effAvailableCredit = profile.totalAvailableCredit ?? computedLimit;
+  const effTotalDebt = profile.totalDebt ?? computedDebt;
+  const effUtil =
+    profile.currentUtilization !== undefined
+      ? profile.currentUtilization
+      : computedLimit > 0
+      ? Math.round((computedCardBal / computedLimit) * 100)
+      : undefined;
+  const effInquiries = profile.numberOfInquiries ?? inquiries.length;
+  const pi = profile.personalInfoOnReport;
+  const rs = profile.reportSummary;
+
+  const output = `# 🔍 Forensic Personal Credit Audit Report
+**Client:** ${client.firstName} ${client.lastName}${client.companyName ? ` | **Company:** ${client.companyName}` : ' | **Profile:** Personal Credit'}
 **Audit Date:** ${new Date().toLocaleDateString()}
 
 ---
 
+## Personal Information Extracted from Credit Report
+- **Reported Consumer Name:** ${pi?.fullName || `${client.firstName} ${client.lastName}`.trim()}
+- **Current Address:** ${pi?.currentAddress || ([client.address, client.city, client.state, client.zip].filter(Boolean).join(', ') || 'Not listed')}
+- **DOB / Year of Birth:** ${pi?.dateOfBirth || pi?.yearOfBirth || 'Not listed'} | **SSN Last 4:** ${pi?.ssnLast4 ? `***-**-${pi.ssnLast4}` : 'Masked / Not listed'}
+- **Reported Employers:** ${pi?.employers?.length ? pi.employers.join(', ') : 'None extracted'}
+
+---
+
 ## Score Snapshot
-| Bureau | Current Score | Target | Gap to 750 |
+| Bureau | Current Score | Target | Gap to ${profile.targetScore || 750} |
 |--------|--------------|--------|-----------|
-| Equifax | ${profile.currentScores.equifax ?? 'N/A'} | 750 | ${profile.currentScores.equifax ? 750 - profile.currentScores.equifax : 'N/A'} pts |
-| Experian | ${profile.currentScores.experian ?? 'N/A'} | 750 | ${profile.currentScores.experian ? 750 - profile.currentScores.experian : 'N/A'} pts |
-| TransUnion | ${profile.currentScores.transunion ?? 'N/A'} | 750 | ${profile.currentScores.transunion ? 750 - profile.currentScores.transunion : 'N/A'} pts |
+| Equifax | ${profile.currentScores.equifax ?? 'N/A'} | ${profile.targetScore || 750} | ${profile.currentScores.equifax ? (profile.targetScore || 750) - profile.currentScores.equifax : 'N/A'} pts |
+| Experian | ${profile.currentScores.experian ?? 'N/A'} | ${profile.targetScore || 750} | ${profile.currentScores.experian ? (profile.targetScore || 750) - profile.currentScores.experian : 'N/A'} pts |
+| TransUnion | ${profile.currentScores.transunion ?? 'N/A'} | ${profile.targetScore || 750} | ${profile.currentScores.transunion ? (profile.targetScore || 750) - profile.currentScores.transunion : 'N/A'} pts |
+
+---
+
+## Active & Positive Personal Credit Accounts (${debts.length})
+${debts.length === 0 ? '*No revolving or installment accounts parsed yet.*' : debts.map(d => `- **${d.creditor}** (${d.type.replace(/_/g, ' ')}) — Balance: $${d.balance.toLocaleString()}${d.creditLimit ? ` / Limit: $${d.creditLimit.toLocaleString()}` : ''}${d.interestRate ? ` @ ${d.interestRate}% APR` : ''}${d.dateOpened ? ` · Opened ${d.dateOpened}` : ''}${d.status ? ` · ${d.status}` : ''}`).join('\n')}
 
 ---
 
@@ -96,6 +129,7 @@ function runComprehensiveAudit(client: Client, profile: CreditProfile): AgentRes
 | Collections | ${collections.length} | HIGH (-50 to -110 pts each) |
 | Late Payments | ${latePayments.length} | MEDIUM (-20 to -50 pts each) |
 | Hard Inquiries | ${inquiries.length} | LOW (-5 to -15 pts each) |
+| Public Records / Judgments | ${publicRecords.length} | SEVERE (-60 to -150 pts each) |
 | **TOTAL** | **${items.length}** | |
 
 ---
@@ -106,6 +140,7 @@ ${sorted.map((item, i) => `
 - **Bureau(s):** ${item.bureau}
 - **Account #:** ${item.accountNumber ?? 'Not provided'}
 - **Balance:** ${item.balance != null ? '$' + item.balance.toLocaleString() : 'Unknown'}
+- **Date Opened / Inquiry Date:** ${item.dateOpened ?? 'Unknown'}
 - **Date of First Delinquency:** ${item.dateOfFirstDelinquency ?? 'Unknown'}
 - **Impact Score:** ${'⭐'.repeat(item.impactScore)} (${item.impactScore}/5)
 - **Recommended Strategy:** ${item.disputeStrategy.replace(/_/g, ' ')}
@@ -113,21 +148,23 @@ ${item.notes ? `- **Notes:** ${item.notes}` : ''}`).join('\n')}
 
 ---
 
-## Current Utilization Analysis
-- **Total Available Credit:** ${profile.totalAvailableCredit ? '$' + profile.totalAvailableCredit.toLocaleString() : 'N/A'}
-- **Total Debt:** ${profile.totalDebt ? '$' + profile.totalDebt.toLocaleString() : 'N/A'}
-- **Current Utilization:** ${profile.currentUtilization != null ? profile.currentUtilization + '%' : 'N/A'}
+## Current Utilization & Portfolio Health
+- **Open / Closed / Positive Accounts:** ${rs?.openAccountsCount ?? debts.length} open / ${rs?.closedAccountsCount ?? 0} closed / ${rs?.positiveAccountsCount ?? debts.length} positive
+- **Total Available Revolving Limit:** ${effAvailableCredit ? '$' + effAvailableCredit.toLocaleString() : 'N/A'}
+- **Total Debt:** ${effTotalDebt ? '$' + effTotalDebt.toLocaleString() : '$0'}
+- **Current Utilization:** ${effUtil != null ? effUtil + '%' : 'N/A'}
 - **Optimal Utilization Target:** 1% (AZEO Strategy)
-- **Inquiries (past 24 months):** ${profile.numberOfInquiries ?? 'N/A'}
-- **Oldest Account Age:** ${profile.oldestAccountAge ? Math.floor(profile.oldestAccountAge / 12) + ' years' : 'N/A'}
+- **Inquiries (past 24 months):** ${effInquiries}
+- **Oldest Account Age:** ${profile.oldestAccountAge ? `${Math.floor(profile.oldestAccountAge / 12)} years ${profile.oldestAccountAge % 12} months` : 'N/A'}
 
 ---
 
 ## Key Findings & Red Flags
 ${chargeOffs.length > 0 ? `⚠️ **${chargeOffs.length} Charge-Off(s) detected** — These have the highest negative weight. Immediate Metro 2 factual dispute recommended.` : ''}
 ${collections.length > 0 ? `⚠️ **${collections.length} Collection(s) detected** — Verify Date of First Delinquency (DOFD). If reporting past 7 years from DOFD, file for immediate deletion.` : ''}
-${(profile.numberOfInquiries ?? 0) > 4 ? `⚠️ **${profile.numberOfInquiries} hard inquiries** — Above 4 inquiries significantly signals credit-seeking behavior to lenders.` : ''}
-${(profile.currentUtilization ?? 0) > 30 ? `⚠️ **Utilization at ${profile.currentUtilization}%** — Above 30% threshold. AZEO strategy needed immediately for fast score boost.` : ''}
+${effInquiries > 4 ? `⚠️ **${effInquiries} hard inquiries** — Above 4 inquiries significantly signals credit-seeking behavior to lenders.` : ''}
+${(effUtil ?? 0) > 30 ? `⚠️ **Utilization at ${effUtil}%** — Above 30% threshold. AZEO strategy needed immediately for fast score boost.` : ''}
+${debts.length > 0 && debts.length < 3 ? `⚠️ **Thin Personal File (${debts.length} account(s))** — Adding 1–2 primary revolving/builder tradelines strengthens mix and average age.` : ''}
 ✅ Audit complete. Agents 2–8 are ready to execute based on these findings.`;
 
   return {

@@ -1,14 +1,28 @@
+// ============================================================
+// CREDIT REPORT PARSER & PERSONAL CREDIT SYNCHRONIZER
+// Extracts scores, personal info, all positive/debt tradelines,
+// negative items, inquiries, balances, limits, APR, DOFD, and
+// summary metrics from tri-bureau, IdentityIQ, SmartCredit,
+// Experian, Equifax, TransUnion, AnnualCreditReport, PDF, HTML,
+// CSV, and raw text credit reports.
+// ============================================================
 import { v4 as uuidv4 } from 'uuid';
-import type { NegativeItem, DebtAccount, CreditProfile } from '../../shared/types/credit.js';
-
-// ═══════════════════════════════════════════════════════════════
-// AUTOMATED CREDIT REPORT PARSER
-// Handles: Credit Karma, AnnualCreditReport, Experian, Equifax,
-//          TransUnion, IdentityIQ, SmartCredit, MyFICO, plain text
-// ═══════════════════════════════════════════════════════════════
+import type {
+  Client,
+  CreditReportPersonalInfo,
+  CreditReportSummaryMetrics,
+  DebtAccount,
+  NegativeItem,
+  TrackedCreditAccount,
+} from '../../shared/types/credit.js';
+import { getOrInitFundingReadiness } from '../../shared/fundingReadiness.js';
 
 export interface ParsedReport {
-  scores: { equifax?: number; experian?: number; transunion?: number };
+  scores: {
+    equifax?: number;
+    experian?: number;
+    transunion?: number;
+  };
   negativeItems: NegativeItem[];
   debtAccounts: DebtAccount[];
   inquiries: NegativeItem[];
@@ -16,455 +30,1195 @@ export interface ParsedReport {
   totalDebt: number;
   currentUtilization: number;
   numberOfInquiries: number;
-  oldestAccountAge: number; // months
+  oldestAccountAge: number;
+  personalInfoOnReport?: CreditReportPersonalInfo;
+  reportSummary?: CreditReportSummaryMetrics;
   raw: string;
   parseNotes: string[];
 }
 
-// ── Main Parse Entry Point ────────────────────────────────────
-export function parseReport(rawText: string): ParsedReport {
-  const text = rawText.trim();
-  const notes: string[] = [];
-
-  const scores = extractScores(text, notes);
-  const negativeItems = extractNegativeItems(text, notes);
-  const debtAccounts = extractDebtAccounts(text, notes);
-  const inquiries = extractInquiries(text, notes);
-  const totalAvailableCredit = calcTotalAvailableCredit(debtAccounts);
-  const totalDebt = calcTotalDebt(debtAccounts, negativeItems);
-  const currentUtilization = calcUtilization(debtAccounts);
-  const oldestAccountAge = estimateOldestAge(text, debtAccounts, notes);
-
-  notes.push(`Parsing complete: ${negativeItems.length} negative items, ${debtAccounts.length} accounts, ${inquiries.length} inquiries detected.`);
-
-  return {
-    scores,
-    negativeItems: [...negativeItems],
-    debtAccounts,
-    inquiries,
-    totalAvailableCredit,
-    totalDebt,
-    currentUtilization,
-    numberOfInquiries: inquiries.length,
-    oldestAccountAge,
-    raw: text,
-    parseNotes: notes,
-  };
+export interface SyncCreditProfileOptions {
+  replaceCollections?: boolean;
+  sourceLabel?: string;
+  monitoringProvider?: string;
+  fillIdentityFromReport?: boolean;
 }
 
-// ── Score Extraction ──────────────────────────────────────────
-function extractScores(text: string, notes: string[]): ParsedReport['scores'] {
+const KNOWN_BUREAU_NOISE = /^(equifax|experian|transunion|credit bureau|account summary|credit report|personal information|inquiries|hard inquiries|public records|revolving accounts|installment accounts|mortgage accounts|collections|negative items|customer statement|summary|total|balance|credit limit|status|opened|date opened|payment history|score|fico|vantagescore|identityiq|smartcredit|annualcreditreport|credit karma|myfreescorenow)$/i;
+
+const MONTH_MAP: Record<string, string> = {
+  jan: '01', january: '01',
+  feb: '02', february: '02',
+  mar: '03', march: '03',
+  apr: '04', april: '04',
+  may: '05',
+  jun: '06', june: '06',
+  jul: '07', july: '07',
+  aug: '08', august: '08',
+  sep: '09', sept: '09', september: '09',
+  oct: '10', october: '10',
+  nov: '11', november: '11',
+  dec: '12', december: '12',
+};
+
+export function normalizeDateIso(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const s = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{4}-\d{2}$/.test(s)) return `${s}-01`;
+
+  const mdy = s.match(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b/);
+  if (mdy) {
+    const year = mdy[3].length === 2 ? (Number(mdy[3]) > 50 ? `19${mdy[3]}` : `20${mdy[3]}`) : mdy[3];
+    return `${year}-${mdy[1].padStart(2, '0')}-${mdy[2].padStart(2, '0')}`;
+  }
+
+  const my = s.match(/\b(\d{1,2})[/-](\d{4})\b/);
+  if (my) {
+    return `${my[2]}-${my[1].padStart(2, '0')}-01`;
+  }
+
+  const wordDate = s.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2}),?\s+(\d{4})\b/i);
+  if (wordDate) {
+    const mon = MONTH_MAP[wordDate[1].toLowerCase()];
+    if (mon) return `${wordDate[3]}-${mon}-${wordDate[2].padStart(2, '0')}`;
+  }
+
+  const wordMonthYear = s.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{4})\b/i);
+  if (wordMonthYear) {
+    const mon = MONTH_MAP[wordMonthYear[1].toLowerCase()];
+    if (mon) return `${wordMonthYear[2]}-${mon}-01`;
+  }
+
+  return undefined;
+}
+
+function monthsBetween(isoDate: string, now: Date = new Date()): number | null {
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const months = (now.getFullYear() - parsed.getFullYear()) * 12 + (now.getMonth() - parsed.getMonth());
+  return months >= 0 && months < 1200 ? months : null;
+}
+
+function parseMoney(raw?: string): number | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/[$,\s]/g, '');
+  const num = Number(cleaned);
+  return Number.isFinite(num) && num >= 0 ? num : undefined;
+}
+
+function extractMoneyAfterLabels(text: string, labels: string[]): number | undefined {
+  for (const label of labels) {
+    const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?:${escaped})\\s*[:=]?\\s*\\$?([\\d,]+(?:\\.\\d{1,2})?)`, 'i');
+    const m = text.match(re);
+    if (m?.[1]) {
+      const val = parseMoney(m[1]);
+      if (val !== undefined) return val;
+    }
+  }
+  return undefined;
+}
+
+function extractFieldAfterLabels(text: string, labels: string[]): string | undefined {
+  for (const label of labels) {
+    const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?:^|\\n|\\|)\\s*(?:${escaped})\\s*[:=]\\s*([^\\n|]{1,100})`, 'i');
+    const m = text.match(re);
+    const val = m?.[1]?.trim();
+    if (val && !/^(-+|n\/a|none|unknown|--)$/i.test(val)) return val;
+  }
+  return undefined;
+}
+
+function sanitizeAccountNumber(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  const tail = trimmed.match(/([X*#\d]{2,12}[\d]{2,6}|\*{2,}\d{2,6}|X{2,}\d{2,6}|#\s*\d{3,6})/i)?.[1] || trimmed;
+  const digits = tail.replace(/\D/g, '');
+  if (digits.length >= 6) {
+    return `****${digits.slice(-4)}`;
+  }
+  return tail.slice(0, 20);
+}
+
+function detectBureau(text: string): string {
+  const hasEQ = /equifax|\beq\b/i.test(text);
+  const hasEX = /experian|\bex\b/i.test(text);
+  const hasTU = /transunion|\btu\b/i.test(text);
+  const found: string[] = [];
+  if (hasEQ) found.push('Equifax');
+  if (hasEX) found.push('Experian');
+  if (hasTU) found.push('TransUnion');
+  if (found.length === 1) return found[0];
+  if (found.length === 3) return 'All 3 Bureaus';
+  if (found.length === 2) return found.join(' & ');
+  return 'All 3 Bureaus';
+}
+
+function normalizeBureauName(raw: string): 'Equifax' | 'Experian' | 'TransUnion' | 'All 3 Bureaus' {
+  const low = raw.toLowerCase();
+  const hasEQ = low.includes('equifax') || /\beq\b/.test(low);
+  const hasEX = low.includes('experian') || /\bex\b/.test(low);
+  const hasTU = low.includes('transunion') || /\btu\b/.test(low);
+  if (hasEQ && !hasEX && !hasTU) return 'Equifax';
+  if (hasEX && !hasEQ && !hasTU) return 'Experian';
+  if (hasTU && !hasEQ && !hasEX) return 'TransUnion';
+  return 'All 3 Bureaus';
+}
+
+function classifyAccountType(text: string): DebtAccount['type'] {
+  const low = text.toLowerCase();
+  if (/mortgage|real\s*estate|home\s*loan|fha|va\s*loan|heloc/.test(low)) return 'MORTGAGE';
+  if (/auto\s*(?:loan|finance)?|vehicle|toyota|honda|ford\s*credit|ally\s*auto|santander|capital\s*one\s*auto|car\s*loan/.test(low)) return 'AUTO';
+  if (/student\s*loan|education\s*loan|navient|nelnet|mohela|aidvantage|fedloan|sallie\s*mae|edfinancial|great\s*lakes/.test(low)) return 'STUDENT';
+  if (/medical|hospital|clinic|healthcare|ambulance|dental/.test(low)) return 'MEDICAL';
+  if (/personal\s*loan|installment|credit[\s-]*builder|pledge\s*loan|self\s*(?:inc|financial)|credit\s*strong|sofi|upstart|prosper|lending\s*club|marcus|\bloan\b/.test(low)) {
+    return 'PERSONAL_LOAN';
+  }
+  if (/credit\s*card|revolving|charge\s*card|line\s*of\s*credit|visa|mastercard|amex|american\s*express|discover|chase|citi(?:bank)?|capital\s*one|bank\s*of\s*america|wells\s*fargo|navy\s*federal|usaa|barclays|synchrony|apple\s*card|goldman/.test(low)) {
+    return 'CREDIT_CARD';
+  }
+  return 'OTHER';
+}
+
+function extractScores(raw: string): ParsedReport['scores'] {
   const scores: ParsedReport['scores'] = {};
 
-  // Patterns:  "Equifax: 620", "EQUIFAX SCORE 620", "EQ 620", etc.
-  const patterns: Array<[keyof ParsedReport['scores'], RegExp[]]> = [
-    ['equifax', [
-      /equifax[^0-9]{0,30}(\d{3})/i,
-      /\beq[:\s]+(\d{3})\b/i,
-      /fico.*equifax[^0-9]{0,20}(\d{3})/i,
-      /equifax\s*credit\s*score[^0-9]{0,10}(\d{3})/i,
-    ]],
-    ['experian', [
-      /experian[^0-9]{0,30}(\d{3})/i,
-      /\bex[:\s]+(\d{3})\b/i,
-      /fico.*experian[^0-9]{0,20}(\d{3})/i,
-      /experian\s*credit\s*score[^0-9]{0,10}(\d{3})/i,
-    ]],
-    ['transunion', [
-      /trans\s*union[^0-9]{0,30}(\d{3})/i,
-      /\btu[:\s]+(\d{3})\b/i,
-      /fico.*trans\s*union[^0-9]{0,20}(\d{3})/i,
-      /transunion\s*credit\s*score[^0-9]{0,10}(\d{3})/i,
-    ]],
-  ];
+  const trySet = (bureau: 'equifax' | 'experian' | 'transunion', candidate?: number) => {
+    if (candidate !== undefined && candidate >= 300 && candidate <= 850 && !scores[bureau]) {
+      scores[bureau] = candidate;
+    }
+  };
 
-  for (const [bureau, regexps] of patterns) {
-    for (const re of regexps) {
-      const m = text.match(re);
-      if (m) {
-        const score = parseInt(m[1]);
-        if (score >= 300 && score <= 850) {
-          scores[bureau] = score;
-          notes.push(`✅ ${bureau} score detected: ${score}`);
+  // Pattern 1: Tri-bureau columnar header followed by 3 scores on same/next line(s)
+  // e.g. "TransUnion | Experian | Equifax\n648 | 635 | 642"
+  const lines = raw.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const eqIdx = line.search(/\bequifax\b/i);
+    const exIdx = line.search(/\bexperian\b/i);
+    const tuIdx = line.search(/\btrans\s*union\b/i);
+    if (eqIdx >= 0 && exIdx >= 0 && tuIdx >= 0) {
+      const ordered = [
+        { b: 'equifax' as const, idx: eqIdx },
+        { b: 'experian' as const, idx: exIdx },
+        { b: 'transunion' as const, idx: tuIdx },
+      ].sort((a, c) => a.idx - c.idx);
+
+      for (let look = i; look <= Math.min(lines.length - 1, i + 4); look++) {
+        const nums = [...lines[look].matchAll(/\b([3-8]\d{2})\b/g)].map((m) => Number(m[1]));
+        const valid = nums.filter((n) => n >= 300 && n <= 850);
+        if (valid.length === 3) {
+          trySet(ordered[0].b, valid[0]);
+          trySet(ordered[1].b, valid[1]);
+          trySet(ordered[2].b, valid[2]);
           break;
         }
       }
     }
   }
 
-  // Fallback: look for 3 consecutive 3-digit numbers between 300-850
-  if (!scores.equifax && !scores.experian && !scores.transunion) {
-    const allScores = [...text.matchAll(/\b([3-8]\d{2})\b/g)]
-      .map(m => parseInt(m[1]))
-      .filter(n => n >= 300 && n <= 850);
-    if (allScores.length >= 3) {
-      [scores.equifax, scores.experian, scores.transunion] = allScores.slice(0, 3);
-      notes.push(`⚠️ Scores guessed from context: ${allScores.slice(0, 3).join(', ')}`);
-    } else if (allScores.length === 1) {
-      scores.equifax = scores.experian = scores.transunion = allScores[0];
-      notes.push(`⚠️ Single score found, applied to all bureaus: ${allScores[0]}`);
+  // Pattern 2: Same-line bureau label + optional score words ("Equifax Credit Score: 642", "Experian 642")
+  // Strictly uses horizontal whitespace [ \t] so table header rows don't grab the first number from the row below.
+  const scoreMatchers: Array<[keyof ParsedReport['scores'], RegExp[]]> = [
+    [
+      'equifax',
+      [
+        /\bequifax(?:[ \t]+(?:credit|fico|vantage(?:score)?|score|bureau|\d)){0,4}[ \t]*(?:[:=|\-–][ \t]*|[ \t]+)(\d{3})\b/i,
+        /\bEQ[ \t]*(?:[:=|\-–][ \t]*|[ \t]+)(\d{3})\b/,
+        /\b(\d{3})[ \t]{1,6}equifax\b/i,
+      ],
+    ],
+    [
+      'experian',
+      [
+        /\bexperian(?:[ \t]+(?:credit|fico|vantage(?:score)?|score|bureau|\d)){0,4}[ \t]*(?:[:=|\-–][ \t]*|[ \t]+)(\d{3})\b/i,
+        /\bEX[ \t]*(?:[:=|\-–][ \t]*|[ \t]+)(\d{3})\b/,
+        /\b(\d{3})[ \t]{1,6}experian\b/i,
+      ],
+    ],
+    [
+      'transunion',
+      [
+        /\btrans[ \t]*union(?:[ \t]+(?:credit|fico|vantage(?:score)?|score|bureau|\d)){0,4}[ \t]*(?:[:=|\-–][ \t]*|[ \t]+)(\d{3})\b/i,
+        /\bTU[ \t]*(?:[:=|\-–][ \t]*|[ \t]+)(\d{3})\b/,
+        /\b(\d{3})[ \t]{1,6}trans[ \t]*union\b/i,
+      ],
+    ],
+  ];
+
+  for (const [bureau, patterns] of scoreMatchers) {
+    for (const pat of patterns) {
+      const m = raw.match(pat);
+      if (m?.[1]) {
+        trySet(bureau, Number(m[1]));
+      }
+    }
+  }
+
+  // Pattern 3: Single-bureau vertical card ("Equifax\nCredit Score\n642") when line doesn't contain other bureaus
+  for (let i = 0; i < lines.length; i++) {
+    const cur = lines[i].trim();
+    const mentionsEq = /\bequifax\b/i.test(cur);
+    const mentionsEx = /\bexperian\b/i.test(cur);
+    const mentionsTu = /\btrans\s*union\b/i.test(cur);
+    const totalMentioned = Number(mentionsEq) + Number(mentionsEx) + Number(mentionsTu);
+    if (totalMentioned !== 1) continue;
+
+    const targetBureau: 'equifax' | 'experian' | 'transunion' = mentionsEq
+      ? 'equifax'
+      : mentionsEx
+      ? 'experian'
+      : 'transunion';
+    if (scores[targetBureau]) continue;
+
+    for (let look = i + 1; look <= Math.min(lines.length - 1, i + 2); look++) {
+      const next = lines[look].trim();
+      if (/^(?:Equifax|Experian|Trans\s*Union)\b/i.test(next)) break;
+      const m = next.match(/^\b([3-8]\d{2})\b$/);
+      if (m?.[1]) {
+        trySet(targetBureau, Number(m[1]));
+        break;
+      }
     }
   }
 
   return scores;
 }
 
-// ── Negative Item Extraction ──────────────────────────────────
-function extractNegativeItems(text: string, notes: string[]): NegativeItem[] {
-  const items: NegativeItem[] = [];
-  const seen = new Set<string>();
+export function extractReportPersonalInfo(raw: string): CreditReportPersonalInfo | undefined {
+  const info: CreditReportPersonalInfo = {};
 
-  // Charge-off patterns
-  const chargeOffPatterns = [
-    /([A-Z][A-Z\s&'/\-,\.]{2,40})\n?[^\n]*charge.?off[^\n]*/gi,
-    /([A-Z][A-Z\s&'/\-,\.]{2,40})[^\n]*written.?off[^\n]*/gi,
-    /charge.?off[^\n]*\n?[^\n]*([A-Z][A-Z\s&'/\-,\.]{2,40})/gi,
-  ];
+  const name = extractFieldAfterLabels(raw, [
+    'Consumer Name',
+    'Applicant Name',
+    'Prepared For',
+    'Report For',
+    'Full Name',
+    'Account Holder',
+    'Name',
+  ]);
+  if (name && name.length >= 3 && !KNOWN_BUREAU_NOISE.test(name) && !/\d/.test(name)) {
+    info.fullName = name;
+  }
 
-  for (const pattern of chargeOffPatterns) {
-    for (const m of text.matchAll(pattern)) {
-      const creditor = cleanName(m[1] || m[2] || '');
-      if (!creditor || seen.has(`co:${creditor}`)) continue;
-      seen.add(`co:${creditor}`);
-      const balance = extractBalance(text, creditor);
-      const dofd = extractDate(text, creditor, 'delinquency|charge|opened');
-      const bureau = detectBureau(text, creditor);
-      items.push({
-        id: uuidv4(),
-        type: 'CHARGE_OFF',
-        creditor,
-        bureau,
-        accountNumber: extractAccountNumber(text, creditor),
-        balance,
-        dateOfFirstDelinquency: dofd,
-        impactScore: 5,
-        disputeStrategy: 'FORMAL_FCRA',
-        notes: 'Charge-off detected in report',
-      });
+  const dobRaw = extractFieldAfterLabels(raw, ['Date of Birth', 'Birth Date', 'DOB']);
+  if (dobRaw) {
+    info.dateOfBirth = normalizeDateIso(dobRaw) || dobRaw;
+    const yr = dobRaw.match(/\b(19\d{2}|20[0-2]\d)\b/)?.[1];
+    if (yr) info.yearOfBirth = yr;
+  } else {
+    const yob = extractFieldAfterLabels(raw, ['Year of Birth', 'Birth Year']);
+    if (yob && /\b(19\d{2}|20[0-2]\d)\b/.test(yob)) {
+      info.yearOfBirth = yob.match(/\b(19\d{2}|20[0-2]\d)\b/)?.[1];
     }
   }
 
-  // Collection patterns
-  const collectionPatterns = [
-    /([A-Z][A-Z\s&'/\-,\.]{2,40})\n?[^\n]*(collection|collections|debt collector|assigned to collection)[^\n]*/gi,
-    /(collection|collections)[^\n]*\n?[^\n]*([A-Z][A-Z\s&'/\-,\.]{2,40})/gi,
-    /([A-Z][A-Z\s&'/\-,\.]{2,40})\n?[^\n]*in collection[^\n]*/gi,
-  ];
-
-  for (const pattern of collectionPatterns) {
-    for (const m of text.matchAll(pattern)) {
-      const creditor = cleanName(m[1] || m[2] || '');
-      if (!creditor || seen.has(`col:${creditor}`)) continue;
-      seen.add(`col:${creditor}`);
-      const balance = extractBalance(text, creditor);
-      const dofd = extractDate(text, creditor, 'delinquency|opened|placed');
-      const bureau = detectBureau(text, creditor);
-      items.push({
-        id: uuidv4(),
-        type: 'COLLECTION',
-        creditor,
-        bureau,
-        accountNumber: extractAccountNumber(text, creditor),
-        balance,
-        dateOfFirstDelinquency: dofd,
-        impactScore: 5,
-        disputeStrategy: 'FORMAL_FCRA',
-        notes: 'Collection account detected',
-      });
-    }
+  // Extract SSN Last 4 safely without retaining raw 9-digit SSN
+  const ssnMatch = raw.match(/(?:SSN|Social Security(?:\s*Number)?)[:\s#]*([X*x\d]{3}[-\s]?[X*x\d]{2}[-\s]?(\d{4}))/i);
+  if (ssnMatch?.[2]) {
+    info.ssnLast4 = ssnMatch[2];
+  } else {
+    const last4Match = raw.match(/(?:SSN\s*Last\s*4|Last\s*4\s*SSN)[:\s#]*(\d{4})/i);
+    if (last4Match?.[1]) info.ssnLast4 = last4Match[1];
   }
 
-  // Late payment patterns (30/60/90/120 day)
-  const latePatterns = [
-    /([A-Z][A-Z\s&'/\-,\.]{2,40})\n?[^\n]*(30|60|90|120)[- ]day[s]? late[^\n]*/gi,
-    /([A-Z][A-Z\s&'/\-,\.]{2,40})\n?[^\n]*late payment[^\n]*/gi,
-    /([A-Z][A-Z\s&'/\-,\.]{2,40})\n?[^\n]*payment.*30\s*days?[^\n]*/gi,
-    /([A-Z][A-Z\s&'/\-,\.]{2,40})\n?[^\n]*past due[^\n]*/gi,
-  ];
-
-  for (const pattern of latePatterns) {
-    for (const m of text.matchAll(pattern)) {
-      const creditor = cleanName(m[1] || '');
-      if (!creditor || seen.has(`late:${creditor}`)) continue;
-      seen.add(`late:${creditor}`);
-      const dofd = extractDate(text, creditor, 'late|delinquency|payment');
-      const bureau = detectBureau(text, creditor);
-      // Determine if goodwill vs formal based on age
-      const isOld = dofd ? isOlderThan(dofd, 24) : false;
-      items.push({
-        id: uuidv4(),
-        type: 'LATE_PAYMENT',
-        creditor,
-        bureau,
-        accountNumber: extractAccountNumber(text, creditor),
-        dateOfFirstDelinquency: dofd,
-        impactScore: 3,
-        disputeStrategy: isOld ? 'GOODWILL' : 'GOODWILL',
-        notes: 'Late payment notation detected',
-      });
-    }
+  const curAddr = extractFieldAfterLabels(raw, [
+    'Current Address',
+    'Residential Address',
+    'Home Address',
+    'Mailing Address',
+    'Address',
+  ]);
+  if (curAddr && !/P\.?\s*O\.?\s*Box\s*(?:740256|740241|4500|2000)/i.test(curAddr)) {
+    info.currentAddress = curAddr;
   }
 
-  // Bankruptcy
-  if (/chapter\s*(7|11|13)\s*bankruptcy|filed\s*bankruptcy|discharged/i.test(text)) {
-    const m = text.match(/chapter\s*(7|11|13)/i);
-    if (!seen.has('bankruptcy')) {
-      seen.add('bankruptcy');
-      const dofd = extractDate(text, '', 'filed|discharge|bankruptcy');
-      items.push({
-        id: uuidv4(),
-        type: 'BANKRUPTCY',
-        creditor: `Bankruptcy (Chapter ${m ? m[1] : '7/13'})`,
-        bureau: 'Equifax / Experian / TransUnion',
-        dateOfFirstDelinquency: dofd,
-        impactScore: 5,
-        disputeStrategy: dofd && isOlderThan(dofd, 120) ? 'FORMAL_FCRA' : 'WAIT_SEVEN_YEARS',
-        notes: 'Bankruptcy detected — verify reporting date, 10-year limit',
-      });
-    }
+  const prevAddr = extractFieldAfterLabels(raw, ['Previous Address', 'Former Address', 'Previous Addresses']);
+  if (prevAddr) {
+    info.previousAddresses = prevAddr
+      .split(/\s*;\s*|\s*\|\s*/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 5)
+      .slice(0, 5);
   }
 
-  // Repossession
-  const repoPatterns = [/([A-Z][A-Z\s&'/\-,\.]{2,40})\n?[^\n]*repossess/gi];
-  for (const pattern of repoPatterns) {
-    for (const m of text.matchAll(pattern)) {
-      const creditor = cleanName(m[1]);
-      if (!creditor || seen.has(`repo:${creditor}`)) continue;
-      seen.add(`repo:${creditor}`);
-      items.push({
-        id: uuidv4(),
-        type: 'CHARGE_OFF',
-        creditor: `${creditor} (Repossession)`,
-        bureau: detectBureau(text, creditor),
-        accountNumber: extractAccountNumber(text, creditor),
-        balance: extractBalance(text, creditor),
-        dateOfFirstDelinquency: extractDate(text, creditor, 'repossess|opened'),
-        impactScore: 5,
-        disputeStrategy: 'FORMAL_FCRA',
-        notes: 'Repossession detected',
-      });
-    }
+  const emp = extractFieldAfterLabels(raw, ['Current Employer', 'Employer', 'Employment', 'Occupation']);
+  if (emp && emp.length >= 2) {
+    info.employers = emp
+      .split(/\s*;\s*|\s*\|\s*/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2)
+      .slice(0, 5);
   }
 
-  notes.push(`📋 Extracted ${items.length} negative items from report`);
-  return items;
+  const phone = extractFieldAfterLabels(raw, ['Phone', 'Telephone', 'Home Phone', 'Mobile']);
+  if (phone && /\d{3}[-.\s)]*\d{3}[-.\s]*\d{4}/.test(phone)) {
+    info.phone = phone;
+  }
+
+  return Object.keys(info).length > 0 ? info : undefined;
 }
 
-// ── Inquiry Extraction ────────────────────────────────────────
-function extractInquiries(text: string, notes: string[]): NegativeItem[] {
+function cleanCreditorHeader(line: string): string | null {
+  let s = line
+    .replace(/^(?:Account|Creditor|Lender|Account Name|Furnisher|Collection Agency)\s*[:=]\s*/i, '')
+    .trim();
+
+  // Strip trailing status/balance metadata on the same line (e.g. "Capital One Auto Balance $12,300 Current")
+  s = s.replace(/\s+(?:Balance|Current Balance|Credit Limit|Limit|Status|Date Opened|Opened|APR|Payment|In Collections|Charge.?Off|Past Due|Current|Open|Closed)\b.*$/i, '').trim();
+  s = s.replace(/^[\-\*•\d.)\s]+/, '').replace(/[|:\-–]+$/, '').trim();
+
+  if (!s || s.length < 2 || s.length > 65) return null;
+  if (KNOWN_BUREAU_NOISE.test(s)) return null;
+  if (/^\$?[\d,.\s/%-]+$/.test(s)) return null;
+  return s;
+}
+
+const FIELD_LABEL_LINE_RE = /^(?:Status|Account\s*Status|Payment\s*Status|Balance|Current\s*Balance|Past\s*Due|Amount\s*Owed|Credit\s*Limit|Limit|High\s*(?:Balance|Credit)|Original\s*Amount|Opened|Date\s*Opened|DOFD|Date\s*of\s*First\s*Delinquency|APR|Interest\s*Rate|Monthly\s*Payment|Min(?:imum)?\s*Payment|Bureau|Account\s*#|Acct\s*#|Account\s*Number|Notes|Type|Equifax|Experian|Trans\s*Union)\b/i;
+
+function splitAccountBlocks(raw: string): string[] {
+  const normalized = raw.replace(/\r\n/g, '\n');
+  const rawRough = normalized.split(/\n{2,}|\n[-=_]{3,}\n/);
+
+  // Re-attach standalone creditor heading paragraphs (e.g. HTML <div>CREDITOR</div>\n\n<div>Status: ...</div>)
+  // to the immediately following field-label paragraph.
+  const roughBlocks: string[] = [];
+  for (let idx = 0; idx < rawRough.length; idx++) {
+    const cur = rawRough[idx].trim();
+    if (!cur) continue;
+    const curLines = cur.split('\n').map((l) => l.trim()).filter(Boolean);
+    const nextTrimmed = (rawRough[idx + 1] || '').trim();
+    const nextFirstLine = nextTrimmed.split('\n').map((l) => l.trim()).find(Boolean) || '';
+
+    const isStandaloneHeading =
+      curLines.length === 1 &&
+      !KNOWN_BUREAU_NOISE.test(cur) &&
+      !FIELD_LABEL_LINE_RE.test(cur) &&
+      !/[:=$]/.test(cur) &&
+      cur.length >= 3 &&
+      cur.length <= 65 &&
+      !/\b\d{3}\b/.test(cur);
+
+    if (isStandaloneHeading && FIELD_LABEL_LINE_RE.test(nextFirstLine)) {
+      roughBlocks.push(`${cur}\n${nextTrimmed}`);
+      idx += 1;
+    } else {
+      roughBlocks.push(cur);
+    }
+  }
+
+  const refined: string[] = [];
+
+  for (const blk of roughBlocks) {
+    const lines = blk.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (lines.length === 0) continue;
+
+    let current: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const nextLine = lines[i + 1] || '';
+
+      const isExplicitHeader = /^(?:Account(?:\s+Name)?|Creditor|Lender|Collection\s+Agency)\s*[:=]/i.test(line);
+      const isReportHeaderScoreLine =
+        KNOWN_BUREAU_NOISE.test(line) ||
+        (/^(?:equifax|experian|trans\s*union)\b/i.test(line) && /\b\d{3}\b/.test(line) && !/balance|status|limit|opened/i.test(line));
+
+      const looksLikeCreditorHeading =
+        !isReportHeaderScoreLine &&
+        !FIELD_LABEL_LINE_RE.test(line) &&
+        !/[:=$]/.test(line) &&
+        line.length >= 3 &&
+        line.length <= 60 &&
+        /^[A-Za-z][A-Za-z0-9 &/'.,\-]+$/.test(line) &&
+        FIELD_LABEL_LINE_RE.test(nextLine);
+
+      if (isReportHeaderScoreLine && current.length > 0 && !current.some((l) => FIELD_LABEL_LINE_RE.test(l))) {
+        current = [];
+        continue;
+      }
+
+      if (current.length > 0 && (isExplicitHeader || looksLikeCreditorHeading)) {
+        refined.push(current.join('\n'));
+        current = [line];
+      } else if (!isReportHeaderScoreLine || current.length > 0) {
+        current.push(line);
+      }
+    }
+    if (current.length > 0) refined.push(current.join('\n'));
+  }
+
+  return refined;
+}
+
+function detectNegativeCategory(blockText: string): {
+  type: NegativeItem['type'];
+  impactScore: NegativeItem['impactScore'];
+  disputeStrategy: NegativeItem['disputeStrategy'];
+} | null {
+  const low = blockText.toLowerCase();
+  if (/bankruptcy|chapter\s*7|chapter\s*13/.test(low)) {
+    return { type: 'BANKRUPTCY', impactScore: 5, disputeStrategy: 'FORMAL_FCRA' };
+  }
+  if (/tax\s*lien|civil\s*judgment|public\s*record|judgment/.test(low)) {
+    return { type: 'JUDGMENT', impactScore: 5, disputeStrategy: 'FORMAL_FCRA' };
+  }
+  if (/charge[\s-]*off|charged[\s-]*off|profit\s+and\s+loss|written\s*off|repossession|repossessed|foreclosure/.test(low)) {
+    return { type: 'CHARGE_OFF', impactScore: 5, disputeStrategy: 'FORMAL_FCRA' };
+  }
+  if (/in\s+collections?|collection\s+account|placed\s+for\s+collection|portfolio\s+recovery|midland|lvnv|cavalry|jefferson\s+capital|enhanced\s+recovery|\bcollection\b/.test(low)) {
+    return { type: 'COLLECTION', impactScore: 5, disputeStrategy: 'DEBT_VALIDATION' };
+  }
+  if (/(?:30|60|90|120|150)\s*(?:\+)?\s*days?\s*(?:late|past\s+due)|late\s*payment|past\s*due|delinquent/.test(low)) {
+    const severe = /(?:90|120|150)\s*(?:\+)?\s*days|delinquent/.test(low);
+    return {
+      type: 'LATE_PAYMENT',
+      impactScore: severe ? 4 : 3,
+      disputeStrategy: 'GOODWILL',
+    };
+  }
+  return null;
+}
+
+function parsePerBureauVariants(block: string): Array<{
+  bureau: 'Equifax' | 'Experian' | 'TransUnion';
+  balance?: number;
+  creditLimit?: number;
+  dateOpened?: string;
+  dofd?: string;
+  status?: string;
+  accountNumber?: string;
+}> {
+  const variants: Array<{
+    bureau: 'Equifax' | 'Experian' | 'TransUnion';
+    balance?: number;
+    creditLimit?: number;
+    dateOpened?: string;
+    dofd?: string;
+    status?: string;
+    accountNumber?: string;
+  }> = [];
+
+  const bureauDefs: Array<{ name: 'Equifax' | 'Experian' | 'TransUnion'; re: RegExp }> = [
+    { name: 'Equifax', re: /^(?:Equifax|EQ)\s*[:|\-–]\s*(.+)$/im },
+    { name: 'Experian', re: /^(?:Experian|EX)\s*[:|\-–]\s*(.+)$/im },
+    { name: 'TransUnion', re: /^(?:Trans\s*Union|TU)\s*[:|\-–]\s*(.+)$/im },
+  ];
+
+  for (const def of bureauDefs) {
+    const m = block.match(def.re);
+    if (m?.[1]) {
+      const seg = m[1];
+      variants.push({
+        bureau: def.name,
+        balance: extractMoneyAfterLabels(seg, ['Balance', 'Bal', 'Past Due', 'Amount']) ??
+          parseMoney(seg.match(/\$([\d,]+(?:\.\d{2})?)/)?.[1]),
+        creditLimit: extractMoneyAfterLabels(seg, ['Credit Limit', 'Limit', 'High Balance', 'High Credit']),
+        dateOpened: normalizeDateIso(extractFieldAfterLabels(seg, ['Opened', 'Date Opened'])),
+        dofd: normalizeDateIso(extractFieldAfterLabels(seg, ['DOFD', 'First Delinquency', 'Delinquency'])),
+        status: extractFieldAfterLabels(seg, ['Status', 'Payment Status']) || seg.split('|').find((p) => /collection|charge|late|open|closed|paid/i.test(p))?.trim(),
+        accountNumber: sanitizeAccountNumber(extractFieldAfterLabels(seg, ['Account #', 'Acct #', 'Account Number'])),
+      });
+    }
+  }
+
+  return variants;
+}
+
+function parseInquiries(raw: string): NegativeItem[] {
   const inquiries: NegativeItem[] = [];
   const seen = new Set<string>();
 
-  const inquiryPatterns = [
-    /([A-Z][A-Z\s&'/\-,\.]{2,40})\n?[^\n]*(hard inquiry|hard pull|credit inquiry)[^\n]*/gi,
-    /(hard inquiry|hard pull|credit inquiry)[^\n]*\n?[^\n]*([A-Z][A-Z\s&'/\-,\.]{2,40})/gi,
-    /inquir(?:y|ies)[^\n]*\n([A-Z][A-Z\s&'/\-,\.]{2,40})/gi,
-  ];
+  const pushInquiry = (creditor: string, bureauRaw?: string, dateRaw?: string, note?: string) => {
+    const cleanName = cleanCreditorHeader(creditor) || creditor.trim();
+    if (!cleanName || cleanName.length < 2 || KNOWN_BUREAU_NOISE.test(cleanName)) return;
+    if (/^(date|type|inquiry|hard inquiry|soft inquiry|permissible|creditor name)$/i.test(cleanName)) return;
+    const bureau = normalizeBureauName(bureauRaw || 'All 3 Bureaus');
+    const dateOpened = normalizeDateIso(dateRaw);
+    const key = `${cleanName.toLowerCase()}|${bureau.toLowerCase()}|${dateOpened || ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
 
-  for (const pattern of inquiryPatterns) {
-    for (const m of text.matchAll(pattern)) {
-      const creditor = cleanName(m[1] || m[2] || '');
-      if (!creditor || seen.has(creditor)) continue;
-      seen.add(creditor);
-      const dateStr = extractDate(text, creditor, 'inquir|date');
-      inquiries.push({
-        id: uuidv4(),
-        type: 'INQUIRY',
-        creditor,
-        bureau: detectBureau(text, creditor),
-        dateOpened: dateStr ?? undefined,
-        impactScore: 1,
-        disputeStrategy: 'FORMAL_FCRA',
-        notes: 'Hard inquiry detected',
-      });
+    inquiries.push({
+      id: uuidv4(),
+      type: 'INQUIRY',
+      bureau,
+      creditor: cleanName,
+      dateOpened,
+      impactScore: 2,
+      disputeStrategy: 'FORMAL_FCRA',
+      notes: note || 'Hard inquiry extracted from credit report',
+    });
+  };
+
+  // Strategy 1: Hard Inquiries section scanning
+  const secMatch = raw.match(/(?:hard\s+inquiries|inquiries\s*\(?(?:past\s*24|last\s*24)?[^)\n]*\)?)\s*\n([\s\S]{10,2500}?)(?=\n\s*(?:public\s+records|consumer\s+statement|credit\s+score|summary|accounts|revolving|collections|personal\s+information)\b|$)/i);
+  if (secMatch?.[1]) {
+    const secLines = secMatch[1].split('\n').map((l) => l.trim()).filter(Boolean);
+    for (const line of secLines) {
+      if (/^(creditor|organization|company|subscriber)\b.*\b(date|bureau)\b/i.test(line)) continue;
+      if (/^soft\s+inquir/i.test(line)) continue;
+
+      // Pattern A: "02/14/2025 | CHASE CARD SERVICES | Experian" or "DATE CREDITOR BUREAU"
+      const dateFirst = line.match(/^(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2})\s*[|\-–,]?\s*([A-Za-z0-9 &/'.,\-]+?)(?:\s*[|\-(,]\s*(Equifax|Experian|TransUnion|EQ|EX|TU)\b.*)?$/i);
+      if (dateFirst) {
+        pushInquiry(dateFirst[2], dateFirst[3] || detectBureau(line), dateFirst[1]);
+        continue;
+      }
+
+      // Pattern B: "CHASE CARD SERVICES | 02/14/2025 | Experian" or "CHASE - 02/14/2025 (TransUnion)"
+      const credFirst = line.match(/^([A-Za-z][A-Za-z0-9 &/'.,\-]{2,55}?)\s*[|\-–(]\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2})[^A-Za-z]*(Equifax|Experian|TransUnion|EQ|EX|TU)?/i);
+      if (credFirst) {
+        pushInquiry(credFirst[1], credFirst[3] || detectBureau(line), credFirst[2]);
+        continue;
+      }
+
+      // Pattern C: "Inquiry: Capital One Date: 01/12/2025 Bureau: Equifax"
+      const labeled = line.match(/^(?:Inquiry\s*[:=]\s*)?([A-Za-z][A-Za-z0-9 &/'.,\-]{2,55}?)(?:\s+Date[:\s]+(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}))?(?:\s+Bureau[:\s]+(Equifax|Experian|TransUnion))?$/i);
+      if (labeled && (/\d{1,2}[/-]\d{1,2}[/-]\d{2,4}/.test(line) || /equifax|experian|transunion/i.test(line))) {
+        pushInquiry(labeled[1], labeled[3] || detectBureau(line), labeled[2]);
+      }
     }
   }
 
-  notes.push(`🔍 Found ${inquiries.length} hard inquiries`);
+  // Strategy 2: Inline inquiry lines anywhere in the report
+  for (const line of raw.split('\n')) {
+    if (!/\binquir(?:y|ies)\b/i.test(line) || /soft\s+inquir|total\s+inquir|number\s+of\s+inquir|inquiries\s*\(/i.test(line)) {
+      continue;
+    }
+    const m = line.match(/(?:hard\s+)?inquiry[:\s\-–]+([A-Za-z0-9 &/'.,\-]{2,55}?)(?=\s+(?:on|date|bureau|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|equifax|experian|transunion)|$)/i);
+    if (m?.[1]) {
+      const dateM = line.match(/\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2})\b/);
+      pushInquiry(m[1], detectBureau(line), dateM?.[1]);
+    }
+  }
+
   return inquiries;
 }
 
-// ── Debt Account Extraction ───────────────────────────────────
-function extractDebtAccounts(text: string, notes: string[]): DebtAccount[] {
-  const accounts: DebtAccount[] = [];
-  const seen = new Set<string>();
+/**
+ * Full deterministic credit report parser.
+ */
+export function parseReport(rawText: string): ParsedReport {
+  const raw = rawText.trim();
+  const parseNotes: string[] = [];
 
-  // Credit card pattern: account name + balance + limit
-  const ccPatterns = [
-    /([A-Z][A-Z\s&'/\-,\.]{2,40})\n?[^\n]*(credit card|visa|mastercard|amex|american express|discover)[^\n]*/gi,
-    /([A-Z][A-Z\s&'/\-,\.]{2,40})\n?[^\n]*revolving[^\n]*/gi,
-  ];
+  const scores = extractScores(raw);
+  const personalInfoOnReport = extractReportPersonalInfo(raw);
 
-  for (const pattern of ccPatterns) {
-    for (const m of text.matchAll(pattern)) {
-      const creditor = cleanName(m[1]);
-      if (!creditor || seen.has(creditor)) continue;
-      seen.add(creditor);
-      const balance = extractBalance(text, creditor) ?? 0;
-      const limit = extractLimit(text, creditor);
-      accounts.push({
+  if (scores.equifax) parseNotes.push(`Equifax score detected: ${scores.equifax}`);
+  if (scores.experian) parseNotes.push(`Experian score detected: ${scores.experian}`);
+  if (scores.transunion) parseNotes.push(`TransUnion score detected: ${scores.transunion}`);
+  if (personalInfoOnReport?.fullName || personalInfoOnReport?.currentAddress) {
+    parseNotes.push(
+      `Personal info detected: ${[personalInfoOnReport.fullName, personalInfoOnReport.currentAddress].filter(Boolean).join(' · ')}`
+    );
+  }
+
+  const negativeItems: NegativeItem[] = [];
+  const debtAccounts: DebtAccount[] = [];
+  const negSeen = new Set<string>();
+  const debtSeen = new Set<string>();
+
+  const addNeg = (item: NegativeItem) => {
+    const key = `${item.type}:${item.creditor.toLowerCase()}:${item.bureau.toLowerCase()}:${item.accountNumber || ''}`;
+    if (negSeen.has(key)) return;
+    negSeen.add(key);
+    negativeItems.push(item);
+  };
+
+  const addDebt = (acct: DebtAccount) => {
+    const key = `${acct.creditor.toLowerCase()}:${acct.accountNumber || acct.type}:${acct.balance}`;
+    if (debtSeen.has(key)) return;
+    debtSeen.add(key);
+    debtAccounts.push(acct);
+  };
+
+  const blocks = splitAccountBlocks(raw);
+  const dateOpenedCandidates: string[] = [];
+
+  for (const block of blocks) {
+    // Skip personal info / score header / inquiry section blocks from account parsing
+    if (/^(?:hard\s+inquiries|inquiries\b|personal\s+information|credit\s+score\s+summary|bureau\s+scores)/i.test(block.trim())) {
+      continue;
+    }
+
+    const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+    const explicitCreditor = extractFieldAfterLabels(block, [
+      'Creditor',
+      'Creditor Name',
+      'Account Name',
+      'Account',
+      'Lender',
+      'Furnisher',
+      'Collection Agency',
+      'Institution',
+    ]);
+
+    const firstLineCreditor = cleanCreditorHeader(lines[0] || '');
+    const creditor = explicitCreditor ? (cleanCreditorHeader(explicitCreditor) || explicitCreditor) : firstLineCreditor;
+    if (!creditor || KNOWN_BUREAU_NOISE.test(creditor)) continue;
+
+    // Require at least one account/credit signal inside the block so prose/headers aren't misread as accounts
+    const hasAccountSignal =
+      /(?:balance|credit\s*limit|limit|high\s*(?:balance|credit)|status|opened|date\s*opened|apr|interest\s*rate|monthly\s*payment|min(?:imum)?\s*payment|charge[\s-]*off|collection|past\s*due|days?\s*late|bankruptcy|repossession|judgment|credit\s*card|auto\s*loan|student\s*loan|mortgage|personal\s*loan|installment|pays\s+as\s+agreed|current|open|closed|dofd|account\s*#)/i.test(block);
+    if (!hasAccountSignal) continue;
+
+    const bureauVariants = parsePerBureauVariants(block);
+    const negSignal = detectNegativeCategory(block);
+
+    const commonBalance =
+      extractMoneyAfterLabels(block, ['Balance', 'Current Balance', 'Amount Owed', 'Unpaid Balance', 'Past Due']) ??
+      parseMoney(block.match(/\$([\d,]+(?:\.\d{1,2})?)/)?.[1]) ??
+      0;
+    const commonLimit = extractMoneyAfterLabels(block, ['Credit Limit', 'Limit', 'Credit Line']);
+    const commonHighBal = extractMoneyAfterLabels(block, ['High Balance', 'High Credit', 'Original Amount']);
+    const commonApr = extractMoneyAfterLabels(block, ['APR', 'Interest Rate']) ?? 0;
+    const commonMinPay = extractMoneyAfterLabels(block, ['Monthly Payment', 'Scheduled Payment', 'Min Payment', 'Minimum Payment']) ?? 0;
+    const commonOpened = normalizeDateIso(extractFieldAfterLabels(block, ['Date Opened', 'Opened']));
+    const commonDofd = normalizeDateIso(extractFieldAfterLabels(block, ['Date of First Delinquency', 'DOFD', 'First Delinquency']));
+    const commonAcctNum = sanitizeAccountNumber(extractFieldAfterLabels(block, ['Account Number', 'Account #', 'Acct #']));
+    const commonStatus = extractFieldAfterLabels(block, ['Account Status', 'Status', 'Payment Status']) ||
+      (negSignal ? negSignal.type.replace(/_/g, ' ') : /\bclosed\b/i.test(block) ? 'Closed' : /\bpaid\b/i.test(block) ? 'Paid' : /\bopen|current|pays as agreed\b/i.test(block) ? 'Open / Current' : undefined);
+    const commonPaymentStatus = extractFieldAfterLabels(block, ['Payment Status', 'Pay Status']);
+
+    if (commonOpened) dateOpenedCandidates.push(commonOpened);
+
+    const accountType = classifyAccountType(block);
+
+    // 1. Add Negative Item(s) if block contains derogatory / late reporting
+    if (negSignal) {
+      if (bureauVariants.length >= 2) {
+        for (const bv of bureauVariants) {
+          if (bv.dateOpened) dateOpenedCandidates.push(bv.dateOpened);
+          addNeg({
+            id: uuidv4(),
+            type: negSignal.type,
+            bureau: bv.bureau,
+            creditor,
+            accountNumber: bv.accountNumber || commonAcctNum,
+            balance: bv.balance ?? commonBalance,
+            dateOpened: bv.dateOpened || commonOpened,
+            dateOfFirstDelinquency: bv.dofd || commonDofd,
+            impactScore: negSignal.impactScore,
+            disputeStrategy: negSignal.disputeStrategy,
+            notes: bv.status || commonStatus || `Extracted from ${bv.bureau} report`,
+          });
+        }
+      } else {
+        addNeg({
+          id: uuidv4(),
+          type: negSignal.type,
+          bureau: detectBureau(block),
+          creditor,
+          accountNumber: commonAcctNum,
+          balance: commonBalance,
+          dateOpened: commonOpened,
+          dateOfFirstDelinquency: commonDofd,
+          impactScore: negSignal.impactScore,
+          disputeStrategy: negSignal.disputeStrategy,
+          notes: commonStatus || 'Extracted from credit report',
+        });
+      }
+    }
+
+    // 2. Add to debtAccounts for ALL non-collection/non-public-record tradelines (including $0-balance open cards & late-pay active cards)
+    const isPureDerogOrPublicRecord =
+      negSignal &&
+      (negSignal.type === 'COLLECTION' ||
+        negSignal.type === 'CHARGE_OFF' ||
+        negSignal.type === 'BANKRUPTCY' ||
+        negSignal.type === 'JUDGMENT');
+
+    const looksLikeActiveOrPositiveTradeline =
+      !isPureDerogOrPublicRecord &&
+      (accountType !== 'OTHER' ||
+        commonLimit !== undefined ||
+        commonHighBal !== undefined ||
+        commonMinPay > 0 ||
+        commonApr > 0 ||
+        /\b(?:balance|credit\s*limit|open|current|closed|paid)\b/i.test(block));
+
+    if (looksLikeActiveOrPositiveTradeline) {
+      addDebt({
         id: uuidv4(),
         creditor,
-        balance,
-        creditLimit: limit,
-        interestRate: 24.99, // default — will be corrected if found
-        minimumPayment: Math.max(25, Math.round(balance * 0.02)),
-        type: 'CREDIT_CARD',
+        accountNumber: commonAcctNum,
+        balance: commonBalance,
+        interestRate: commonApr || (accountType === 'CREDIT_CARD' ? 21.99 : accountType === 'AUTO' ? 6.9 : accountType === 'STUDENT' ? 5.5 : 10.99),
+        minimumPayment: commonMinPay || Math.max(commonBalance > 0 ? 25 : 0, Math.round(commonBalance * 0.025)),
+        creditLimit: commonLimit ?? commonHighBal,
+        highBalance: commonHighBal,
+        dateOpened: commonOpened,
+        status: commonStatus || 'Open',
+        paymentStatus: commonPaymentStatus || (negSignal ? 'Late' : 'Current'),
+        bureau: detectBureau(block),
+        type: accountType,
       });
     }
   }
 
-  // Auto loan
-  const autoPatterns = [/([A-Z][A-Z\s&'/\-,\.]{2,40})\n?[^\n]*(auto|car loan|vehicle|motor)[^\n]*/gi];
-  for (const pattern of autoPatterns) {
-    for (const m of text.matchAll(pattern)) {
-      const creditor = cleanName(m[1]);
-      if (!creditor || seen.has(creditor)) continue;
-      seen.add(creditor);
-      const balance = extractBalance(text, creditor) ?? 0;
-      accounts.push({ id: uuidv4(), creditor, balance, interestRate: 7.5, minimumPayment: 350, type: 'AUTO' });
+  // Fallback global date opened scan if blocks had inline dates
+  for (const m of raw.matchAll(/(?:date\s*opened|opened)[:\s]+(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}[/-]\d{4}|\d{4}-\d{2}-\d{2})/gi)) {
+    const iso = normalizeDateIso(m[1]);
+    if (iso) dateOpenedCandidates.push(iso);
+  }
+
+  const inquiries = parseInquiries(raw);
+
+  // Explicit report summary numbers (if printed in summary section)
+  const explicitTotalLimit = extractMoneyAfterLabels(raw, [
+    'Total Credit Limit',
+    'Total Available Credit',
+    'Revolving Limit',
+    'Total Revolving Limit',
+  ]);
+  const explicitTotalBalance = extractMoneyAfterLabels(raw, [
+    'Total Balance',
+    'Total Debt',
+    'Total Balances',
+  ]);
+  const explicitUtil = extractMoneyAfterLabels(raw, [
+    'Credit Card Utilization',
+    'Revolving Utilization',
+    'Utilization',
+  ]);
+  const explicitInquiriesCount = extractMoneyAfterLabels(raw, [
+    'Number of Inquiries',
+    'Total Inquiries',
+    'Hard Inquiries',
+    'Inquiries (24 months)',
+  ]);
+  const explicitOpenAccounts = extractMoneyAfterLabels(raw, ['Open Accounts', 'Total Open Accounts']);
+  const explicitClosedAccounts = extractMoneyAfterLabels(raw, ['Closed Accounts', 'Total Closed Accounts']);
+  const explicitDelinquentCount = extractMoneyAfterLabels(raw, ['Delinquent Accounts', 'Derogatory Accounts', 'Negative Accounts']);
+  const explicitPublicRecordsCount = extractMoneyAfterLabels(raw, ['Public Records']);
+
+  const creditCards = debtAccounts.filter((d) => d.type === 'CREDIT_CARD');
+  const summedLimits = creditCards.reduce((s, d) => s + (d.creditLimit ?? 0), 0);
+  const summedCardBalance = creditCards.reduce((s, d) => s + d.balance, 0);
+  const summedDebtAccounts = debtAccounts.reduce((s, d) => s + d.balance, 0);
+  const summedDerogDebt = negativeItems
+    .filter((n) => n.type === 'COLLECTION' || n.type === 'CHARGE_OFF')
+    .reduce((s, n) => s + (n.balance ?? 0), 0);
+
+  const totalAvailableCredit = summedLimits > 0 ? summedLimits : explicitTotalLimit ?? 0;
+  const totalDebt =
+    summedDebtAccounts > 0
+      ? summedDebtAccounts + summedDerogDebt
+      : summedDerogDebt > 0
+      ? summedDerogDebt
+      : explicitTotalBalance ?? 0;
+
+  let currentUtilization = 0;
+  if (summedLimits > 0) {
+    currentUtilization = Math.round((summedCardBalance / summedLimits) * 100);
+  } else if (explicitTotalLimit && explicitTotalLimit > 0 && explicitTotalBalance !== undefined) {
+    currentUtilization = Math.round((explicitTotalBalance / explicitTotalLimit) * 100);
+  } else if (explicitUtil !== undefined && explicitUtil <= 100) {
+    currentUtilization = Math.round(explicitUtil);
+  }
+
+  let oldestAccountAge = 0;
+  const now = new Date();
+  for (const iso of dateOpenedCandidates) {
+    const m = monthsBetween(iso, now);
+    if (m !== null && m > oldestAccountAge) oldestAccountAge = m;
+  }
+  if (oldestAccountAge === 0) {
+    const yrsMo = raw.match(/(?:oldest\s*account|age\s*of\s*oldest|credit\s*history\s*length)[:\s]+(\d+)\s*yr?s?\s*(?:,?\s*(\d+)\s*mo?s?)?/i);
+    if (yrsMo) {
+      oldestAccountAge = Number(yrsMo[1]) * 12 + Number(yrsMo[2] || 0);
     }
   }
 
-  // Student loans
-  const studentPatterns = [/([A-Z][A-Z\s&'/\-,\.]{2,40})\n?[^\n]*(student loan|navient|sallie mae|mohela|fedloan|dept of ed)[^\n]*/gi];
-  for (const pattern of studentPatterns) {
-    for (const m of text.matchAll(pattern)) {
-      const creditor = cleanName(m[1]);
-      if (!creditor || seen.has(creditor)) continue;
-      seen.add(creditor);
-      const balance = extractBalance(text, creditor) ?? 0;
-      accounts.push({ id: uuidv4(), creditor, balance, interestRate: 5.5, minimumPayment: Math.max(50, Math.round(balance * 0.01)), type: 'STUDENT' });
+  const numberOfInquiries =
+    inquiries.length > 0
+      ? inquiries.length
+      : explicitInquiriesCount !== undefined
+      ? Math.round(explicitInquiriesCount)
+      : 0;
+
+  const openAccountsCount =
+    explicitOpenAccounts !== undefined
+      ? Math.round(explicitOpenAccounts)
+      : debtAccounts.filter((d) => !/closed/i.test(d.status || '')).length;
+  const closedAccountsCount =
+    explicitClosedAccounts !== undefined
+      ? Math.round(explicitClosedAccounts)
+      : debtAccounts.filter((d) => /closed/i.test(d.status || '')).length;
+  const positiveAccountsCount = debtAccounts.filter((d) => !/late|delinquent|past due/i.test(d.paymentStatus || '')).length;
+  const delinquentAccountsCount =
+    explicitDelinquentCount !== undefined
+      ? Math.round(explicitDelinquentCount)
+      : negativeItems.filter((n) => n.type !== 'INQUIRY').length;
+  const publicRecordsCount =
+    explicitPublicRecordsCount !== undefined
+      ? Math.round(explicitPublicRecordsCount)
+      : negativeItems.filter((n) => n.type === 'BANKRUPTCY' || n.type === 'JUDGMENT').length;
+
+  const monthlyPaymentsTotal = debtAccounts.reduce((s, d) => s + (d.minimumPayment || 0), 0);
+
+  const reportSummary: CreditReportSummaryMetrics = {
+    openAccountsCount,
+    closedAccountsCount,
+    positiveAccountsCount,
+    delinquentAccountsCount,
+    publicRecordsCount,
+    totalBalances: totalDebt,
+    totalCreditLimits: totalAvailableCredit,
+    monthlyPaymentsTotal,
+    lastParsedAt: new Date().toISOString(),
+  };
+
+  parseNotes.push(`Found ${negativeItems.length} derogatory item(s)`);
+  parseNotes.push(`Found ${debtAccounts.length} positive/debt account(s) (limit $${totalAvailableCredit.toLocaleString()}, utilization ${currentUtilization}%)`);
+  parseNotes.push(`Found ${numberOfInquiries} hard inquiry/inquiries`);
+  if (oldestAccountAge > 0) {
+    parseNotes.push(`Oldest account age: ${Math.floor(oldestAccountAge / 12)}y ${oldestAccountAge % 12}m`);
+  }
+
+  return {
+    scores,
+    negativeItems,
+    debtAccounts,
+    inquiries,
+    totalAvailableCredit,
+    totalDebt,
+    currentUtilization,
+    numberOfInquiries,
+    oldestAccountAge,
+    personalInfoOnReport,
+    reportSummary,
+    raw,
+    parseNotes,
+  };
+}
+
+/**
+ * Recomputes portfolio rollups on a client's CreditProfile without losing parsed values
+ * when explicit items exist or only summary numbers were present.
+ */
+export function recomputeCreditProfileMetrics(client: Client): void {
+  const cp = client.creditProfile;
+  if (!cp) return;
+
+  const cards = (cp.debtAccounts || []).filter((d) => d.type === 'CREDIT_CARD');
+  const summedLimits = cards.reduce((s, d) => s + (d.creditLimit ?? 0), 0);
+  const summedCardBalance = cards.reduce((s, d) => s + (d.balance || 0), 0);
+  const summedDebt = (cp.debtAccounts || []).reduce((s, d) => s + (d.balance || 0), 0);
+  const summedDerog = (cp.negativeItems || [])
+    .filter((n) => n.type === 'COLLECTION' || n.type === 'CHARGE_OFF')
+    .reduce((s, n) => s + (n.balance ?? 0), 0);
+
+  if (summedLimits > 0) {
+    cp.totalAvailableCredit = summedLimits;
+    cp.currentUtilization = Math.round((summedCardBalance / summedLimits) * 100);
+  }
+  if (summedDebt > 0 || summedDerog > 0) {
+    cp.totalDebt = summedDebt > 0 ? summedDebt + summedDerog : summedDerog;
+  }
+
+  const inquiryItems = (cp.negativeItems || []).filter((n) => n.type === 'INQUIRY');
+  if (inquiryItems.length > 0) {
+    cp.numberOfInquiries = inquiryItems.length;
+  }
+
+  let oldestMonths = cp.oldestAccountAge ?? 0;
+  const now = new Date();
+  for (const d of cp.debtAccounts || []) {
+    const m = d.dateOpened ? monthsBetween(normalizeDateIso(d.dateOpened) || d.dateOpened, now) : null;
+    if (m !== null && m > oldestMonths) oldestMonths = m;
+  }
+  for (const n of cp.negativeItems || []) {
+    const m = n.dateOpened ? monthsBetween(normalizeDateIso(n.dateOpened) || n.dateOpened, now) : null;
+    if (m !== null && m > oldestMonths) oldestMonths = m;
+  }
+  if (oldestMonths > 0) {
+    cp.oldestAccountAge = oldestMonths;
+  }
+
+  cp.reportSummary = {
+    ...(cp.reportSummary || {}),
+    openAccountsCount:
+      cp.debtAccounts.length > 0
+        ? cp.debtAccounts.filter((d) => !/closed/i.test(d.status || '')).length
+        : cp.reportSummary?.openAccountsCount,
+    closedAccountsCount:
+      cp.debtAccounts.length > 0
+        ? cp.debtAccounts.filter((d) => /closed/i.test(d.status || '')).length
+        : cp.reportSummary?.closedAccountsCount,
+    positiveAccountsCount:
+      cp.debtAccounts.length > 0
+        ? cp.debtAccounts.filter((d) => !/late|delinquent|past due/i.test(d.paymentStatus || '')).length
+        : cp.reportSummary?.positiveAccountsCount,
+    delinquentAccountsCount: (cp.negativeItems || []).filter((n) => n.type !== 'INQUIRY').length,
+    publicRecordsCount: (cp.negativeItems || []).filter((n) => n.type === 'BANKRUPTCY' || n.type === 'JUDGMENT').length,
+    totalBalances: cp.totalDebt ?? cp.reportSummary?.totalBalances ?? 0,
+    totalCreditLimits: cp.totalAvailableCredit ?? cp.reportSummary?.totalCreditLimits ?? 0,
+    monthlyPaymentsTotal: (cp.debtAccounts || []).reduce((s, d) => s + (d.minimumPayment || 0), 0),
+    lastParsedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Syncs client.creditProfile.debtAccounts into client.fundingReadiness.trackedAccounts
+ * cleanly without duplicating accounts or overwriting manually managed bank relationships.
+ */
+export function syncDebtAccountsToFundingReadiness(client: Client): void {
+  const debts = client.creditProfile?.debtAccounts || [];
+  if (debts.length === 0) return;
+
+  const readiness = getOrInitFundingReadiness(client);
+  const existing = [...readiness.trackedAccounts];
+  const fallbackDate = client.createdAt ? client.createdAt.slice(0, 10) : new Date().toISOString().slice(0, 10);
+
+  for (const acc of debts) {
+    if (acc.type === 'MEDICAL') continue;
+    const mappedType: TrackedCreditAccount['accountType'] =
+      acc.type === 'CREDIT_CARD' ? 'revolving' : 'installment';
+
+    const matchIdx = existing.findIndex(
+      (t) => t.id === acc.id || t.accountName.trim().toLowerCase() === acc.creditor.trim().toLowerCase()
+    );
+    const closed = /closed|paid off/i.test(acc.status || '');
+    const openedDate = (acc.dateOpened && normalizeDateIso(acc.dateOpened)) || fallbackDate;
+
+    if (matchIdx >= 0) {
+      const prev = existing[matchIdx];
+      existing[matchIdx] = {
+        ...prev,
+        balance: Number.isFinite(acc.balance) ? acc.balance : prev.balance,
+        creditLimit: acc.creditLimit !== undefined && acc.creditLimit > 0 ? acc.creditLimit : prev.creditLimit,
+        openedDate: prev.openedDate || openedDate,
+        status: closed ? 'closed' : prev.status || 'open',
+      };
+    } else {
+      existing.push({
+        id: acc.id,
+        accountName: acc.creditor,
+        accountType: mappedType,
+        isBusinessAccount: false,
+        isAuthorizedUser: false,
+        openedDate,
+        balance: Number(acc.balance) || 0,
+        creditLimit: Number(acc.creditLimit) || Number(acc.highBalance) || 0,
+        status: closed ? 'closed' : 'open',
+      });
     }
   }
 
-  notes.push(`💳 Extracted ${accounts.length} open accounts/debts`);
-  return accounts;
+  client.fundingReadiness = {
+    ...readiness,
+    trackedAccounts: existing,
+  };
 }
 
-// ── Helper Functions ──────────────────────────────────────────
-function cleanName(raw: string): string {
-  return raw
-    .trim()
-    .replace(/\s+/g, ' ')
-    .replace(/^(the|a|an)\s+/i, '')
-    .replace(/[^A-Z0-9\s&'/\-,\.]/gi, '')
-    .trim()
-    .substring(0, 60);
-}
+/**
+ * Shared credit-report-to-client synchronizer used across document upload auto-fill,
+ * portal submit-report, and staff parse-and-run endpoints.
+ */
+export function syncParsedCreditIntoClient(
+  client: Client,
+  incoming: {
+    scores?: { equifax?: number; experian?: number; transunion?: number };
+    negativeItems?: NegativeItem[];
+    inquiries?: NegativeItem[];
+    debtAccounts?: DebtAccount[];
+    reportText?: string;
+    totalAvailableCredit?: number;
+    totalDebt?: number;
+    currentUtilization?: number;
+    numberOfInquiries?: number;
+    oldestAccountAge?: number;
+    personalInfoOnReport?: CreditReportPersonalInfo;
+    reportSummary?: CreditReportSummaryMetrics;
+  },
+  options: SyncCreditProfileOptions = {}
+): string[] {
+  const updatedFields: string[] = [];
+  const cp = client.creditProfile;
 
-function extractBalance(text: string, creditor: string): number | undefined {
-  // Find creditor context window (200 chars)
-  const idx = text.search(new RegExp(escapeRegex(creditor.substring(0, 15)), 'i'));
-  if (idx < 0) return undefined;
-  const ctx = text.substring(idx, idx + 400);
-  const m = ctx.match(/\$\s*([\d,]+(?:\.\d{2})?)/);
-  if (m) return parseFloat(m[1].replace(/,/g, ''));
-  const m2 = ctx.match(/balance[^0-9$]{0,20}([\d,]+)/i);
-  if (m2) return parseFloat(m2[1].replace(/,/g, ''));
-  return undefined;
-}
-
-function extractLimit(text: string, creditor: string): number | undefined {
-  const idx = text.search(new RegExp(escapeRegex(creditor.substring(0, 15)), 'i'));
-  if (idx < 0) return undefined;
-  const ctx = text.substring(idx, idx + 400);
-  const m = ctx.match(/(?:credit limit|limit|high balance)[^0-9$]{0,20}\$?\s*([\d,]+)/i);
-  if (m) return parseFloat(m[1].replace(/,/g, ''));
-  return undefined;
-}
-
-function extractAccountNumber(text: string, creditor: string): string | undefined {
-  const idx = text.search(new RegExp(escapeRegex(creditor.substring(0, 15)), 'i'));
-  if (idx < 0) return undefined;
-  const ctx = text.substring(idx, idx + 300);
-  const m = ctx.match(/(?:account|acct|#)\s*[:#]?\s*([X*\d]{4,20})/i);
-  return m ? m[1] : undefined;
-}
-
-function extractDate(text: string, creditor: string, contextKeyword: string): string | undefined {
-  const creditorIdx = creditor
-    ? text.search(new RegExp(escapeRegex(creditor.substring(0, 15)), 'i'))
-    : 0;
-  const startIdx = Math.max(0, creditorIdx);
-  const ctx = text.substring(startIdx, startIdx + 500);
-
-  // Try keyword context first
-  const keywordRe = new RegExp(`(?:${contextKeyword})[^0-9]{0,30}(\\d{1,2}[/\\-]\\d{1,2}[/\\-]\\d{2,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\.?\\s*\\d{1,2},?\\s*\\d{4}|\\d{4}[/\\-]\\d{1,2}[/\\-]\\d{1,2})`, 'i');
-  let m = ctx.match(keywordRe);
-  if (m) return normalizeDate(m[1]);
-
-  // Generic date in context
-  const dateRe = /\b(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s*\d{1,2},?\s*\d{4})\b/i;
-  m = ctx.match(dateRe);
-  if (m) return normalizeDate(m[1]);
-  return undefined;
-}
-
-function normalizeDate(raw: string): string {
-  try {
-    const d = new Date(raw);
-    if (!isNaN(d.getTime())) return d.toISOString().split('T')[0];
-  } catch {}
-  return raw;
-}
-
-function isOlderThan(dateStr: string, months: number): boolean {
-  try {
-    const d = new Date(dateStr);
-    const cutoff = new Date();
-    cutoff.setMonth(cutoff.getMonth() - months);
-    return d < cutoff;
-  } catch { return false; }
-}
-
-function detectBureau(text: string, creditor: string): string {
-  const idx = text.search(new RegExp(escapeRegex(creditor.substring(0, 15)), 'i'));
-  if (idx < 0) return 'Equifax / Experian / TransUnion';
-  const ctx = text.substring(Math.max(0, idx - 100), idx + 200).toLowerCase();
-  const bureaus: string[] = [];
-  if (ctx.includes('equifax')) bureaus.push('Equifax');
-  if (ctx.includes('experian')) bureaus.push('Experian');
-  if (ctx.includes('transunion') || ctx.includes('trans union')) bureaus.push('TransUnion');
-  return bureaus.length > 0 ? bureaus.join(' / ') : 'Equifax / Experian / TransUnion';
-}
-
-function calcTotalAvailableCredit(accounts: DebtAccount[]): number {
-  return accounts.reduce((s, a) => s + (a.creditLimit ?? 0), 0);
-}
-
-function calcTotalDebt(accounts: DebtAccount[], negativeItems: NegativeItem[]): number {
-  const accountDebt = accounts.reduce((s, a) => s + a.balance, 0);
-  const collectionDebt = negativeItems
-    .filter(i => i.type === 'COLLECTION' || i.type === 'CHARGE_OFF')
-    .reduce((s, i) => s + (i.balance ?? 0), 0);
-  return accountDebt + collectionDebt;
-}
-
-function calcUtilization(accounts: DebtAccount[]): number {
-  const cards = accounts.filter(a => a.type === 'CREDIT_CARD' && a.creditLimit);
-  if (cards.length === 0) return 0;
-  const totalBalance = cards.reduce((s, a) => s + a.balance, 0);
-  const totalLimit = cards.reduce((s, a) => s + (a.creditLimit ?? 0), 0);
-  return totalLimit > 0 ? Math.round((totalBalance / totalLimit) * 100) : 0;
-}
-
-function estimateOldestAge(text: string, accounts: DebtAccount[], notes: string[]): number {
-  const allDates: Date[] = [];
-  const dateMatches = text.matchAll(/(?:opened|date opened|member since)[^0-9]{0,20}(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{4})/gi);
-  for (const m of dateMatches) {
-    try {
-      const d = new Date(m[1]);
-      if (!isNaN(d.getTime()) && d.getFullYear() > 1980) allDates.push(d);
-    } catch {}
+  if (incoming.scores) {
+    const mergedScores = { ...cp.currentScores };
+    for (const b of ['equifax', 'experian', 'transunion'] as const) {
+      const score = incoming.scores[b];
+      if (typeof score === 'number' && score >= 300 && score <= 850) {
+        mergedScores[b] = score;
+        updatedFields.push(`creditProfile.currentScores.${b}`);
+      }
+    }
+    cp.currentScores = mergedScores;
   }
-  if (allDates.length === 0) return 0;
-  const oldest = Math.min(...allDates.map(d => d.getTime()));
-  const months = Math.round((Date.now() - oldest) / (30 * 24 * 60 * 60 * 1000));
-  notes.push(`📅 Oldest account estimated: ${Math.floor(months / 12)} years ${months % 12} months`);
-  return months;
-}
 
-function escapeRegex(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (incoming.reportText && incoming.reportText.trim().length > 20) {
+    cp.reportText = incoming.reportText;
+    updatedFields.push('creditProfile.reportText');
+  }
+
+  const incomingNegs: NegativeItem[] = [
+    ...(incoming.negativeItems || []),
+    ...(incoming.inquiries || []).map((inq) => ({ ...inq, type: 'INQUIRY' as const })),
+  ];
+
+  if (incomingNegs.length > 0) {
+    const keyOf = (i: NegativeItem) =>
+      `${i.type}:${i.creditor.toLowerCase()}:${(i.bureau || 'all 3 bureaus').toLowerCase()}`;
+    const existingByKey = new Map(cp.negativeItems.map((i) => [keyOf(i), i]));
+    let added = 0;
+    for (const item of incomingNegs) {
+      const k = keyOf(item);
+      const prev = existingByKey.get(k);
+      if (!prev) {
+        cp.negativeItems.push({ ...item, id: item.id || uuidv4() });
+        existingByKey.set(k, item);
+        added += 1;
+      } else {
+        if (!prev.accountNumber && item.accountNumber) prev.accountNumber = item.accountNumber;
+        if ((prev.balance === undefined || prev.balance === 0) && item.balance) prev.balance = item.balance;
+        if (!prev.dateOpened && item.dateOpened) prev.dateOpened = item.dateOpened;
+        if (!prev.dateOfFirstDelinquency && item.dateOfFirstDelinquency) prev.dateOfFirstDelinquency = item.dateOfFirstDelinquency;
+        if (!prev.notes && item.notes) prev.notes = item.notes;
+      }
+    }
+    if (added > 0) updatedFields.push(`creditProfile.negativeItems(+${added})`);
+  }
+
+  if (incoming.debtAccounts && incoming.debtAccounts.length > 0) {
+    const keyOfDebt = (d: DebtAccount) =>
+      `${d.creditor.toLowerCase()}:${(d.accountNumber || d.type).toLowerCase()}`;
+    const existingDebt = new Map(cp.debtAccounts.map((d) => [keyOfDebt(d), d]));
+    let addedDebt = 0;
+    for (const debt of incoming.debtAccounts) {
+      const k = keyOfDebt(debt);
+      const prev = existingDebt.get(k);
+      if (!prev) {
+        cp.debtAccounts.push({ ...debt, id: debt.id || uuidv4() });
+        existingDebt.set(k, debt);
+        addedDebt += 1;
+      } else {
+        if (debt.balance >= 0) prev.balance = debt.balance;
+        if (debt.creditLimit && (!prev.creditLimit || debt.creditLimit > prev.creditLimit)) prev.creditLimit = debt.creditLimit;
+        if (debt.interestRate) prev.interestRate = debt.interestRate;
+        if (debt.minimumPayment) prev.minimumPayment = debt.minimumPayment;
+        if (!prev.dateOpened && debt.dateOpened) prev.dateOpened = debt.dateOpened;
+        if (!prev.accountNumber && debt.accountNumber) prev.accountNumber = debt.accountNumber;
+        if (debt.status) prev.status = debt.status;
+        if (debt.paymentStatus) prev.paymentStatus = debt.paymentStatus;
+        if (debt.bureau) prev.bureau = debt.bureau;
+      }
+    }
+    if (addedDebt > 0) updatedFields.push(`creditProfile.debtAccounts(+${addedDebt})`);
+  }
+
+  if (incoming.totalAvailableCredit !== undefined && incoming.totalAvailableCredit > 0) {
+    cp.totalAvailableCredit = incoming.totalAvailableCredit;
+    updatedFields.push('creditProfile.totalAvailableCredit');
+  }
+  if (incoming.totalDebt !== undefined && incoming.totalDebt > 0) {
+    cp.totalDebt = incoming.totalDebt;
+    updatedFields.push('creditProfile.totalDebt');
+  }
+  if (incoming.currentUtilization !== undefined) {
+    cp.currentUtilization = incoming.currentUtilization;
+    updatedFields.push('creditProfile.currentUtilization');
+  }
+  if (incoming.numberOfInquiries !== undefined) {
+    cp.numberOfInquiries = Math.max(cp.numberOfInquiries ?? 0, incoming.numberOfInquiries);
+    updatedFields.push('creditProfile.numberOfInquiries');
+  }
+  if (incoming.oldestAccountAge !== undefined && incoming.oldestAccountAge > 0) {
+    cp.oldestAccountAge = Math.max(cp.oldestAccountAge ?? 0, incoming.oldestAccountAge);
+    updatedFields.push('creditProfile.oldestAccountAge');
+  }
+
+  if (incoming.personalInfoOnReport) {
+    cp.personalInfoOnReport = {
+      ...(cp.personalInfoOnReport || {}),
+      ...incoming.personalInfoOnReport,
+      previousAddresses: Array.from(
+        new Set([
+          ...(cp.personalInfoOnReport?.previousAddresses || []),
+          ...(incoming.personalInfoOnReport.previousAddresses || []),
+        ])
+      ),
+      employers: Array.from(
+        new Set([
+          ...(cp.personalInfoOnReport?.employers || []),
+          ...(incoming.personalInfoOnReport.employers || []),
+        ])
+      ),
+    };
+    updatedFields.push('creditProfile.personalInfoOnReport');
+
+    if (options.fillIdentityFromReport) {
+      const pi = incoming.personalInfoOnReport;
+      if (pi.fullName && (!client.firstName || !client.lastName)) {
+        const parts = pi.fullName.trim().split(/\s+/);
+        if (parts.length >= 2) {
+          if (!client.firstName) {
+            client.firstName = parts[0];
+            updatedFields.push('firstName');
+          }
+          if (!client.lastName) {
+            client.lastName = parts[parts.length - 1];
+            updatedFields.push('lastName');
+          }
+        }
+      }
+      if (pi.phone && !client.phone) {
+        client.phone = pi.phone;
+        updatedFields.push('phone');
+      }
+      if (pi.currentAddress && !client.address) {
+        const m = pi.currentAddress.match(/^([^,\n]+),\s*([A-Za-z .'-]+),\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)$/);
+        if (m) {
+          client.address = m[1].trim();
+          if (!client.city) client.city = m[2].trim();
+          if (!client.state) client.state = m[3].toUpperCase();
+          if (!client.zip) client.zip = m[4];
+        } else {
+          client.address = pi.currentAddress;
+        }
+        updatedFields.push('address');
+      }
+    }
+  }
+
+  if (incoming.reportSummary) {
+    cp.reportSummary = {
+      ...(cp.reportSummary || {}),
+      ...incoming.reportSummary,
+      ...(options.monitoringProvider ? { monitoringProvider: options.monitoringProvider } : {}),
+      ...(options.sourceLabel ? { sourceFileName: options.sourceLabel } : {}),
+    };
+  }
+
+  recomputeCreditProfileMetrics(client);
+  syncDebtAccountsToFundingReadiness(client);
+
+  // Record score snapshot when valid scores are available
+  const cs = cp.currentScores;
+  if (cs && (cs.equifax || cs.experian || cs.transunion)) {
+    if (!cp.scoreHistory) cp.scoreHistory = [];
+    const today = new Date().toISOString().split('T')[0];
+    const last = cp.scoreHistory[cp.scoreHistory.length - 1];
+    const changed =
+      !last ||
+      last.equifax !== (cs.equifax ?? null) ||
+      last.experian !== (cs.experian ?? null) ||
+      last.transunion !== (cs.transunion ?? null);
+    if (changed) {
+      cp.scoreHistory.push({
+        date: today,
+        equifax: cs.equifax ?? null,
+        experian: cs.experian ?? null,
+        transunion: cs.transunion ?? null,
+        source: options.sourceLabel || 'Credit Report Ingestion',
+      });
+    }
+  }
+
+  return Array.from(new Set(updatedFields));
 }

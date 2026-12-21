@@ -137,21 +137,32 @@ export function runSevenAgentSuite(
 
   // 3. Credit Analyst
   const negItems = client.creditProfile?.negativeItems || [];
+  const debtAccounts = client.creditProfile?.debtAccounts || [];
   const rows = negativeItemsToBureauRows(negItems, client.fcraSession?.discrepanciesAudited || []);
   const grouped = groupTradelinesByBureau(rows, false);
   const discrepancies = grouped.filter((g) => g.discrepancies.length > 0);
   const util = Number(client.creditProfile?.currentUtilization || 0);
+  const totalDebt = Number(client.creditProfile?.totalDebt || 0);
+  const availCredit = Number(client.creditProfile?.totalAvailableCredit || 0);
+  const inqCount = Number(
+    client.creditProfile?.numberOfInquiries ??
+      negItems.filter((n) => n.type === 'INQUIRY').length
+  );
+  const oldestMonths = Number(client.creditProfile?.oldestAccountAge || 0);
   const analystFinding: OrchestratorFinding = {
     agentRole: 'CREDIT_ANALYST',
     agentTitle: 'Credit Analyst',
-    status: discrepancies.length > 0 || negItems.length > 0 ? 'ACTION_NEEDED' : 'PASS',
+    status: discrepancies.length > 0 || negItems.length > 0 || util > 29 ? 'ACTION_NEEDED' : 'PASS',
     summary:
       negItems.length === 0
-        ? `Clean derogatory ledger (${util}% utilization). Ready for positive tradeline scaling.`
-        : `Identified ${negItems.length} derogatory item(s) and ${discrepancies.length} cross-bureau contradiction group(s) (15 U.S.C. § 1681e(b)).`,
-    evidence: discrepancies
-      .slice(0, 4)
-      .map((d) => `${d.furnisherName}: ${d.discrepancies.map((hit) => hit.label).join(', ')}`),
+        ? `Clean derogatory ledger · ${debtAccounts.length} tradeline(s), ${util}% utilization, $${availCredit.toLocaleString()} limit, ${inqCount} inquiries.`
+        : `Analyzed ${debtAccounts.length} tradeline(s), ${negItems.length} negative item(s), ${inqCount} inquiry(ies), ${util}% util ($${totalDebt.toLocaleString()} debt / $${availCredit.toLocaleString()} limit) · ${discrepancies.length} cross-bureau contradiction group(s).`,
+    evidence: [
+      `Personal Credit: ${debtAccounts.length} account(s) · Util ${util}% · Avail $${availCredit.toLocaleString()} · Debt $${totalDebt.toLocaleString()} · Inquiries ${inqCount}${oldestMonths > 0 ? ` · Oldest ${Math.floor(oldestMonths / 12)}y ${oldestMonths % 12}m` : ''}`,
+      ...discrepancies
+        .slice(0, 3)
+        .map((d) => `${d.furnisherName}: ${d.discrepancies.map((hit) => hit.label).join(', ')}`),
+    ],
     confidence: 96,
   };
 
@@ -701,6 +712,15 @@ export function buildBrandedProgressReport(
     discrepanciesCount: discrepancies.length,
     documentsCollected: (client.documents || []).filter((d) => !d.archived).length,
     nextMilestones,
+    personalSummary: {
+      utilizationPct: Number(client.creditProfile?.currentUtilization || 0),
+      totalAvailableCredit: Number(client.creditProfile?.totalAvailableCredit || 0),
+      totalDebt: Number(client.creditProfile?.totalDebt || 0),
+      oldestAccountAgeMonths: Number(client.creditProfile?.oldestAccountAge || 0),
+      inquiriesCount: Number(client.creditProfile?.numberOfInquiries || 0),
+      debtAccountsCount: client.creditProfile?.debtAccounts?.length || 0,
+      negativeItemsCount: client.creditProfile?.negativeItems?.length || 0,
+    },
     croaComplianceNotice:
       'Prepared in compliance with FCRA 15 U.S.C. § 1681 et seq. and CROA consumer transparency standards. Sensitive SSN & EIN identifiers are automatically masked.',
   };

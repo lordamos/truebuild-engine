@@ -36,9 +36,32 @@ function buildDeterministicAnalysis(client: Client, question: string): CopilotAn
   const recommendations: CopilotRecommendation[] = [];
   const sections: string[] = [];
 
-  const asksAll = !/inaccurate|missing|changed|previous|awaiting|response|evidence|support|next|action/.test(qLow);
+  const asksAll = !/personal|credit|utiliz|debt|account|limit|inquir|age|inaccurate|missing|changed|previous|awaiting|response|evidence|support|next|action/.test(qLow);
 
-  if (asksAll || /inaccurate|investigat|discrepanc|negative|error/.test(qLow)) {
+  if (asksAll || /personal|credit|utiliz|debt|account|limit|inquir|age|score|summary|analyz/.test(qLow)) {
+    const cp = client.creditProfile;
+    const debts = cp?.debtAccounts || [];
+    const cards = debts.filter((d) => d.type === 'CREDIT_CARD');
+    const cardLimit = cp?.totalAvailableCredit ?? cards.reduce((s, c) => s + (c.creditLimit ?? 0), 0);
+    const totalDebt = cp?.totalDebt ?? debts.reduce((s, d) => s + (d.balance || 0), 0);
+    const utilPct = cp?.currentUtilization ?? (cardLimit > 0 ? Math.round((cards.reduce((s, c) => s + c.balance, 0) / cardLimit) * 100) : 0);
+    const oldestMos = cp?.oldestAccountAge || 0;
+    const inqCount = cp?.numberOfInquiries ?? negItems.filter((n) => n.type === 'INQUIRY').length;
+    const pi = cp?.personalInfoOnReport;
+    sections.push(
+      `Personal Credit Profile & Tradelines: EQ ${cp?.currentScores?.equifax ?? 'N/A'} | EX ${cp?.currentScores?.experian ?? 'N/A'} | TU ${cp?.currentScores?.transunion ?? 'N/A'} (Target ${cp?.targetScore || 750}). Revolving Utilization: ${utilPct}% ($${totalDebt.toLocaleString()} total debt / $${cardLimit.toLocaleString()} limit) · ${debts.length} active/positive account(s) · ${inqCount} hard inquiry(ies)${oldestMos > 0 ? ` · Oldest account ${Math.floor(oldestMos / 12)}y ${oldestMos % 12}m` : ''}.${
+        pi?.currentAddress || pi?.dateOfBirth || pi?.ssnLast4
+          ? `\nReport Personal Info: ${[pi.fullName, pi.dateOfBirth ? `DOB ${pi.dateOfBirth}` : null, pi.ssnLast4 ? `SSN ***-**-${pi.ssnLast4}` : null, pi.currentAddress].filter(Boolean).join(' | ')}`
+          : ''
+      }${
+        debts.length > 0
+          ? `\nKey Accounts: ${debts.slice(0, 6).map((d) => `${d.creditor} (${d.type}, Bal $${d.balance.toLocaleString()}${d.creditLimit ? ` / Lim $${d.creditLimit.toLocaleString()}` : ''})`).join('; ')}`
+          : ''
+      }`
+    );
+  }
+
+  if (asksAll || /inaccurate|investigat|discrepanc|negative|error|collection|charge/.test(qLow)) {
     if (negItems.length === 0) {
       sections.push('Inaccurate Items: No derogatory tradelines or cross-bureau contradictions have been parsed on this client yet.');
     } else {

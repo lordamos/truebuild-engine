@@ -25,7 +25,7 @@ import { getAllClients, getRawStore, saveClient } from '../core/dataStore.js';
 import { applyIntelligentDocumentsToClient } from '../core/documentIntelligence.js';
 import { isPlaceholderValue } from '../core/envConfig.js';
 import { buildBrandedProgressReport, runOverseerOrchestration } from '../core/orchestrator.js';
-import { parseReport } from '../core/reportParser.js';
+import { parseReport, syncParsedCreditIntoClient } from '../core/reportParser.js';
 import { DEFAULT_WORKSPACE_ID, recordAuditEvent, redactSensitiveText } from '../core/security.js';
 import { extractBatchFromBody } from './documents.js';
 
@@ -517,26 +517,24 @@ clientPortalRouter.post('/submit-report', requireClientPortalAuth, async (req, r
 
   if (reportText.length >= 50) {
     const parsed = parseReport(reportText);
-    client.creditProfile.reportText = reportText;
-    client.creditProfile.currentScores = { ...client.creditProfile.currentScores, ...parsed.scores };
-    client.creditProfile.negativeItems = parsed.negativeItems;
-    client.creditProfile.debtAccounts = parsed.debtAccounts;
-    client.creditProfile.totalAvailableCredit = parsed.totalAvailableCredit;
-    client.creditProfile.totalDebt = parsed.totalDebt;
-    client.creditProfile.currentUtilization = parsed.currentUtilization;
-    client.creditProfile.numberOfInquiries = parsed.numberOfInquiries;
-    client.creditProfile.oldestAccountAge = parsed.oldestAccountAge;
-
-    if (!client.creditProfile.scoreHistory) client.creditProfile.scoreHistory = [];
-    if (parsed.scores.equifax || parsed.scores.experian || parsed.scores.transunion) {
-      client.creditProfile.scoreHistory.push({
-        date: new Date().toISOString().split('T')[0],
-        equifax: parsed.scores.equifax ?? null,
-        experian: parsed.scores.experian ?? null,
-        transunion: parsed.scores.transunion ?? null,
-        source: 'Client Portal Report Submission',
-      });
-    }
+    syncParsedCreditIntoClient(
+      client,
+      { ...parsed, reportText },
+      {
+        sourceLabel: 'Client Portal Report Submission',
+        fillIdentityFromReport: true,
+      }
+    );
+  } else if (client.creditProfile.reportText && client.creditProfile.reportText.length >= 50) {
+    const parsed = parseReport(client.creditProfile.reportText);
+    syncParsedCreditIntoClient(
+      client,
+      { ...parsed, reportText: client.creditProfile.reportText },
+      {
+        sourceLabel: 'Client Portal Stored Report',
+        fillIdentityFromReport: true,
+      }
+    );
   }
 
   evaluateClientFundability(client);

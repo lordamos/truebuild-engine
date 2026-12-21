@@ -379,6 +379,91 @@ def test_credit_crm_document_upload_autofill_flow(browser: Browser, credit_crm_u
                 resp.read()
 
 
+def test_credit_crm_personal_credit_display_and_extraction(
+    browser: Browser, credit_crm_url: str, tmp_path
+) -> None:
+    report_path = tmp_path / "full_personal_credit_report.txt"
+    report_path.write_text(
+        "\n".join(
+            [
+                "IdentityIQ Tri-Bureau Personal Credit Report",
+                "Consumer Name:Jordan Rivera",
+                "Date of Birth: 04/12/1988",
+                "SSN: XXX-XX-7319",
+                "Current Address: 900 Harbor Bluffs Dr, Palm Bay, FL 32905",
+                "Employer: Atlantic Logistics Corp",
+                "",
+                "TransUnion | Experian | Equifax",
+                "652 | 641 | 647",
+                "",
+                "Account: Chase Freedom Unlimited",
+                "Credit Card | Status: Open / Current | Date Opened: 02/2019",
+                "Balance: $1,000 | Credit Limit: $5,000 | APR: 19.99% | Monthly Payment: $35",
+                "",
+                "Account: Midland Credit Management",
+                "Status: In Collections | Balance: $920 | DOFD: 05/2022 | Bureau: Experian",
+                "",
+                "Hard Inquiries",
+                "02/15/2025 | Amex Bank | TransUnion",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    req = urllib.request.Request(
+        f"{credit_crm_url}/api/clients",
+        data=json.dumps(
+            {
+                "firstName": "Jordan",
+                "lastName": "Rivera",
+                "email": "",
+                "companyName": "",
+                "plan": "A",
+            }
+        ).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10.0) as resp:
+        assert resp.status == 201
+        created_id = json.loads(resp.read().decode("utf-8"))["data"]["id"]
+
+    context = browser.new_context()
+    page = context.new_page()
+    page_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    try:
+        page.goto(f"{credit_crm_url}/#/client/{created_id}", wait_until="networkidle", timeout=15000)
+        page.wait_for_selector("text=Personal Credit Health, Revolving Limits & Account Ledger", timeout=10000)
+
+        page.get_by_role("button", name="Documents & Auto-Fill").click()
+        page.set_input_files("#doc-upload-client", str(report_path))
+        page.wait_for_selector("text=Extracted Personal Credit Breakdown Ready to Fill Client File", timeout=10000)
+        page.wait_for_selector("text=Chase Freedom Unlimited", timeout=10000)
+
+        page.get_by_role("button", name="Save, Fill File & Run 8-Agent AI").click()
+        page.wait_for_selector("text=EQ 647", timeout=10000)
+        page.wait_for_selector("text=EX 641", timeout=10000)
+        page.wait_for_selector("text=TU 652", timeout=10000)
+
+        page.get_by_role("button", name="Overview").click()
+        page.wait_for_selector("text=Personal Credit Health, Revolving Limits & Account Ledger", timeout=10000)
+        page.wait_for_selector("text=$5,000", timeout=10000)
+        page.wait_for_selector("text=20%", timeout=10000)
+        page.wait_for_selector("text=Atlantic Logistics Corp", timeout=10000)
+        page.wait_for_selector("text=Chase Freedom Unlimited", timeout=10000)
+        page.wait_for_selector("text=Amex Bank", timeout=10000)
+        page.wait_for_selector("text=8/8 AI Credit Agents complete", timeout=10000)
+        assert not page_errors, f"Uncaught page errors: {page_errors}"
+    finally:
+        context.close()
+        urllib.request.urlopen(
+            urllib.request.Request(f"{credit_crm_url}/api/clients/{created_id}", method="DELETE"),
+            timeout=5.0,
+        ).close()
+
+
 def test_credit_crm_auth_login_and_monitoring_sync(
     browser: Browser, auth_credit_crm_url: str
 ) -> None:

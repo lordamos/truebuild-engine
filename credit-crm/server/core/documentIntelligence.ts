@@ -297,13 +297,13 @@ export function applyIntelligentDocumentsToClient(
     delete clonedMerged.business.ein;
   }
 
-  const prevDocCount = (client.documents || []).length;
   const result = applyAutoFillToClient(client, clonedMerged, areas, files);
 
   const nowIso = new Date().toISOString();
   if (!client.fieldSources) client.fieldSources = {};
   const docs = client.documents || [];
-  const addedDocs = docs.slice(prevDocCount);
+  // applyAutoFillToClient prepends newly uploaded docs at the start of client.documents
+  const addedDocs = docs.slice(0, files.length);
 
   for (let i = 0; i < addedDocs.length; i++) {
     const docRecord: ClientDocumentRecord = addedDocs[i];
