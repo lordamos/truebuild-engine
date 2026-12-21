@@ -50,7 +50,4 @@ services:
       - key: DOCUMENT_ENCRYPTION_KEY
         generateValue: true
       - key: TRUEBUILD_V3_ENGINE_URL
-        fromService:
-          type: web
-          name: truebuild-engine
-          property: url
+        value: https://truebuild-engine.onrender.com
