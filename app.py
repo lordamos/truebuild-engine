@@ -20,8 +20,12 @@ from auth import (
     hash_password, verify_password, create_access_token,
     get_current_user, get_optional_user
 )
+from truebuild_agent.api import router as v3_router, handle_rule_error
+from truebuild_agent.engine import RuleError
 
 app = FastAPI(title="TrueBuild Autonomous Credit Engine", version="6.0.0")
+app.include_router(v3_router)
+app.add_exception_handler(RuleError, handle_rule_error)
 CRM_URL = os.getenv("CRM_URL", "https://credit.sumthin3lse.com").strip() or "https://credit.sumthin3lse.com"
 ALLOW_DEMO_MODE = os.getenv("ALLOW_DEMO_MODE", "false").lower() == "true"
 

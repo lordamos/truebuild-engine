@@ -743,6 +743,8 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         page.get_by_role("button", name="Run TrueBuild AI Scan").click()
         page.wait_for_selector("text=Overseer Agent", timeout=10000)
         page.wait_for_selector("text=Compliance Agent", timeout=10000)
+        page.get_by_role("button", name="Run Engine 3.0 Parallel Resolution").click()
+        page.wait_for_selector("text=Engine 3.0 Unrestricted Parallel Resolution", timeout=10000)
         page.get_by_role("button", name="Generate Progress Report").click()
         page.wait_for_selector("text=Print / Save Branded PDF", timeout=10000)
 

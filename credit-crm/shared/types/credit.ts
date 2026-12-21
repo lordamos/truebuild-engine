@@ -1071,6 +1071,7 @@ export interface DataStore {
   settings: ProviderSettings;
   seedRuns?: SeedRunRecord[];
   dispatchEvents?: DispatchEventRecord[];
+  webhookDeliveries?: WebhookDeliveryRecord[];
   auditLogs?: AuditLogEntry[];
   seedEinRegistry?: string[];
   version: string;
@@ -1364,6 +1365,41 @@ export interface Client {
   copilotHistory?: CopilotAnswer[];
   workflowTasks?: WorkflowTask[];
   orchestrationRuns?: OrchestrationRunRecord[];
+  v3CaseId?: string;
+  v3Revision?: number;
+  v3Resolution?: V3ResolutionSnapshot;
+}
+
+export interface WebhookDeliveryRecord {
+  eventId: string;
+  event: string;
+  caseId?: string;
+  jobId?: string;
+  revision?: number;
+  stage?: string;
+  receivedAt: string;
+}
+
+export interface V3ResolutionOpportunity {
+  rowId: string;
+  agency: string;
+  furnisher: string;
+  type: string;
+  flags: string[];
+  checks: Array<{ route: string; detail: string; priority: string }>;
+}
+
+export interface V3ResolutionSnapshot {
+  ranAt: string;
+  mode: 'UNRESTRICTED_3.0';
+  rowsEvaluated: number;
+  draftsGenerated: number;
+  creditItemsCount: number;
+  bankingItemsCount: number;
+  secondaryFreezeTargets: string[];
+  opportunities: V3ResolutionOpportunity[];
+  pythonSynced?: boolean;
+  summary: string;
 }
 
 // ============================================================================

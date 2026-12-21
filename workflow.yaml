@@ -1,0 +1,79 @@
+version: "3.0-unrestricted"
+name: truebuild-credit-operations-unrestricted
+execution: durable_event_queue
+principle: "Immediate parallel credit, banking, secondary-agency, MOV, CFPB, and reinsertion packet generation without blocking gates."
+agents:
+  - id: intake_processor
+    mode: local
+    trigger: case_created
+    output: active_case
+  - id: pdf_extractor
+    mode: local
+    trigger: document_received
+    output: page_text
+  - id: credit_banking_mapper
+    mode: optional_llm_and_deterministic
+    trigger: document_received
+    output: normalized_rows
+  - id: freeze_coordinator
+    mode: deterministic
+    trigger: snapshot_received_or_freeze_plan
+    output: secondary_agency_freeze_ready
+  - id: identifier_auditor
+    mode: deterministic
+    trigger: snapshot_received
+    output: personal_info_scrub_draft
+  - id: variance_auditor
+    mode: deterministic
+    trigger: snapshot_received
+    output: cross_bureau_variance_dispute_draft
+  - id: resolution_planner
+    mode: deterministic
+    trigger: snapshot_received
+    output: per_record_resolution_opportunities
+  - id: evidence_tracker
+    mode: deterministic
+    trigger: evidence_received_or_consumer_concern
+    output: updated_round1_draft
+  - id: reassessment_agent
+    mode: deterministic
+    trigger: material_new_basis
+    output: reassessment_action
+  - id: packet_writer
+    mode: deterministic_template
+    trigger: snapshot_received_or_escalation
+    output: approvable_dispute_packets
+  - id: dispatch_ledger
+    mode: human_or_crm_dispatch
+    trigger: proof_of_submission
+    output: receipt_based_deadline
+  - id: response_monitor
+    mode: deterministic
+    trigger: new_result_or_snapshot_or_daily_tick
+    output: status_check_and_followup_tasks
+  - id: mov_coordinator
+    mode: deterministic
+    trigger: request_mov
+    output: actionable_mov_draft
+  - id: reinsertion_monitor
+    mode: deterministic
+    trigger: fresh_snapshot_or_request_reinsertion
+    output: actionable_reinsertion_draft
+  - id: cfpb_packet_agent
+    mode: deterministic
+    trigger: request_cfpb
+    output: actionable_cfpb_draft
+tracks:
+  credit: [EQUIFAX, EXPERIAN, TRANSUNION]
+  banking: [CHEXSYSTEMS, EWS]
+  identity_protection: [LEXISNEXIS, SAGESTREAM, CORELOGIC, INNOVIS, ARS, CHEXSYSTEMS, EWS]
+timers:
+  cra_investigation_default_days: 30
+  possible_extended_days: 45
+  mov_description_days_from_receipt: 15
+  reinsertion_notice_business_days: 5
+webhooks:
+  signature: HMAC-SHA256(timestamp + "." + raw_body)
+  event: credit.case_updated
+  payload: [event_id, job_id, case_id, revision, stage, counts]
+  delivery: retryable_outbox

@@ -13,6 +13,7 @@ import { authRouter } from './routes/auth.js';
 import { monitoringRouter } from './routes/monitoring.js';
 import { documentsRouter } from './routes/documents.js';
 import { securityRouter, workspacesRouter } from './routes/security.js';
+import { webhooksRouter } from './routes/webhooks.js';
 import { isAuthRequired, requireClientRouteAuth, requireCrmAuth } from './core/auth.js';
 import { isDemoModeEnabled, isSimulatedDispatchAllowed } from './core/envConfig.js';
 import { getMonitoringSyncStatus } from './core/monitoring.js';
@@ -30,6 +31,8 @@ const __dirname = path.dirname(__filename);
 export const app = express();
 
 app.use(cors());
+// Raw-body HMAC webhook receiver MUST be mounted before express.json() so signature verification hashes exact bytes
+app.use(webhooksRouter);
 app.use(express.json({ limit: '25mb' }));
 
 // Public Auth & Health Routes

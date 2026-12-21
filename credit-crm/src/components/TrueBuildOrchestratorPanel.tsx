@@ -41,6 +41,7 @@ export function TrueBuildOrchestratorPanel({
   const [running, setRunning] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
+  const [v3Busy, setV3Busy] = useState(false);
   const [report, setReport] = useState<ClientProgressReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -122,6 +123,32 @@ export function TrueBuildOrchestratorPanel({
     }
   };
 
+  const runV3Parallel = async () => {
+    if (readonlyMode) return;
+    setV3Busy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/clients/${encodeURIComponent(client.id)}/v3-resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ includeEscalations: true, includeSecondaryFreezes: true }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error || `Engine 3.0 failed (HTTP ${res.status})`);
+      }
+      if (json.data?.client) {
+        onClientUpdated(json.data.client);
+      }
+      setNotice(json.data?.resolution?.summary || 'Engine 3.0 Unrestricted Parallel Resolution complete.');
+    } catch (e: any) {
+      setError(e?.message || 'Unable to run Engine 3.0 Parallel Resolution.');
+    } finally {
+      setV3Busy(false);
+    }
+  };
+
   const printBrandedReport = () => {
     if (!report) return;
     const win = window.open('', '_blank', 'width=900,height=700');
@@ -185,15 +212,26 @@ export function TrueBuildOrchestratorPanel({
           </button>
 
           {!readonlyMode ? (
-            <button
-              type="button"
-              disabled={running}
-              onClick={() => void runOrchestrator()}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#D4AF67] hover:bg-[#E5C47C] disabled:opacity-50 text-[#09090B] font-semibold text-xs uppercase tracking-wider shadow-glow-gold"
-            >
-              {running ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
-              <span>{running ? 'Coordinating 8 Agents…' : 'Run TrueBuild AI Scan'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={running}
+                onClick={() => void runOrchestrator()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#D4AF67] hover:bg-[#E5C47C] disabled:opacity-50 text-[#09090B] font-semibold text-xs uppercase tracking-wider shadow-glow-gold"
+              >
+                {running ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+                <span>{running ? 'Coordinating 8 Agents…' : 'Run TrueBuild AI Scan'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={v3Busy}
+                onClick={() => void runV3Parallel()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#10B981] hover:bg-emerald-400 disabled:opacity-50 text-[#09090B] font-semibold text-xs uppercase tracking-wider"
+              >
+                {v3Busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                <span>{v3Busy ? 'Resolving 3.0…' : 'Run Engine 3.0 Parallel Resolution'}</span>
+              </button>
+            </div>
           ) : (
             <span className="inline-flex items-center gap-1.5 text-[11px] font-mono px-3 py-1.5 rounded bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/30">
               <Lock className="w-3 h-3" /> Read-Only Audit
@@ -213,6 +251,61 @@ export function TrueBuildOrchestratorPanel({
         <div className="p-3 rounded-lg bg-[#10B981]/10 border border-[#10B981]/35 text-[#10B981] text-xs flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{notice}</span>
+        </div>
+      )}
+
+      {/* Engine 3.0 Unrestricted Parallel Resolution Summary */}
+      {client.v3Resolution && (
+        <div className="rounded-xl bg-[#141418] border border-[#10B981]/35 p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
+            <div>
+              <div className="text-[10px] font-mono uppercase tracking-wider text-[#10B981] flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Engine 3.0 Unrestricted Parallel Resolution · {new Date(client.v3Resolution.ranAt).toLocaleString()}</span>
+              </div>
+              <p className="text-xs text-zinc-200 mt-1">{client.v3Resolution.summary}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono shrink-0">
+              <span className="px-2.5 py-1 rounded bg-[#09090B] border border-white/[0.1] text-white">
+                Credit: {client.v3Resolution.creditItemsCount}
+              </span>
+              <span className="px-2.5 py-1 rounded bg-[#09090B] border border-white/[0.1] text-sky-300">
+                Banking (Chex/EWS): {client.v3Resolution.bankingItemsCount}
+              </span>
+              <span className="px-2.5 py-1 rounded bg-[#10B981]/15 border border-[#10B981]/30 text-[#10B981]">
+                Drafts Created: {client.v3Resolution.draftsGenerated}
+              </span>
+            </div>
+          </div>
+
+          {client.v3Resolution.opportunities.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {client.v3Resolution.opportunities.slice(0, 6).map((opp) => (
+                <div key={opp.rowId} className="rounded-lg bg-[#09090B] border border-white/[0.08] p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-white">{opp.furnisher}</span>
+                    <span className="text-[10px] font-mono uppercase text-[#D4AF67]">
+                      {opp.agency} · {opp.type.replace(/_/g, ' ')}
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    {opp.checks.slice(0, 2).map((chk, idx) => (
+                      <div key={idx} className="text-[11px] text-zinc-300">
+                        <span className="font-mono text-[#10B981] mr-1.5">[{chk.route}]</span>
+                        {chk.detail}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {client.v3Resolution.secondaryFreezeTargets.length > 0 && (
+            <div className="text-[11px] font-mono text-zinc-400">
+              Secondary Freeze Pack Ready: {client.v3Resolution.secondaryFreezeTargets.join(' · ')}
+            </div>
+          )}
         </div>
       )}
 

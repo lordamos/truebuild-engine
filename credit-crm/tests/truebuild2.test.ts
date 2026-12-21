@@ -380,4 +380,123 @@ describe('TrueBuild 2.0 platform security, intelligence, approval gate & portal'
     });
     assert.equal(wsUpdateRes.status, 200);
   });
+
+  it('wires Engine 3.0 unrestricted parallel resolution and HMAC-SHA256 webhook receiver', async () => {
+    const cryptoMod = await import('node:crypto');
+    setupIsolatedTestEnv();
+    process.env.WEBHOOK_SIGNING_SECRET = 'truebuild-v3-webhook-test-secret';
+    const { baseUrl } = await startTestServer();
+
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'admin@truebuild2-test.local',
+        password: 'TrueBuild2-Admin-Password-99!',
+      }),
+    });
+    assert.equal(loginRes.status, 200);
+    const adminCookie = (loginRes.headers.get('set-cookie') || '').split(';')[0];
+    const headers = { 'Content-Type': 'application/json', Cookie: adminCookie };
+
+    // Create client with derogatory credit item + banking ChexSystems issue
+    const cliRes = await fetch(`${baseUrl}/api/clients`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        firstName: 'Dana',
+        lastName: 'Holloway',
+        email: 'dana@example.com',
+        plan: 'A',
+        creditProfile: {
+          currentScores: { equifax: 615, experian: 610, transunion: 620 },
+          targetScore: 750,
+          reportText: 'Sample report',
+          negativeItems: [
+            {
+              id: 'neg-v3-1',
+              type: 'COLLECTION',
+              bureau: 'Equifax & Experian',
+              creditor: 'Portfolio Recovery',
+              balance: 680,
+              impactScore: 5,
+              disputeStrategy: 'DEBT_VALIDATION',
+            },
+          ],
+          debtAccounts: [],
+        },
+      }),
+    });
+    assert.equal(cliRes.status, 201);
+    const clientId = (await cliRes.json()).data.id;
+
+    // Trigger Engine 3.0 Unrestricted Parallel Resolution -> generates ROUND 1 + MOV + CFPB + FREEZE drafts immediately
+    const v3Res = await fetch(`${baseUrl}/api/clients/${clientId}/v3-resolve`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ includeEscalations: true, includeSecondaryFreezes: true }),
+    });
+    assert.equal(v3Res.status, 200);
+    const v3Json = (await v3Res.json()).data;
+    assert.equal(v3Json.resolution.mode, 'UNRESTRICTED_3.0');
+    assert.ok(v3Json.draftsCreated >= 4, `Expected >=4 drafts, got ${v3Json.draftsCreated}`);
+    const draftTypes = new Set(v3Json.client.disputes.map((d: any) => d.type));
+    assert.ok(draftTypes.has('DEBT_VALIDATION'));
+    assert.ok(draftTypes.has('METHOD_OF_VERIFICATION'));
+    assert.ok(draftTypes.has('CFPB_COMPLAINT'));
+    assert.ok(draftTypes.has('SECONDARY_BUREAU_FREEZE'));
+
+    // Signed TrueBuild worker webhook verification + idempotency + tamper rejection
+    const ts = String(Math.floor(Date.now() / 1000));
+    const eventPayload = JSON.stringify({
+      event_id: 'evt-v3-001',
+      event: 'credit.case_updated',
+      case_id: clientId,
+      revision: 3,
+      stage: 'snapshot_received',
+      counts: { issues: 1, drafts: 4, tasks: 1 },
+    });
+    const sig = cryptoMod
+      .createHmac('sha256', process.env.WEBHOOK_SIGNING_SECRET!)
+      .update(`${ts}.${eventPayload}`)
+      .digest('hex');
+
+    const badWebhook = await fetch(`${baseUrl}/api/webhooks/truebuild`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-TrueBuild-Timestamp': ts,
+        'X-TrueBuild-Signature': '0'.repeat(64),
+      },
+      body: eventPayload,
+    });
+    assert.equal(badWebhook.status, 401);
+
+    const okWebhook = await fetch(`${baseUrl}/api/webhooks/truebuild`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-TrueBuild-Timestamp': ts,
+        'X-TrueBuild-Signature': sig,
+        'X-TrueBuild-Event-ID': 'evt-v3-001',
+      },
+      body: eventPayload,
+    });
+    assert.equal(okWebhook.status, 200);
+    const okBody = await okWebhook.json();
+    assert.equal(okBody.received, true);
+    assert.equal(okBody.idempotentReplay, false);
+
+    const replayWebhook = await fetch(`${baseUrl}/api/webhooks/truebuild`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-TrueBuild-Timestamp': ts,
+        'X-TrueBuild-Signature': sig,
+      },
+      body: eventPayload,
+    });
+    assert.equal(replayWebhook.status, 200);
+    assert.equal((await replayWebhook.json()).idempotentReplay, true);
+  });
 });

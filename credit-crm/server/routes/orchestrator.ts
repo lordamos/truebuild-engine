@@ -16,6 +16,7 @@ import {
   resolveClientWorkspaceId,
 } from '../core/security.js';
 import { getAllClients } from '../core/dataStore.js';
+import { runV3ParallelResolution } from '../core/v3Engine.js';
 
 export const agencyRouter = express.Router();
 
@@ -157,4 +158,18 @@ orchestratorClientRouter.get('/intake/:token/progress-report', (req, res) => {
   if (!client) return res.status(404).json({ success: false, error: 'Portal link invalid or expired' });
   const report = buildBrandedProgressReport(client);
   res.json({ success: true, data: report });
+});
+
+// POST /api/clients/:id/v3-resolve — Run Engine 3.0 Unrestricted Parallel Resolution across Credit, Banking (Chex/EWS) & Secondary Tracks
+orchestratorClientRouter.post('/:id/v3-resolve', requireWriteRole, async (req, res) => {
+  const actor = getRequestUser(req);
+  const client = getClientById(req.params.id);
+  if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
+
+  const out = await runV3ParallelResolution(client, {
+    includeEscalations: req.body?.includeEscalations !== false,
+    includeSecondaryFreezes: req.body?.includeSecondaryFreezes !== false,
+    actorEmail: actor.email,
+  });
+  res.json({ success: true, data: out });
 });
