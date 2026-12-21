@@ -23,6 +23,7 @@ import {
 import type {
   AutoFillArea,
   ClientDocumentRecord,
+  CreditBureauTag,
   DocumentAutoFillPayload,
   DocumentConflict,
   FieldSourceAttribution,
@@ -33,26 +34,30 @@ const API = '/api';
 
 const AREA_META: Record<
   AutoFillArea,
-  { label: string; description: string; icon: any }
+  { label: string; description: string; group: 'Personal' | 'Business'; icon: any }
 > = {
   identity: {
-    label: 'Guarantor Identity & Address',
-    description: 'Name, email, phone, street address, city, state, ZIP',
+    label: 'Personal Profile & Address',
+    description: 'Legal name, email, phone, street address, city, state, ZIP',
+    group: 'Personal',
     icon: User,
   },
-  business: {
-    label: 'Business Entity & EIN',
-    description: 'Legal LLC/Corp name, EIN, formation state/year, NAICS, bank & revenue',
-    icon: Building2,
-  },
   creditProfile: {
-    label: 'Credit Scores & Derogatories',
-    description: 'Tri-bureau scores, negative items, debt accounts & full report text',
+    label: 'Personal Credit Scores & Accounts',
+    description: 'Equifax, Experian & TransUnion scores, personal cards, negative items & report text',
+    group: 'Personal',
     icon: CreditCard,
   },
+  business: {
+    label: 'Business Entity & EIN (Optional)',
+    description: 'Legal LLC/Corp name, EIN, formation state/year, NAICS, business bank & revenue',
+    group: 'Business',
+    icon: Building2,
+  },
   serviceConnections: {
-    label: 'Credit Monitoring Provider',
-    description: 'Detected SmartCredit, IdentityIQ, MyFreeScoreNow, or Experian connection',
+    label: 'Credit Monitoring (Optional)',
+    description: 'Optional SmartCredit/IdentityIQ connection — not required if uploading 3 reports directly',
+    group: 'Business',
     icon: ShieldCheck,
   },
 };
@@ -130,16 +135,18 @@ export function DocumentAutoFillPanel({
     serviceConnections: true,
   });
 
-  const handleFiles = async (fileList: FileList | File[]) => {
+  const handleFiles = async (fileList: FileList | File[], bureauHint?: CreditBureauTag) => {
     if (busyRef.current) return;
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
     setError('');
     setSuccessMsg('');
-    // Never allow an old extraction preview to be applied after a failed new upload.
-    setExtraction(null);
-    setUploadedFiles([]);
+    if (!bureauHint) {
+      // Never allow an old extraction preview to be applied after a failed new batch upload.
+      setExtraction(null);
+      setUploadedFiles([]);
+    }
     const maxBytes = 15 * 1024 * 1024;
     if (files.length > 10) {
       setError('Choose up to 10 files per batch.');
@@ -157,7 +164,11 @@ export function DocumentAutoFillPanel({
     setExtracting(true);
 
     try {
-      const encoded = await Promise.all(files.map(readFileAsBase64));
+      const encodedRaw = await Promise.all(files.map(readFileAsBase64));
+      const encoded = encodedRaw.map((item) => ({
+        ...item,
+        ...(bureauHint ? { categoryHint: 'CREDIT_REPORT', bureauHint } : {}),
+      }));
       const endpoint =
         mode === 'client' && clientId
           ? `${API}/clients/${clientId}/documents/extract`
@@ -187,6 +198,7 @@ export function DocumentAutoFillPanel({
           business: {},
           creditProfile: {
             scores: d.scores || {},
+            bureauSources: d.bureauSources || {},
             negativeItems: d.negativeItems || [],
             debtAccounts: d.debtAccounts || [],
             inquiries: d.inquiries || [],
@@ -205,7 +217,7 @@ export function DocumentAutoFillPanel({
           parseNotes: [],
           extractedText: d.reportText || '',
         };
-        setUploadedFiles(d.files || []);
+        setUploadedFiles((prev) => (bureauHint ? [...prev.filter((p) => p.bureauHint !== bureauHint), ...(d.files || [])] : d.files || []));
         setExtraction(intakePayload);
         await onApplyExtraction?.(intakePayload, ['identity', 'creditProfile'], d.files || []);
         setSuccessMsg(
@@ -216,16 +228,75 @@ export function DocumentAutoFillPanel({
         return;
       }
 
-      const merged: DocumentAutoFillPayload = json.data.merged;
-      const docs: ClientDocumentRecord[] = json.data.files || [];
-      setExtraction(merged);
-      setUploadedFiles(docs);
-      setBatchConflicts(json.data.conflicts || docs.flatMap((d) => d.conflicts || []));
-      setDuplicatesCount(Number(json.data.duplicatesCount || docs.filter((d) => d.isDuplicate).length));
+      const incomingMerged: DocumentAutoFillPayload = json.data.merged;
+      const incomingDocs: ClientDocumentRecord[] = json.data.files || [];
+      let combinedMerged = incomingMerged;
+      let combinedDocs = incomingDocs;
+
+      // When uploading Equifax / Experian / TransUnion one at a time, accumulate across bureaus in preview
+      if (bureauHint && extraction) {
+        const prevCp = extraction.creditProfile || {};
+        const nextCp = incomingMerged.creditProfile || {};
+        combinedDocs = [
+          ...uploadedFiles.filter((d) => d.bureauHint !== bureauHint),
+          ...incomingDocs,
+        ];
+        const negSeen = new Set<string>();
+        const mergedNegs = [...(prevCp.negativeItems || []), ...(nextCp.negativeItems || [])].filter((n) => {
+          const k = `${n.type}:${n.creditor.toLowerCase()}:${(n.bureau || '').toLowerCase()}`;
+          if (negSeen.has(k)) return false;
+          negSeen.add(k);
+          return true;
+        });
+        const debtSeen = new Set<string>();
+        const mergedDebts = [...(prevCp.debtAccounts || []), ...(nextCp.debtAccounts || [])].filter((d) => {
+          const k = `${d.creditor.toLowerCase()}:${(d.accountNumber || d.type).toLowerCase()}`;
+          if (debtSeen.has(k)) return false;
+          debtSeen.add(k);
+          return true;
+        });
+        const inqSeen = new Set<string>();
+        const mergedInqs = [...(prevCp.inquiries || []), ...(nextCp.inquiries || [])].filter((q) => {
+          const k = `${q.creditor.toLowerCase()}:${(q.bureau || '').toLowerCase()}`;
+          if (inqSeen.has(k)) return false;
+          inqSeen.add(k);
+          return true;
+        });
+        combinedMerged = {
+          ...extraction,
+          identity: { ...incomingMerged.identity, ...extraction.identity },
+          business: { ...incomingMerged.business, ...extraction.business },
+          serviceConnections: { ...incomingMerged.serviceConnections, ...extraction.serviceConnections },
+          detectedFields: [...extraction.detectedFields, ...incomingMerged.detectedFields],
+          creditProfile: {
+            scores: { ...(prevCp.scores || {}), ...(nextCp.scores || {}) },
+            bureauSources: { ...(prevCp.bureauSources || {}), ...(nextCp.bureauSources || {}) },
+            negativeItems: mergedNegs,
+            debtAccounts: mergedDebts,
+            inquiries: mergedInqs,
+            totalAvailableCredit: Math.max(prevCp.totalAvailableCredit ?? 0, nextCp.totalAvailableCredit ?? 0) || undefined,
+            totalDebt: Math.max(prevCp.totalDebt ?? 0, nextCp.totalDebt ?? 0) || undefined,
+            currentUtilization: nextCp.currentUtilization ?? prevCp.currentUtilization,
+            oldestAccountAge: Math.max(prevCp.oldestAccountAge ?? 0, nextCp.oldestAccountAge ?? 0) || undefined,
+            numberOfInquiries: Math.max(prevCp.numberOfInquiries ?? 0, nextCp.numberOfInquiries ?? 0) || undefined,
+            personalInfoOnReport: { ...(prevCp.personalInfoOnReport || {}), ...(nextCp.personalInfoOnReport || {}) },
+            reportSummary: nextCp.reportSummary || prevCp.reportSummary,
+            reportText: [prevCp.reportText, nextCp.reportText].filter(Boolean).join('\n\n---\n\n'),
+          },
+          warnings: Array.from(new Set([...extraction.warnings, ...incomingMerged.warnings])),
+          parseNotes: [...extraction.parseNotes, ...incomingMerged.parseNotes],
+          extractedText: [extraction.extractedText, incomingMerged.extractedText].filter(Boolean).join('\n\n'),
+        };
+      }
+
+      setExtraction(combinedMerged);
+      setUploadedFiles(combinedDocs);
+      setBatchConflicts(json.data.conflicts || combinedDocs.flatMap((d) => d.conflicts || []));
+      setDuplicatesCount(Number(json.data.duplicatesCount || combinedDocs.filter((d) => d.isDuplicate).length));
 
       // Enable areas that have detected data by default
-      const areasWithData = new Set(merged.detectedFields.map((f) => f.area));
-      if (merged.creditProfile.reportText) areasWithData.add('creditProfile');
+      const areasWithData = new Set(combinedMerged.detectedFields.map((f) => f.area));
+      if (combinedMerged.creditProfile.reportText) areasWithData.add('creditProfile');
       setSelectedAreas({
         identity: areasWithData.has('identity'),
         business: areasWithData.has('business'),
@@ -442,7 +513,7 @@ export function DocumentAutoFillPanel({
                 </span>
               </div>
               <p className="text-xs text-lux-secondary leading-relaxed">
-                Upload up to 10 documents (15 MB each, 17 MB total). {mode === 'intake' ? 'Detected name and report text will populate your intake form for review.' : 'Review detected fields before applying them to a client file.'}
+                Upload all 3 personal credit reports (Equifax, Experian, TransUnion — no SmartCredit required) together or individually, plus ID, EIN, or bank docs. {mode === 'intake' ? 'Detected name and report text will populate your intake form for review.' : 'Review Personal vs Business extracted fields before applying to a client file.'}
               </p>
             </div>
           </div>
@@ -456,6 +527,69 @@ export function DocumentAutoFillPanel({
             <FolderOpen className="w-3.5 h-3.5" />
             <span>{extracting ? 'Extracting…' : 'Choose Files'}</span>
           </button>
+        </div>
+
+        {/* Dedicated 3-Bureau Report Uploaders (Skip SmartCredit) */}
+        <div className="mt-4 pt-3.5 border-t border-white/[0.08]">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-[#D4AF6A]">
+              Direct 3-Bureau Report Upload (No SmartCredit Needed)
+            </span>
+            <span className="text-[10px] text-slate-400">
+              Upload AnnualCreditReport.com or individual bureau PDFs/files per bureau
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {(['Equifax', 'Experian', 'TransUnion'] as const).map((bureau) => {
+              const matchedDoc =
+                uploadedFiles.find((d) => d.bureauHint === bureau) ||
+                existingDocuments.find((d) => d.bureauHint === bureau);
+              const scoreVal =
+                bureau === 'Equifax'
+                  ? extraction?.creditProfile?.scores?.equifax
+                  : bureau === 'Experian'
+                  ? extraction?.creditProfile?.scores?.experian
+                  : extraction?.creditProfile?.scores?.transunion;
+              return (
+                <label
+                  key={bureau}
+                  className={`cursor-pointer rounded-lg border px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
+                    matchedDoc
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                      : 'border-white/[0.1] bg-surface-subtle hover:border-[#D4AF6A]/45 text-slate-200'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <span>{bureau}</span>
+                      {scoreVal && (
+                        <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-black/30 text-[#E4C484]">
+                          {scoreVal}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-slate-400 truncate">
+                      {matchedDoc ? matchedDoc.fileName : `Upload ${bureau} report`}
+                    </div>
+                  </div>
+                  <Upload className="w-3.5 h-3.5 shrink-0 text-[#D4AF6A]" />
+                  <input
+                    id={`doc-upload-${bureau.toLowerCase()}-${mode}`}
+                    type="file"
+                    className="sr-only"
+                    disabled={extracting || applying}
+                    accept=".pdf,.docx,.txt,.csv,.tsv,.html,.htm,.png,.jpg,.jpeg,.webp"
+                    onChange={(e) => {
+                      if (e.target.files?.length) {
+                        void handleFiles(e.target.files, bureau);
+                        e.target.value = '';
+                      }
+                    }}
+                  />
+                </label>
+              );
+            })}
+          </div>
         </div>
       </div>
 
@@ -657,7 +791,18 @@ export function DocumentAutoFillPanel({
                     <div className="flex items-start gap-2.5">
                       <Icon className="w-4 h-4 text-[#D4AF6A] mt-0.5 shrink-0" />
                       <div>
-                        <div className="text-xs font-semibold text-white">{meta.label}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-semibold text-white">{meta.label}</span>
+                          <span
+                            className={`text-[9px] font-mono uppercase px-1.5 py-0.5 rounded border ${
+                              meta.group === 'Personal'
+                                ? 'bg-sky-500/10 border-sky-500/30 text-sky-300'
+                                : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                            }`}
+                          >
+                            {meta.group}
+                          </span>
+                        </div>
                         <div className="text-[11px] text-lux-tertiary">{meta.description}</div>
                       </div>
                     </div>

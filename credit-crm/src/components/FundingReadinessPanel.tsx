@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Landmark, Plus, Trash2, CreditCard, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { Landmark, Plus, Trash2, CreditCard, AlertTriangle, CheckCircle2, User, Building2 } from 'lucide-react';
 import type { Client, TrackedCreditAccount } from '../types/credit';
 import {
   computeApplicationVelocity,
@@ -186,6 +186,73 @@ export function FundingReadinessPanel({ client, onUpdate }: FundingReadinessPane
           {actionError}
         </div>
       )}
+
+      {/* Clean Personal vs Business Separation Feeding Combined Funding Readiness */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-sky-300">
+              <User className="h-4 w-4" />
+              <span>Track 1 · Personal Credit Readiness</span>
+            </div>
+            <span className="rounded-md border border-sky-500/35 bg-canvas-base px-2.5 py-0.5 text-xs font-mono font-bold text-sky-200 tabular-nums">
+              {evaluation.personalTrack.personalScore}/100
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-xs tabular-nums">
+            <div className="rounded-lg border border-white/[0.08] bg-canvas-base p-2.5">
+              <div className="text-[10px] font-mono text-slate-400">Personal Scores</div>
+              <div className="font-mono font-semibold text-white mt-0.5">
+                {client.creditProfile.currentScores.equifax ?? '—'} / {client.creditProfile.currentScores.experian ?? '—'} / {client.creditProfile.currentScores.transunion ?? '—'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-white/[0.08] bg-canvas-base p-2.5">
+              <div className="text-[10px] font-mono text-slate-400">Personal Util / ABO</div>
+              <div className="font-semibold text-white mt-0.5">
+                {evaluation.personalTrack.utilizationPct}% · {evaluation.personalTrack.allButOneZero ? 'ABO Met' : 'Pay Down'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-white/[0.08] bg-canvas-base p-2.5">
+              <div className="text-[10px] font-mono text-slate-400">5/24 &amp; 90d Inq</div>
+              <div className="font-semibold text-white mt-0.5">
+                {evaluation.personalTrack.count524}/5 · {evaluation.personalTrack.inquiries90d} inq
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#E4C484]">
+              <Building2 className="h-4 w-4" />
+              <span>Track 2 · Business Entity &amp; Banking Readiness</span>
+            </div>
+            <span className="rounded-md border border-[#D4AF6A]/35 bg-canvas-base px-2.5 py-0.5 text-xs font-mono font-bold text-[#E4C484] tabular-nums">
+              Entity {evaluation.businessTrack.entityScore}%
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-xs tabular-nums">
+            <div className="rounded-lg border border-white/[0.08] bg-canvas-base p-2.5">
+              <div className="text-[10px] font-mono text-slate-400">Business Entity</div>
+              <div className="font-semibold text-white mt-0.5 truncate">
+                {client.companyName || 'Personal-Only File'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-white/[0.08] bg-canvas-base p-2.5">
+              <div className="text-[10px] font-mono text-slate-400">Corporate Scores</div>
+              <div className="font-semibold text-white mt-0.5">
+                PAYDEX {client.truebuildProfile?.metrics?.paydexScore ?? '—'} · T{client.truebuildProfile?.metrics?.unlockedTier ?? 1}
+              </div>
+            </div>
+            <div className="rounded-lg border border-white/[0.08] bg-canvas-base p-2.5">
+              <div className="text-[10px] font-mono text-slate-400">Seasoned Banks</div>
+              <div className="font-semibold text-white mt-0.5">
+                {evaluation.businessTrack.seasonedBankCount} / {evaluation.businessTrack.totalBanksLogged} logged
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* Fundability Blockers & Playbook Recommendations */}
       {(evaluation.blockers.length > 0 || evaluation.recommendations.length > 0) && (

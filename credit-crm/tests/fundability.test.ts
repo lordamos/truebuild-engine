@@ -71,6 +71,10 @@ describe('evaluateFundabilityProfile', () => {
     assert.equal(res.seasonedBankCount, 1);
     assert.equal(res.entityScore, 100);
     assert.equal(res.blockers.length, 0);
+    assert.ok(res.personalTrack.personalScore >= 85);
+    assert.equal(res.personalTrack.count524, 1);
+    assert.equal(res.businessTrack.entityScore, 100);
+    assert.equal(res.businessTrack.seasonedBankCount, 1);
   });
 
   it('flags high utilization, multiple non-zero cards, inquiries, and charge-offs', () => {

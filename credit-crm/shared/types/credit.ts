@@ -328,6 +328,8 @@ export interface CreditReportSummaryMetrics {
   monitoringProvider?: string;
 }
 
+export type CreditBureauTag = 'Equifax' | 'Experian' | 'TransUnion';
+
 export interface CreditProfile {
   currentScores: {
     equifax?: number;
@@ -338,6 +340,7 @@ export interface CreditProfile {
   reportText: string;
   negativeItems: NegativeItem[];
   debtAccounts: DebtAccount[];
+  bureauSources?: Partial<Record<'equifax' | 'experian' | 'transunion', { fileName: string; uploadedAt: string }>>;
   currentUtilization?: number;
   totalAvailableCredit?: number;
   totalDebt?: number;
@@ -457,6 +460,7 @@ export interface ClientDocumentRecord {
   mimeType: string;
   sizeBytes: number;
   category: UploadedDocumentCategory;
+  bureauHint?: CreditBureauTag;
   uploadedAt: string;
   extractionMethod: 'DETERMINISTIC' | 'DETERMINISTIC+AI' | 'AI_VISION';
   detectedFieldsCount: number;
@@ -515,6 +519,7 @@ export interface DocumentAutoFillPayload {
     personalInfoOnReport?: CreditReportPersonalInfo;
     reportSummary?: CreditReportSummaryMetrics;
     reportText?: string;
+    bureauSources?: Partial<Record<'equifax' | 'experian' | 'transunion', { fileName: string; uploadedAt: string }>>;
   };
   serviceConnections: {
     monitoringProvider?: string;
@@ -549,6 +554,7 @@ export interface Client {
   zip: string;
   // Business Info
   companyName: string;
+  hasCompany?: boolean;
   ein?: string;
   serviceConnections?: ClientServiceConnections;
   businessType?: string;

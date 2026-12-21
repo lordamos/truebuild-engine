@@ -140,6 +140,15 @@ clientRouter.post('/', async (req, res) => {
     state: body.state ?? '',
     zip: body.zip ?? '',
     companyName: body.companyName ?? '',
+    hasCompany:
+      typeof body.hasCompany === 'boolean'
+        ? body.hasCompany
+        : Boolean(
+            String(body.companyName || '').trim() ||
+              normalizedEin ||
+              body.businessType ||
+              (body.businessProfile && Object.keys(body.businessProfile).length > 0)
+          ),
     ein: normalizedEin,
     serviceConnections: mergeConnections(undefined, body.serviceConnections),
     businessType: body.businessType,
@@ -167,6 +176,14 @@ clientRouter.post('/', async (req, res) => {
       reportText: typeof body.creditProfile?.reportText === 'string' ? body.creditProfile.reportText : '',
       negativeItems: Array.isArray(body.creditProfile?.negativeItems) ? body.creditProfile.negativeItems : [],
       debtAccounts: Array.isArray(body.creditProfile?.debtAccounts) ? body.creditProfile.debtAccounts : [],
+      ...(body.creditProfile?.bureauSources ? { bureauSources: body.creditProfile.bureauSources } : {}),
+      ...(body.creditProfile?.personalInfoOnReport ? { personalInfoOnReport: body.creditProfile.personalInfoOnReport } : {}),
+      ...(body.creditProfile?.reportSummary ? { reportSummary: body.creditProfile.reportSummary } : {}),
+      ...(body.creditProfile?.currentUtilization !== undefined ? { currentUtilization: body.creditProfile.currentUtilization } : {}),
+      ...(body.creditProfile?.totalAvailableCredit !== undefined ? { totalAvailableCredit: body.creditProfile.totalAvailableCredit } : {}),
+      ...(body.creditProfile?.totalDebt !== undefined ? { totalDebt: body.creditProfile.totalDebt } : {}),
+      ...(body.creditProfile?.oldestAccountAge !== undefined ? { oldestAccountAge: body.creditProfile.oldestAccountAge } : {}),
+      ...(body.creditProfile?.numberOfInquiries !== undefined ? { numberOfInquiries: body.creditProfile.numberOfInquiries } : {}),
     },
     agentOutputs: {},
     emailLog: [],
@@ -1356,6 +1373,7 @@ clientRouter.post('/intake/:token/extract-document', async (req, res) => {
         lastName: merged.identity.lastName || '',
         reportText: merged.creditProfile.reportText || merged.extractedText,
         scores: merged.creditProfile.scores || {},
+        bureauSources: merged.creditProfile.bureauSources || {},
         negativeItemsCount: merged.creditProfile.negativeItems?.length || 0,
         debtAccountsCount: merged.creditProfile.debtAccounts?.length || 0,
         inquiriesCount: merged.creditProfile.inquiries?.length || 0,

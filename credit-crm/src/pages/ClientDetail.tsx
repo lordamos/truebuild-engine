@@ -61,9 +61,11 @@ import {
   PlusCircle,
   ShieldAlert,
   Landmark,
-  Upload
+  Upload,
+  User,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { evaluateClientFundability } from '../../shared/fundingReadiness';
 
 const API = '/api';
 
@@ -355,7 +357,7 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
     items: { id: Tab; label: string; icon: any; count?: number }[];
   }[] = [
     {
-      group: 'Dossier',
+      group: 'Dossier Overview',
       items: [
         { id: 'overview', label: 'Overview', icon: FileText },
         { id: 'orchestrator', label: 'TrueBuild AI Agents', icon: Bot },
@@ -365,28 +367,23 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
       ],
     },
     {
-      group: 'FCRA & Repair',
+      group: 'Personal Credit & Repair',
       items: [
         { id: 'fcra-strategy', label: 'FCRA 5-Step Engine', icon: ShieldAlert, count: 5 },
         { id: 'repair', label: 'Auto Repair', icon: Wrench },
         { id: 'disputes', label: 'Dispute Letters', icon: Scale, count: client.disputes.length },
-      ],
-    },
-    {
-      group: 'Capital & Stacking',
-      items: [
-        {
-          id: 'funding-readiness',
-          label: 'Funding & Bank Stacking',
-          icon: Landmark,
-          count: client.fundingReadiness?.bankRelationships?.length ?? 0,
-        },
         {
           id: 'positive-tradelines',
           label: 'Positive Tradelines & Forecaster',
           icon: TrendingUp,
           count: client.positiveReportingSuite?.tradelines?.length ?? 4,
         },
+      ],
+    },
+    {
+      group: 'Business Entity & Credit',
+      items: [
+        { id: 'business-audit', label: 'Commercial Audit (5 Prompts)', icon: Building2, count: bizAuditsDone },
         {
           id: 'truebuild',
           label: 'Corporate Credit (TrueBuild)',
@@ -396,7 +393,17 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
             client.truebuildProfile?.tradelines?.length ??
             0,
         },
-        { id: 'business-audit', label: 'Commercial Audit (5 Prompts)', icon: Building2, count: bizAuditsDone },
+      ],
+    },
+    {
+      group: 'Funding Readiness (Combined)',
+      items: [
+        {
+          id: 'funding-readiness',
+          label: 'Funding & Bank Stacking',
+          icon: Landmark,
+          count: client.fundingReadiness?.bankRelationships?.length ?? 0,
+        },
       ],
     },
     {
@@ -587,26 +594,54 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
         </div>
       </div>
 
-      {/* Per-client service readiness: client signs up and connects their own accounts */}
-      <div className="rounded-xl border border-white/[0.08] bg-surface-subtle px-4 py-3 mb-6 space-y-1.5">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-semibold text-white">Client Services</span>
-          {(['ein','monitoring','mailjet','letterstream'] as const).map((k) => {
-            const ok = Boolean((client as any).readiness?.[k]);
-            const label = k === 'ein' ? `EIN ${client.ein || 'not entered'}` : k === 'monitoring' ? 'Monitoring' : k === 'mailjet' ? 'Mailjet' : 'LetterStream';
-            return (
-              <span key={k} className={`px-2 py-0.5 rounded font-mono text-[10px] border ${ok ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25' : 'bg-amber-500/10 text-amber-300 border-amber-500/25'}`}>
-                {label}: {ok ? 'Connected' : 'Client to connect'}
-              </span>
-            );
-          })}
+      {/* Separated Personal Report Ingestion & Business Service Readiness */}
+      <div className="rounded-xl border border-white/[0.08] bg-surface-subtle px-4 py-3 mb-6 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-sky-300">Personal Credit Data:</span>
+            {(() => {
+              const r: any = (client as any).readiness || {};
+              const hasReports = Boolean(
+                r.directReports ||
+                  (client.creditProfile.reportText && client.creditProfile.reportText.length >= 50) ||
+                  client.creditProfile.currentScores.equifax ||
+                  client.creditProfile.currentScores.experian ||
+                  client.creditProfile.currentScores.transunion
+              );
+              const eqReady = Boolean(client.creditProfile.currentScores.equifax || client.creditProfile.bureauSources?.equifax);
+              const exReady = Boolean(client.creditProfile.currentScores.experian || client.creditProfile.bureauSources?.experian);
+              const tuReady = Boolean(client.creditProfile.currentScores.transunion || client.creditProfile.bureauSources?.transunion);
+              return (
+                <>
+                  <span className={`px-2 py-0.5 rounded font-mono text-[10px] border ${hasReports ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25' : 'bg-amber-500/10 text-amber-300 border-amber-500/25'}`}>
+                    3-Bureau Direct Upload: {hasReports ? `Active (${[eqReady && 'EQ', exReady && 'EX', tuReady && 'TU'].filter(Boolean).join('/') || 'Report On File'})` : 'Upload EQ / EX / TU'}
+                  </span>
+                  <span className={`px-2 py-0.5 rounded font-mono text-[10px] border ${r.monitoring ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25' : 'bg-white/[0.04] text-slate-400 border-white/[0.1]'}`}>
+                    Monitoring: {r.monitoring ? 'Connected' : 'Optional (Not Required)'}
+                  </span>
+                </>
+              );
+            })()}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-[#E4C484]">Business &amp; Dispatch:</span>
+            {(['ein', 'mailjet', 'letterstream'] as const).map((k) => {
+              const ok = Boolean((client as any).readiness?.[k]);
+              const label = k === 'ein' ? `EIN ${client.ein || 'not entered'}` : k === 'mailjet' ? 'Mailjet' : 'LetterStream';
+              return (
+                <span key={k} className={`px-2 py-0.5 rounded font-mono text-[10px] border ${ok ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25' : 'bg-amber-500/10 text-amber-300 border-amber-500/25'}`}>
+                  {label}: {ok ? 'Connected' : 'Client to connect'}
+                </span>
+              );
+            })}
+          </div>
         </div>
         <p className="text-[11px] text-lux-secondary">
-          The client signs up for credit monitoring, Mailjet, and LetterStream themselves and connects
-          their own accounts. Monitoring signup:{' '}
+          Upload all 3 personal credit reports (Equifax, Experian, TransUnion) directly in{' '}
+          <span className="text-[#D4AF6A] font-medium">Documents &amp; Auto-Fill</span>
+          {' '}with zero monitoring subscription required, or optionally link{' '}
           <a className="text-[#D4AF6A] underline" href="https://www.smartcredit.com/join/?pid=81764" target="_blank" rel="noreferrer">SmartCredit</a>
-          {' '}or IdentityIQ directly. Affiliate disclosure: the SmartCredit link is an affiliate link;
-          we may earn a commission when a client signs up through it, at no extra cost to the client.
+          {' '}/ IdentityIQ. Mailjet and LetterStream are connected by the client when ready.
         </p>
       </div>
 
@@ -814,6 +849,106 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                         : undefined
                     }
                   />
+
+                  {/* Business Entity Track & Combined Funding Readiness Summary */}
+                  {(() => {
+                    const fundability = evaluateClientFundability(client);
+                    return (
+                      <div className="grid md:grid-cols-2 gap-5">
+                        <div className="rounded-xl bg-surface-subtle border border-amber-500/25 p-5 flex flex-col justify-between gap-4">
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-[#E4C484]">
+                                <Building2 className="w-3.5 h-3.5" />
+                                Business Entity &amp; Corporate Credit (Separate Track)
+                              </span>
+                              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-canvas-base border border-white/[0.08] text-slate-300">
+                                {client.companyName ? 'Active Entity' : 'Personal-Only File'}
+                              </span>
+                            </div>
+                            <h3 className="text-base font-semibold text-white">
+                              {client.companyName || 'No Business Entity Attached'}
+                            </h3>
+                            <div className="grid grid-cols-3 gap-2 text-xs pt-1">
+                              <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
+                                <div className="text-[10px] font-mono text-lux-tertiary">EIN</div>
+                                <div className="font-mono font-semibold text-white mt-0.5 truncate">{client.ein || 'Pending'}</div>
+                              </div>
+                              <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
+                                <div className="text-[10px] font-mono text-lux-tertiary">D&amp;B PAYDEX</div>
+                                <div className="font-mono font-semibold text-white mt-0.5">
+                                  {truebuildData?.profile?.metrics?.paydexScore ?? client.truebuildProfile?.metrics?.paydexScore ?? '—'}
+                                </div>
+                              </div>
+                              <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
+                                <div className="text-[10px] font-mono text-lux-tertiary">Biz Audits</div>
+                                <div className="font-mono font-semibold text-white mt-0.5">{bizAuditsDone} / 5</div>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setTab('business-audit')}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.14] bg-canvas-base hover:border-[#D4AF6A]/45 px-3 py-1.5 text-xs font-medium text-white transition-colors"
+                            >
+                              <Building2 className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                              <span>Commercial Audit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setTab('truebuild')}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.14] bg-canvas-base hover:border-[#D4AF6A]/45 px-3 py-1.5 text-xs font-medium text-white transition-colors"
+                            >
+                              <Award className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                              <span>Corporate Net-30</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl bg-surface-subtle border border-emerald-500/25 p-5 flex flex-col justify-between gap-4">
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-emerald-300">
+                                <Landmark className="w-3.5 h-3.5" />
+                                Combined Funding Readiness (Personal + Business)
+                              </span>
+                              <span className="text-xs font-mono font-bold text-[#E4C484]">
+                                {fundability.fundabilityScore}/100
+                              </span>
+                            </div>
+                            <h3 className="text-base font-semibold text-white">
+                              {fundability.benchmarkMet ? 'Capital-Stacking Benchmarks Met' : 'Funding Readiness Telemetry'}
+                            </h3>
+                            <div className="grid grid-cols-3 gap-2 text-xs pt-1 tabular-nums">
+                              <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
+                                <div className="text-[10px] font-mono text-sky-300">Personal Track</div>
+                                <div className="font-mono font-semibold text-white mt-0.5">{fundability.personalTrack.personalScore}/100</div>
+                              </div>
+                              <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
+                                <div className="text-[10px] font-mono text-[#E4C484]">Business Entity</div>
+                                <div className="font-mono font-semibold text-white mt-0.5">{fundability.businessTrack.entityScore}%</div>
+                              </div>
+                              <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
+                                <div className="text-[10px] font-mono text-emerald-300">Seasoned Banks</div>
+                                <div className="font-mono font-semibold text-white mt-0.5">{fundability.businessTrack.seasonedBankCount}/{fundability.businessTrack.totalBanksLogged}</div>
+                              </div>
+                            </div>
+                          </div>
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => setTab('funding-readiness')}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 hover:bg-emerald-500 hover:text-[#08090C] px-3.5 py-2 text-xs font-semibold text-emerald-300 transition-colors"
+                            >
+                              <Landmark className="w-3.5 h-3.5" />
+                              <span>Open Funding Readiness &amp; Bank Stacking</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                 <div className="grid md:grid-cols-2 gap-5">
                   {/* Pillar 1 */}

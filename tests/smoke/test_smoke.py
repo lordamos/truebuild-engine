@@ -464,6 +464,76 @@ def test_credit_crm_personal_credit_display_and_extraction(
         ).close()
 
 
+def test_credit_crm_three_separate_reports_and_separated_readiness(
+    browser: Browser, credit_crm_url: str, tmp_path
+) -> None:
+    eq_file = tmp_path / "equifax_direct.txt"
+    eq_file.write_text(
+        "Equifax Personal Report\nFICO Score 8: 672\nAccount: Sapphire Rewards\nCredit Card | Open | Balance: $500 | Credit Limit: $10,000\n",
+        encoding="utf-8",
+    )
+    ex_file = tmp_path / "experian_direct.txt"
+    ex_file.write_text(
+        "Experian Personal Report\nYour Score: 664\nAccount: Sapphire Rewards\nCredit Card | Open | Balance: $500 | Credit Limit: $10,000\n",
+        encoding="utf-8",
+    )
+    tu_file = tmp_path / "transunion_direct.txt"
+    tu_file.write_text(
+        "TransUnion Personal Report\nCredit Score: 681\nAccount: Sapphire Rewards\nCredit Card | Open | Balance: $500 | Credit Limit: $10,000\n",
+        encoding="utf-8",
+    )
+
+    req = urllib.request.Request(
+        f"{credit_crm_url}/api/clients",
+        data=json.dumps(
+            {
+                "firstName": "Elena",
+                "lastName": "Vega",
+                "email": "",
+                "companyName": "Vega Logistics LLC",
+                "plan": "A",
+            }
+        ).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10.0) as resp:
+        assert resp.status == 201
+        created_id = json.loads(resp.read().decode("utf-8"))["data"]["id"]
+
+    context = browser.new_context()
+    page = context.new_page()
+    page_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    try:
+        page.goto(f"{credit_crm_url}/#/client/{created_id}", wait_until="networkidle", timeout=15000)
+        page.get_by_role("button", name="Documents & Auto-Fill").click()
+
+        page.set_input_files("#doc-upload-equifax-client", str(eq_file))
+        page.wait_for_selector("text=equifax_direct.txt", timeout=10000)
+        page.set_input_files("#doc-upload-experian-client", str(ex_file))
+        page.wait_for_selector("text=experian_direct.txt", timeout=10000)
+        page.set_input_files("#doc-upload-transunion-client", str(tu_file))
+        page.wait_for_selector("text=transunion_direct.txt", timeout=10000)
+
+        page.get_by_role("button", name="Save, Fill File & Run 8-Agent AI").click()
+        page.wait_for_selector("text=EQ 672", timeout=10000)
+        page.wait_for_selector("text=EX 664", timeout=10000)
+        page.wait_for_selector("text=TU 681", timeout=10000)
+
+        page.get_by_role("button", name="Funding & Bank Stacking").click()
+        page.wait_for_selector("text=Track 1 · Personal Credit Readiness", timeout=10000)
+        page.wait_for_selector("text=Track 2 · Business Entity & Banking Readiness", timeout=10000)
+        assert not page_errors, f"Uncaught page errors: {page_errors}"
+    finally:
+        context.close()
+        urllib.request.urlopen(
+            urllib.request.Request(f"{credit_crm_url}/api/clients/{created_id}", method="DELETE"),
+            timeout=5.0,
+        ).close()
+
+
 def test_credit_crm_auth_login_and_monitoring_sync(
     browser: Browser, auth_credit_crm_url: str
 ) -> None:

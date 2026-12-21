@@ -18,6 +18,9 @@ import type {
   AutoFillArea,
   BusinessProfile,
   ClientDocumentRecord,
+  CreditProfile,
+  CreditReportPersonalInfo,
+  CreditReportSummaryMetrics,
   DebtAccount,
   DocumentAutoFillPayload,
   NegativeItem,
@@ -30,9 +33,9 @@ interface Props {
 }
 
 const STEPS = [
-  { label: 'Client Identity', icon: User },
-  { label: 'Business & Plan', icon: Building2 },
-  { label: 'Credit Profile', icon: CreditCard },
+  { label: 'Personal Identity', icon: User },
+  { label: 'Business Entity (Optional)', icon: Building2 },
+  { label: 'Personal Credit Reports', icon: CreditCard },
   { label: 'Finalize & Onboard', icon: FileCheck },
 ];
 
@@ -40,8 +43,12 @@ export function NewClient({ navigate }: Props) {
   const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [hasCompany, setHasCompany] = useState(false);
   const [extractedNegativeItems, setExtractedNegativeItems] = useState<NegativeItem[]>([]);
   const [extractedDebtAccounts, setExtractedDebtAccounts] = useState<DebtAccount[]>([]);
+  const [extractedBureauSources, setExtractedBureauSources] = useState<CreditProfile['bureauSources']>(undefined);
+  const [extractedPersonalInfo, setExtractedPersonalInfo] = useState<CreditReportPersonalInfo | undefined>(undefined);
+  const [extractedSummary, setExtractedSummary] = useState<CreditReportSummaryMetrics | undefined>(undefined);
   const [extractedBusinessProfile, setExtractedBusinessProfile] = useState<BusinessProfile | undefined>(undefined);
   const [uploadedDocuments, setUploadedDocuments] = useState<ClientDocumentRecord[]>([]);
 
@@ -133,6 +140,9 @@ export function NewClient({ navigate }: Props) {
       }
       if (extraction.business.monthsInBusiness) bp.monthsInBusiness = extraction.business.monthsInBusiness;
       setExtractedBusinessProfile(bp);
+      if (extraction.business.companyName || extraction.business.ein || Object.keys(bp).length > 0) {
+        setHasCompany(true);
+      }
     }
     if (areaSet.has('creditProfile')) {
       if (extraction.creditProfile.negativeItems?.length) {
@@ -140,6 +150,15 @@ export function NewClient({ navigate }: Props) {
       }
       if (extraction.creditProfile.debtAccounts?.length) {
         setExtractedDebtAccounts(extraction.creditProfile.debtAccounts);
+      }
+      if (extraction.creditProfile.bureauSources) {
+        setExtractedBureauSources((prev) => ({ ...(prev || {}), ...extraction.creditProfile.bureauSources }));
+      }
+      if (extraction.creditProfile.personalInfoOnReport) {
+        setExtractedPersonalInfo(extraction.creditProfile.personalInfoOnReport);
+      }
+      if (extraction.creditProfile.reportSummary) {
+        setExtractedSummary(extraction.creditProfile.reportSummary);
       }
     }
     if (files.length > 0) {
@@ -149,7 +168,7 @@ export function NewClient({ navigate }: Props) {
 
   const canNext = () => {
     if (step === 0) return form.firstName && form.lastName && form.email && form.phone;
-    if (step === 1) return form.companyName && form.plan;
+    if (step === 1) return (!hasCompany || Boolean(form.companyName.trim())) && Boolean(form.plan);
     return true;
   };
 
@@ -157,7 +176,7 @@ export function NewClient({ navigate }: Props) {
     setLoading(true);
     setError('');
     try {
-      if (form.ein && form.ein.trim() !== '') {
+      if (hasCompany && form.ein && form.ein.trim() !== '') {
         const cleaned = form.ein.trim().replace(/-/g, '');
         if (!/^\d{9}$/.test(cleaned) || form.ein.toLowerCase().includes('xx')) {
           throw new Error('Federal EIN must be a valid 9-digit EIN (XX-XXXXXXX).');
@@ -166,7 +185,11 @@ export function NewClient({ navigate }: Props) {
       const { monitoringProvider, monitoringApiKey, mailjetApiKey, mailjetSecretKey, mailjetFromEmail, letterstreamApiKey, letterstreamApiSecret, ...rest } = form;
       const payload = {
         ...rest,
-        businessProfile: extractedBusinessProfile,
+        hasCompany,
+        companyName: hasCompany ? form.companyName : '',
+        ein: hasCompany ? form.ein : '',
+        businessType: hasCompany ? form.businessType : '',
+        businessProfile: hasCompany ? extractedBusinessProfile : undefined,
         documents: uploadedDocuments,
         serviceConnections: {
           monitoring: { provider: monitoringProvider, apiKey: monitoringApiKey },
@@ -183,6 +206,9 @@ export function NewClient({ navigate }: Props) {
           reportText: form.reportText,
           negativeItems: extractedNegativeItems,
           debtAccounts: extractedDebtAccounts,
+          ...(extractedBureauSources ? { bureauSources: extractedBureauSources } : {}),
+          ...(extractedPersonalInfo ? { personalInfoOnReport: extractedPersonalInfo } : {}),
+          ...(extractedSummary ? { reportSummary: extractedSummary } : {}),
         },
       };
       const res = await fetch(`${API}/clients`, {
@@ -396,68 +422,85 @@ export function NewClient({ navigate }: Props) {
 
             {step === 1 && (
               <>
-                <div className="border-b border-white/[0.07] pb-3.5">
-                  <span className="text-[10px] font-mono uppercase tracking-widest text-[#D4AF6A]">
-                    Stage 02
-                  </span>
-                  <h2 className="text-base font-semibold text-white mt-0.5">
-                    Commercial Entity &amp; Underwriting Tier
-                  </h2>
-                  <p className="text-lux-secondary text-xs mt-0.5">
-                    Associated business entity and service agreement schedule.
-                  </p>
-                </div>
-
-                <div>
-                  <label className={labelCls}>Commercial Entity Name *</label>
-                  <input
-                    className={inputCls}
-                    placeholder="Apex Ventures LLC"
-                    value={form.companyName}
-                    onChange={set('companyName')}
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="border-b border-white/[0.07] pb-3.5 flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <label className={labelCls}>Client Federal EIN (entered by client)</label>
+                    <span className="text-[10px] font-mono uppercase tracking-widest text-[#D4AF6A]">
+                      Stage 02 · Separated from Personal Credit
+                    </span>
+                    <h2 className="text-base font-semibold text-white mt-0.5">
+                      Business Entity &amp; Plan (Optional for Personal-Only Files)
+                    </h2>
+                    <p className="text-lux-secondary text-xs mt-0.5">
+                      Keep business entity details cleanly separated from personal credit. Skip company fields if onboarding a personal credit client only.
+                    </p>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-white bg-canvas-base border border-white/[0.12] rounded-lg px-3 py-2 cursor-pointer select-none">
                     <input
-                      className={inputCls}
-                      placeholder="XX-XXXXXXX"
-                      value={form.ein}
-                      onChange={set('ein')}
+                      type="checkbox"
+                      checked={hasCompany}
+                      onChange={(e) => setHasCompany(e.target.checked)}
+                      className="rounded border-white/25 bg-surface-elevated accent-[#D4AF6A]"
                     />
-                  </div>
-                  <div>
-                    <label className={labelCls}>Entity Structure</label>
-                    <select
-                      className={inputCls}
-                      value={form.businessType}
-                      onChange={set('businessType')}
-                    >
-                      <option value="">Select Structure</option>
-                      <option value="LLC">Limited Liability Company (LLC)</option>
-                      <option value="C-Corp">C-Corporation</option>
-                      <option value="S-Corp">S-Corporation</option>
-                      <option value="Sole Proprietor">Sole Proprietorship</option>
-                    </select>
-                  </div>
+                    <span>Include Business Entity / LLC</span>
+                  </label>
                 </div>
+
+                {hasCompany ? (
+                  <>
+                    <div>
+                      <label className={labelCls}>Commercial Entity Name *</label>
+                      <input
+                        className={inputCls}
+                        placeholder="Apex Ventures LLC"
+                        value={form.companyName}
+                        onChange={set('companyName')}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className={labelCls}>Client Federal EIN (entered by client)</label>
+                        <input
+                          className={inputCls}
+                          placeholder="XX-XXXXXXX"
+                          value={form.ein}
+                          onChange={set('ein')}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Entity Structure</label>
+                        <select
+                          className={inputCls}
+                          value={form.businessType}
+                          onChange={set('businessType')}
+                        >
+                          <option value="">Select Structure</option>
+                          <option value="LLC">Limited Liability Company (LLC)</option>
+                          <option value="C-Corp">C-Corporation</option>
+                          <option value="S-Corp">S-Corporation</option>
+                          <option value="Sole Proprietor">Sole Proprietorship</option>
+                        </select>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="rounded-xl p-4 border border-sky-500/25 bg-sky-500/5 text-xs text-sky-200">
+                    Personal Credit Mode active — Business Entity &amp; Corporate Credit fields are kept separate and optional. Toggle &ldquo;Include Business Entity / LLC&rdquo; above anytime to track business funding readiness.
+                  </div>
+                )}
 
                 <div className="rounded-xl p-4 space-y-3 border border-white/[0.08] bg-canvas-base">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-white">Client Service Signups</h3>
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-white">Optional Report Monitoring &amp; Dispatch Connections</h3>
                   <p className="text-xs text-lux-secondary">
-                    The client signs up for credit monitoring, Mailjet, and LetterStream themselves
-                    and connects their own accounts here. These are never agency accounts.
+                    <strong className="text-emerald-300">No SmartCredit required:</strong> upload all 3 individual bureau credit reports (Equifax, Experian, TransUnion) directly via the upload box above. If the client prefers automated monitoring or mail dispatch, connect their own accounts below:
                   </p>
                   <p className="text-xs text-lux-secondary">
-                    Credit monitoring signup:{' '}
+                    Optional monitoring signup:{' '}
                     <a className="text-[#D4AF6A] underline" href="https://www.smartcredit.com/join/?pid=81764" target="_blank" rel="noreferrer">SmartCredit</a>
-                    {' '}or sign up with IdentityIQ directly, then enter the provider below.
+                    {' '}or IdentityIQ directly.
                   </p>
                   <p className="text-[11px] text-lux-tertiary">
-                    Affiliate disclosure: the SmartCredit link above is an affiliate link. We may earn
-                    a commission when a client signs up through it, at no extra cost to the client.
+                    Affiliate disclosure: the SmartCredit link above is an affiliate link; no paid monitoring subscription is required when uploading your 3 bureau reports directly.
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div><label className={labelCls}>Monitoring Provider (client account)</label>

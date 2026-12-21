@@ -187,7 +187,12 @@ function buildPortalReadiness(client: Client, checklist: ReturnType<typeof compu
 
   const hasCreditReport =
     checklist.some((i) => i.key === 'CREDIT_REPORT' && i.present) ||
-    Boolean(client.creditProfile?.reportText && client.creditProfile.reportText.length >= 50);
+    Boolean(client.creditProfile?.reportText && client.creditProfile.reportText.length >= 50) ||
+    Boolean(
+      client.creditProfile?.currentScores?.equifax ||
+        client.creditProfile?.currentScores?.experian ||
+        client.creditProfile?.currentScores?.transunion
+    );
   const hasLicense = checklist.some((i) => i.key === 'GOVERNMENT_ID' && i.present);
   const hasPersonalAddress = Boolean(client.address?.trim() && client.state?.trim());
   const hasAiAudit =
@@ -350,6 +355,7 @@ export function buildClientPortalBundle(client: Client) {
       id: d.id,
       fileName: d.fileName,
       category: d.category,
+      bureauHint: d.bureauHint,
       uploadedAt: d.uploadedAt,
       reviewStatus: d.reviewStatus || 'NEEDS_REVIEW',
       summary: d.summary,
@@ -411,6 +417,7 @@ export function buildClientPortalBundle(client: Client) {
       numberOfInquiries: client.creditProfile?.numberOfInquiries,
       personalInfoOnReport: client.creditProfile?.personalInfoOnReport,
       reportSummary: client.creditProfile?.reportSummary,
+      bureauSources: client.creditProfile?.bureauSources || {},
       hasReportText: Boolean(client.creditProfile?.reportText && client.creditProfile.reportText.length >= 50),
       debtAccountsCount: client.creditProfile?.debtAccounts?.length || 0,
       debtAccounts: (client.creditProfile?.debtAccounts || []).map((acc) => ({

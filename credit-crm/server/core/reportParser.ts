@@ -9,6 +9,8 @@
 import { v4 as uuidv4 } from 'uuid';
 import type {
   Client,
+  CreditBureauTag,
+  CreditProfile,
   CreditReportPersonalInfo,
   CreditReportSummaryMetrics,
   DebtAccount,
@@ -33,6 +35,7 @@ export interface ParsedReport {
   oldestAccountAge: number;
   personalInfoOnReport?: CreditReportPersonalInfo;
   reportSummary?: CreditReportSummaryMetrics;
+  bureauTag?: CreditBureauTag;
   raw: string;
   parseNotes: string[];
 }
@@ -42,6 +45,7 @@ export interface SyncCreditProfileOptions {
   sourceLabel?: string;
   monitoringProvider?: string;
   fillIdentityFromReport?: boolean;
+  bureauHint?: CreditBureauTag;
 }
 
 const KNOWN_BUREAU_NOISE = /^(equifax|experian|transunion|credit bureau|account summary|credit report|personal information|inquiries|hard inquiries|public records|revolving accounts|installment accounts|mortgage accounts|collections|negative items|customer statement|summary|total|balance|credit limit|status|opened|date opened|payment history|score|fico|vantagescore|identityiq|smartcredit|annualcreditreport|credit karma|myfreescorenow)$/i;
@@ -182,7 +186,7 @@ function classifyAccountType(text: string): DebtAccount['type'] {
   return 'OTHER';
 }
 
-function extractScores(raw: string): ParsedReport['scores'] {
+function extractScores(raw: string, bureauHint?: CreditBureauTag): ParsedReport['scores'] {
   const scores: ParsedReport['scores'] = {};
 
   const trySet = (bureau: 'equifax' | 'experian' | 'transunion', candidate?: number) => {
@@ -190,6 +194,17 @@ function extractScores(raw: string): ParsedReport['scores'] {
       scores[bureau] = candidate;
     }
   };
+
+  if (bureauHint) {
+    const hintKey = bureauHint.toLowerCase() as 'equifax' | 'experian' | 'transunion';
+    const explicitForHint = new RegExp(
+      `\\b${bureauHint}(?:[ \\t]+(?:credit|fico|vantage(?:score)?|score|bureau|\\d)){0,4}[ \\t]*(?:[:=|\\-–][ \\t]*|[ \\t]+)(\\d{3})\\b`,
+      'i'
+    ).exec(raw);
+    if (explicitForHint?.[1]) {
+      trySet(hintKey, Number(explicitForHint[1]));
+    }
+  }
 
   // Pattern 1: Tri-bureau columnar header followed by 3 scores on same/next line(s)
   // e.g. "TransUnion | Experian | Equifax\n648 | 635 | 642"
@@ -280,6 +295,24 @@ function extractScores(raw: string): ParsedReport['scores'] {
       if (m?.[1]) {
         trySet(targetBureau, Number(m[1]));
         break;
+      }
+    }
+  }
+
+  // Pattern 4: Standalone single-bureau report generic score ("FICO Score 8: 682", "Credit Score: 690", "Your Score: 675")
+  if (bureauHint) {
+    const hintKey = bureauHint.toLowerCase() as 'equifax' | 'experian' | 'transunion';
+    if (!scores[hintKey]) {
+      const genericPatterns = [
+        /(?:fico(?:\s*(?:score|bankcard|auto))?(?:\s*\d+)?|vantage\s*score(?:\s*\d+)?|credit\s*score|your\s+(?:credit\s+)?score|current\s+score)\s*(?:is)?\s*[:=|\-–]?\s*([3-8]\d{2})\b/i,
+        /^([3-8]\d{2})\s*(?:of\s*850|\/\s*850)\b/im,
+      ];
+      for (const pat of genericPatterns) {
+        const m = raw.match(pat);
+        if (m?.[1]) {
+          trySet(hintKey, Number(m[1]));
+          break;
+        }
       }
     }
   }
@@ -526,7 +559,7 @@ function parsePerBureauVariants(block: string): Array<{
   return variants;
 }
 
-function parseInquiries(raw: string): NegativeItem[] {
+function parseInquiries(raw: string, bureauHint?: CreditBureauTag): NegativeItem[] {
   const inquiries: NegativeItem[] = [];
   const seen = new Set<string>();
 
@@ -534,7 +567,8 @@ function parseInquiries(raw: string): NegativeItem[] {
     const cleanName = cleanCreditorHeader(creditor) || creditor.trim();
     if (!cleanName || cleanName.length < 2 || KNOWN_BUREAU_NOISE.test(cleanName)) return;
     if (/^(date|type|inquiry|hard inquiry|soft inquiry|permissible|creditor name)$/i.test(cleanName)) return;
-    const bureau = normalizeBureauName(bureauRaw || 'All 3 Bureaus');
+    const normalizedDetected = normalizeBureauName(bureauRaw || 'All 3 Bureaus');
+    const bureau = bureauHint && normalizedDetected === 'All 3 Bureaus' ? bureauHint : normalizedDetected;
     const dateOpened = normalizeDateIso(dateRaw);
     const key = `${cleanName.toLowerCase()}|${bureau.toLowerCase()}|${dateOpened || ''}`;
     if (seen.has(key)) return;
@@ -600,13 +634,15 @@ function parseInquiries(raw: string): NegativeItem[] {
 /**
  * Full deterministic credit report parser.
  */
-export function parseReport(rawText: string): ParsedReport {
+export function parseReport(rawText: string, options: { bureauHint?: CreditBureauTag } = {}): ParsedReport {
   const raw = rawText.trim();
   const parseNotes: string[] = [];
+  const bureauHint = options.bureauHint;
 
-  const scores = extractScores(raw);
+  const scores = extractScores(raw, bureauHint);
   const personalInfoOnReport = extractReportPersonalInfo(raw);
 
+  if (bureauHint) parseNotes.push(`Single-bureau report target: ${bureauHint}`);
   if (scores.equifax) parseNotes.push(`Equifax score detected: ${scores.equifax}`);
   if (scores.experian) parseNotes.push(`Experian score detected: ${scores.experian}`);
   if (scores.transunion) parseNotes.push(`TransUnion score detected: ${scores.transunion}`);
@@ -707,10 +743,11 @@ export function parseReport(rawText: string): ParsedReport {
           });
         }
       } else {
+        const detectedB = detectBureau(block);
         addNeg({
           id: uuidv4(),
           type: negSignal.type,
-          bureau: detectBureau(block),
+          bureau: bureauHint && detectedB === 'All 3 Bureaus' ? bureauHint : detectedB,
           creditor,
           accountNumber: commonAcctNum,
           balance: commonBalance,
@@ -741,6 +778,7 @@ export function parseReport(rawText: string): ParsedReport {
         /\b(?:balance|credit\s*limit|open|current|closed|paid)\b/i.test(block));
 
     if (looksLikeActiveOrPositiveTradeline) {
+      const detectedDebtB = detectBureau(block);
       addDebt({
         id: uuidv4(),
         creditor,
@@ -753,7 +791,7 @@ export function parseReport(rawText: string): ParsedReport {
         dateOpened: commonOpened,
         status: commonStatus || 'Open',
         paymentStatus: commonPaymentStatus || (negSignal ? 'Late' : 'Current'),
-        bureau: detectBureau(block),
+        bureau: bureauHint && detectedDebtB === 'All 3 Bureaus' ? bureauHint : detectedDebtB,
         type: accountType,
       });
     }
@@ -765,7 +803,7 @@ export function parseReport(rawText: string): ParsedReport {
     if (iso) dateOpenedCandidates.push(iso);
   }
 
-  const inquiries = parseInquiries(raw);
+  const inquiries = parseInquiries(raw, bureauHint);
 
   // Explicit report summary numbers (if printed in summary section)
   const explicitTotalLimit = extractMoneyAfterLabels(raw, [
@@ -891,6 +929,7 @@ export function parseReport(rawText: string): ParsedReport {
     oldestAccountAge,
     personalInfoOnReport,
     reportSummary,
+    bureauTag: bureauHint,
     raw,
     parseNotes,
   };
@@ -1034,6 +1073,7 @@ export function syncParsedCreditIntoClient(
     oldestAccountAge?: number;
     personalInfoOnReport?: CreditReportPersonalInfo;
     reportSummary?: CreditReportSummaryMetrics;
+    bureauSources?: CreditProfile['bureauSources'];
   },
   options: SyncCreditProfileOptions = {}
 ): string[] {
@@ -1052,8 +1092,43 @@ export function syncParsedCreditIntoClient(
     cp.currentScores = mergedScores;
   }
 
+  const nowIso = new Date().toISOString();
+  const nextSources: NonNullable<CreditProfile['bureauSources']> = { ...(cp.bureauSources || {}) };
+  if (incoming.bureauSources) {
+    for (const b of ['equifax', 'experian', 'transunion'] as const) {
+      if (incoming.bureauSources[b]) {
+        nextSources[b] = incoming.bureauSources[b];
+      }
+    }
+  }
+  if (options.bureauHint) {
+    const key = options.bureauHint.toLowerCase() as 'equifax' | 'experian' | 'transunion';
+    nextSources[key] = {
+      fileName: options.sourceLabel || `${options.bureauHint} Report`,
+      uploadedAt: nowIso,
+    };
+  }
+  if (Object.keys(nextSources).length > 0) {
+    cp.bureauSources = nextSources;
+    updatedFields.push('creditProfile.bureauSources');
+  }
+
   if (incoming.reportText && incoming.reportText.trim().length > 20) {
-    cp.reportText = incoming.reportText;
+    const nextText = incoming.reportText.trim();
+    if (
+      cp.reportText &&
+      cp.reportText.trim().length >= 50 &&
+      !nextText.includes(cp.reportText.trim().slice(0, Math.min(80, cp.reportText.trim().length)))
+    ) {
+      const header = options.bureauHint
+        ? `\n\n=== ${options.bureauHint.toUpperCase()} CREDIT REPORT${options.sourceLabel ? ` (${options.sourceLabel})` : ''} ===\n`
+        : options.sourceLabel
+        ? `\n\n=== ${options.sourceLabel.toUpperCase()} ===\n`
+        : '\n\n---\n\n';
+      cp.reportText = `${cp.reportText.trim()}${header}${nextText}`.slice(0, 250000);
+    } else {
+      cp.reportText = nextText;
+    }
     updatedFields.push('creditProfile.reportText');
   }
 
@@ -1106,18 +1181,30 @@ export function syncParsedCreditIntoClient(
         if (!prev.accountNumber && debt.accountNumber) prev.accountNumber = debt.accountNumber;
         if (debt.status) prev.status = debt.status;
         if (debt.paymentStatus) prev.paymentStatus = debt.paymentStatus;
-        if (debt.bureau) prev.bureau = debt.bureau;
+        if (debt.bureau) {
+          if (!prev.bureau || prev.bureau === 'All 3 Bureaus') {
+            prev.bureau = debt.bureau;
+          } else if (debt.bureau !== 'All 3 Bureaus') {
+            const parts = new Set(
+              `${prev.bureau}, ${debt.bureau}`
+                .split(/[,&]+/)
+                .map((s) => s.trim())
+                .filter(Boolean)
+            );
+            prev.bureau = parts.size >= 3 ? 'Equifax, Experian, TransUnion' : Array.from(parts).join(', ');
+          }
+        }
       }
     }
     if (addedDebt > 0) updatedFields.push(`creditProfile.debtAccounts(+${addedDebt})`);
   }
 
   if (incoming.totalAvailableCredit !== undefined && incoming.totalAvailableCredit > 0) {
-    cp.totalAvailableCredit = incoming.totalAvailableCredit;
+    cp.totalAvailableCredit = Math.max(cp.totalAvailableCredit ?? 0, incoming.totalAvailableCredit);
     updatedFields.push('creditProfile.totalAvailableCredit');
   }
   if (incoming.totalDebt !== undefined && incoming.totalDebt > 0) {
-    cp.totalDebt = incoming.totalDebt;
+    cp.totalDebt = Math.max(cp.totalDebt ?? 0, incoming.totalDebt);
     updatedFields.push('creditProfile.totalDebt');
   }
   if (incoming.currentUtilization !== undefined) {

@@ -3,6 +3,7 @@ import type { Client } from '../../shared/types/credit.js';
 import {
   extractDocumentAutoFill,
   mergeDocumentAutoFills,
+  normalizeBureauHint,
   normalizeDocumentCategoryHint,
   type UploadFileInput,
 } from '../core/documentExtractor.js';
@@ -19,6 +20,7 @@ export function normalizeUploadInputs(body: any): UploadFileInput[] {
       rawText: typeof f?.rawText === 'string' ? f.rawText : undefined,
       sizeBytes: typeof f?.sizeBytes === 'number' ? f.sizeBytes : undefined,
       categoryHint: normalizeDocumentCategoryHint(f?.categoryHint),
+      bureauHint: normalizeBureauHint(f?.bureauHint),
     }));
   }
 
@@ -31,6 +33,7 @@ export function normalizeUploadInputs(body: any): UploadFileInput[] {
         rawText: typeof body.rawText === 'string' ? body.rawText : undefined,
         sizeBytes: typeof body.sizeBytes === 'number' ? body.sizeBytes : undefined,
         categoryHint: normalizeDocumentCategoryHint(body.categoryHint),
+        bureauHint: normalizeBureauHint(body.bureauHint),
       },
     ];
   }

@@ -33,6 +33,7 @@ import {
   Sparkles,
   Trash2,
   ArrowRight,
+  Landmark,
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { DocumentAutoFillPanel } from '../components/DocumentAutoFillPanel';
@@ -276,7 +277,8 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
 
   const handleGuidedSlotUpload = async (
     slot: 'CREDIT_REPORT' | 'GOVERNMENT_ID' | 'COMPANY_DOC' | 'ADDRESS_PROOF',
-    fileList: FileList | null
+    fileList: FileList | null,
+    bureauHint?: 'Equifax' | 'Experian' | 'TransUnion'
   ) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
@@ -304,6 +306,7 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
         files.map(async (f) => ({
           ...(await encodePortalUploadFile(f)),
           categoryHint,
+          ...(bureauHint ? { bureauHint } : {}),
         }))
       );
 
@@ -495,8 +498,8 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
   const c = portal?.client || {};
   const tb = portal?.truebuild || { profile: { metrics: { unlockedTier: 1 } }, vendors: [] };
   const navTabs: Array<{ id: PortalTab; label: string; icon: any; selfOnly?: boolean }> = [
-    { id: 'overview', label: 'Credit Progress', icon: TrendingUp },
-    { id: 'documents', label: 'Upload Docs & Auto-Fill', icon: FileText },
+    { id: 'overview', label: 'Personal Credit & Funding', icon: TrendingUp },
+    { id: 'documents', label: 'Upload 3 Reports & Docs', icon: FileText },
     ...(isSelfService ? [{ id: 'profile' as PortalTab, label: 'My Profile & EIN', icon: User }] : []),
     ...(isSelfService ? [{ id: 'credit-builder' as PortalTab, label: 'Credit Builder (Net-30)', icon: Award }] : []),
     { id: 'disputes', label: 'Dispute Status', icon: Scale },
@@ -728,6 +731,77 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
             onRunAiAnalysis={isSelfService ? () => void submitIntake() : undefined}
             aiBusy={submitting}
           />
+
+          {/* Separated Business Entity Track & Combined Funding Readiness */}
+          {c.fundability && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="rounded-xl bg-[#141418] border border-amber-500/30 p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-mono uppercase tracking-wider text-[#D4AF67]">
+                    <Building2 className="w-4 h-4" />
+                    Business Credit &amp; Entity (Separated)
+                  </span>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white/[0.06] text-zinc-300">
+                    {c.hasCompany ? 'Entity Active' : 'Personal-Only File'}
+                  </span>
+                </div>
+                <div className="text-sm font-semibold text-white">
+                  {c.hasCompany ? c.companyName || 'Company Enabled' : 'No Business Entity Attached'}
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-xs font-mono">
+                  <div className="rounded bg-[#09090B] border border-white/[0.08] p-2.5">
+                    <div className="text-[10px] text-zinc-500">EIN</div>
+                    <div className="text-[#F4F4F5] font-semibold truncate">{c.hasCompany ? c.einMasked || 'Pending' : 'N/A'}</div>
+                  </div>
+                  <div className="rounded bg-[#09090B] border border-white/[0.08] p-2.5">
+                    <div className="text-[10px] text-zinc-500">PAYDEX</div>
+                    <div className="text-[#F4F4F5] font-semibold">{tb.profile?.metrics?.paydexScore ?? '—'}</div>
+                  </div>
+                  <div className="rounded bg-[#09090B] border border-white/[0.08] p-2.5">
+                    <div className="text-[10px] text-zinc-500">Entity Score</div>
+                    <div className="text-[#D4AF67] font-semibold">{c.fundability.businessTrack?.entityScore ?? c.fundability.entityScore ?? 0}%</div>
+                  </div>
+                </div>
+                {isSelfService && (
+                  <button
+                    type="button"
+                    onClick={() => setTab(c.hasCompany ? 'credit-builder' : 'profile')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF67]/35 bg-[#D4AF67]/10 text-[#D4AF67] text-xs font-semibold hover:bg-[#D4AF67] hover:text-[#09090B] transition-colors"
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>{c.hasCompany ? 'Open Business Credit Builder (Net-30)' : 'Enable Business Entity Profile'}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="rounded-xl bg-[#141418] border border-emerald-500/30 p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-mono uppercase tracking-wider text-emerald-300">
+                    <Landmark className="w-4 h-4" />
+                    Combined Funding Readiness
+                  </span>
+                  <span className="text-sm font-mono font-bold text-[#D4AF67]">
+                    {c.fundability.fundabilityScore}/100
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+                  <div className="rounded bg-[#09090B] border border-white/[0.08] p-2.5">
+                    <div className="text-[10px] text-sky-300">Personal Credit Track</div>
+                    <div className="text-white font-semibold">{c.fundability.personalTrack?.personalScore ?? c.fundability.fundabilityScore}/100 · {c.fundability.utilizationPct ?? 0}% Util</div>
+                  </div>
+                  <div className="rounded bg-[#09090B] border border-white/[0.08] p-2.5">
+                    <div className="text-[10px] text-[#D4AF67]">Business &amp; Bank Track</div>
+                    <div className="text-white font-semibold">{c.fundability.businessTrack?.entityScore ?? c.fundability.entityScore ?? 0}% Entity · {c.fundability.seasonedBankCount ?? 0} Seasoned</div>
+                  </div>
+                </div>
+                {(c.fundability.blockers?.length > 0 || c.fundability.recommendations?.length > 0) && (
+                  <p className="text-[11px] text-zinc-400">
+                    Next focus: {(c.fundability.blockers?.[0] || c.fundability.recommendations?.[0])}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
         </div>
         )}
 
@@ -778,7 +852,7 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F4F4F5]">
                       <CreditCard className="w-4 h-4 text-[#D4AF67]" />
-                      1. Credit Report
+                      1. All 3 Credit Reports
                     </span>
                     <span
                       className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border ${
@@ -791,8 +865,46 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                     </span>
                   </div>
                   <p className="text-[11px] text-zinc-400 leading-relaxed">
-                    Drag &amp; drop or browse PDF, HTML, or TXT from Experian, Equifax, TransUnion, IdentityIQ, or SmartCredit.
+                    <strong className="text-emerald-300">No SmartCredit required:</strong> upload all 3 individual bureau reports (Equifax, Experian, TransUnion from AnnualCreditReport.com) together or one per bureau below.
                   </p>
+                  <div className="grid grid-cols-3 gap-1.5 pt-1">
+                    {(['Equifax', 'Experian', 'TransUnion'] as const).map((bName) => {
+                      const bKey = bName.toLowerCase() as 'equifax' | 'experian' | 'transunion';
+                      const hasDoc = Boolean(
+                        c.bureauSources?.[bKey] ||
+                          c.currentScores?.[bKey] ||
+                          creditReportDocs.some((d) => d.bureauHint === bName)
+                      );
+                      return (
+                        <label
+                          key={bName}
+                          className={`cursor-pointer rounded-lg border px-2 py-1.5 text-center transition-colors ${
+                            hasDoc
+                              ? 'bg-[#10B981]/15 border-[#10B981]/40 text-[#10B981]'
+                              : 'bg-[#141418] border-white/[0.1] hover:border-[#D4AF67]/50 text-zinc-300'
+                          }`}
+                        >
+                          <div className="text-[10px] font-mono font-semibold">
+                            {bName === 'Equifax' ? 'EQ' : bName === 'Experian' ? 'EX' : 'TU'} {hasDoc ? '✓' : '+'}
+                          </div>
+                          <div className="text-[9px] text-zinc-400 truncate">
+                            {c.currentScores?.[bKey] ? `Score ${c.currentScores[bKey]}` : bName}
+                          </div>
+                          <input
+                            id={`portal-upload-${bKey}`}
+                            type="file"
+                            className="sr-only"
+                            accept=".pdf,.html,.htm,.txt,.csv,.docx,.png,.jpg,.jpeg,.webp"
+                            disabled={slotBusy !== null}
+                            onChange={(e) => {
+                              void handleGuidedSlotUpload('CREDIT_REPORT', e.target.files, bName);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      );
+                    })}
+                  </div>
                   {(c.currentScores?.equifax || c.currentScores?.experian || c.currentScores?.transunion || c.negativeItemsCount > 0 || (c.debtAccountsCount ?? 0) > 0) && (
                     <div className="space-y-1.5 pt-1">
                       <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono">
@@ -837,6 +949,7 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                     <input
                       id="portal-upload-credit-report"
                       type="file"
+                      multiple
                       className="sr-only"
                       accept=".pdf,.html,.htm,.txt,.csv,.docx,.png,.jpg,.jpeg,.webp"
                       disabled={slotBusy !== null}
@@ -1211,27 +1324,54 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
           );
         })()}
 
-        {/* TAB 3: Self-Service Identity, Business Entity & EIN Profile */}
+        {/* TAB 3: Self-Service Identity & Separated Business Entity Profile */}
         {tab === 'profile' && isSelfService && (
-          <form onSubmit={saveProfile} className="rounded-2xl bg-[#141418] border border-white/[0.08] p-6 space-y-5">
-            <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-[#D4AF67]">
-              <Building2 className="w-4 h-4" />
-              <span>Personal Identity &amp; Corporate Entity Details</span>
+          <form onSubmit={saveProfile} className="space-y-5">
+            <div className="rounded-2xl bg-[#141418] border border-sky-500/25 p-6 space-y-4">
+              <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-sky-300">
+                <User className="w-4 h-4" />
+                <span>Personal Credit File &amp; Mailing Address</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-mono text-zinc-400 mb-1">First Name</label>
+                  <input value={firstName} onChange={(e) => setFirstName(e.target.value)} className={inputCls} />
+                </div>
+                <div>
+                  <label className="block text-xs font-mono text-zinc-400 mb-1">Last Name</label>
+                  <input value={lastName} onChange={(e) => setLastName(e.target.value)} className={inputCls} />
+                </div>
+                <div>
+                  <label className="block text-xs font-mono text-zinc-400 mb-1">Phone</label>
+                  <input value={phone} onChange={(e) => setPhone(e.target.value)} className={inputCls} />
+                </div>
+                <div>
+                  <label className="block text-xs font-mono text-zinc-400 mb-1">Street Address</label>
+                  <input value={address} onChange={(e) => setAddress(e.target.value)} className={inputCls} />
+                </div>
+                <div>
+                  <label className="block text-xs font-mono text-zinc-400 mb-1">City</label>
+                  <input value={city} onChange={(e) => setCity(e.target.value)} className={inputCls} />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-mono text-zinc-400 mb-1">State</label>
+                    <input maxLength={2} value={stateCode} onChange={(e) => setStateCode(e.target.value.toUpperCase())} className={inputCls} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-mono text-zinc-400 mb-1">ZIP</label>
+                    <input value={zip} onChange={(e) => setZip(e.target.value)} className={inputCls} />
+                  </div>
+                </div>
+              </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-mono text-zinc-400 mb-1">First Name</label>
-                <input value={firstName} onChange={(e) => setFirstName(e.target.value)} className={inputCls} />
-              </div>
-              <div>
-                <label className="block text-xs font-mono text-zinc-400 mb-1">Last Name</label>
-                <input value={lastName} onChange={(e) => setLastName(e.target.value)} className={inputCls} />
-              </div>
-              <div>
-                <label className="block text-xs font-mono text-zinc-400 mb-1">Phone</label>
-                <input value={phone} onChange={(e) => setPhone(e.target.value)} className={inputCls} />
-              </div>
-              <div className="flex items-end pb-2">
+
+            <div className="rounded-2xl bg-[#141418] border border-amber-500/25 p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-[#D4AF67]">
+                  <Building2 className="w-4 h-4" />
+                  <span>Business Entity &amp; Corporate Credit Details (Separated)</span>
+                </div>
                 <label className="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -1242,8 +1382,8 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                   <span>Company / Business Entity applies to my file</span>
                 </label>
               </div>
-              {hasCompany && (
-                <>
+              {hasCompany ? (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
                     <label className="block text-xs font-mono text-zinc-400 mb-1">Company / LLC Name</label>
                     <input value={companyName} onChange={(e) => setCompanyName(e.target.value)} className={inputCls} />
@@ -1269,34 +1409,20 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                       className={inputCls}
                     />
                   </div>
-                </>
+                </div>
+              ) : (
+                <p className="text-xs text-zinc-400">
+                  Personal-only mode: leave unchecked unless you are building corporate credit or determining business funding readiness.
+                </p>
               )}
-              <div>
-                <label className="block text-xs font-mono text-zinc-400 mb-1">Street Address</label>
-                <input value={address} onChange={(e) => setAddress(e.target.value)} className={inputCls} />
-              </div>
-              <div>
-                <label className="block text-xs font-mono text-zinc-400 mb-1">City</label>
-                <input value={city} onChange={(e) => setCity(e.target.value)} className={inputCls} />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-mono text-zinc-400 mb-1">State</label>
-                  <input maxLength={2} value={stateCode} onChange={(e) => setStateCode(e.target.value.toUpperCase())} className={inputCls} />
-                </div>
-                <div>
-                  <label className="block text-xs font-mono text-zinc-400 mb-1">ZIP</label>
-                  <input value={zip} onChange={(e) => setZip(e.target.value)} className={inputCls} />
-                </div>
-              </div>
+              <button
+                type="submit"
+                disabled={savingProfile}
+                className="px-5 py-2.5 rounded-lg bg-[#D4AF67] hover:bg-[#E5C47C] text-[#09090B] font-semibold text-xs uppercase tracking-wider"
+              >
+                {savingProfile ? 'Saving Profile...' : 'Save Personal & Business Info'}
+              </button>
             </div>
-            <button
-              type="submit"
-              disabled={savingProfile}
-              className="px-5 py-2.5 rounded-lg bg-[#D4AF67] hover:bg-[#E5C47C] text-[#09090B] font-semibold text-xs uppercase tracking-wider"
-            >
-              {savingProfile ? 'Saving Profile...' : 'Save Profile & Entity Info'}
-            </button>
           </form>
         )}
 
@@ -1371,24 +1497,6 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                 ))}
               </div>
             </div>
-
-          <PersonalCreditBreakdown
-            scores={c.currentScores}
-            targetScore={c.targetScore}
-            currentUtilization={c.currentUtilization}
-            totalAvailableCredit={c.totalAvailableCredit}
-            totalDebt={c.totalDebt}
-            oldestAccountAge={c.oldestAccountAge}
-            numberOfInquiries={c.numberOfInquiries}
-            personalInfoOnReport={c.personalInfoOnReport}
-            reportSummary={c.reportSummary}
-            debtAccounts={c.debtAccounts || []}
-            negativeItems={c.negativeItems || []}
-            hasReportText={c.hasReportText}
-            onUploadReport={() => setTab('documents')}
-            onRunAiAnalysis={isSelfService ? () => void submitIntake() : undefined}
-            aiBusy={submitting}
-          />
         </div>
         )}
 

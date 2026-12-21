@@ -11,6 +11,7 @@ import type {
   BusinessProfile,
   Client,
   ClientDocumentRecord,
+  CreditBureauTag,
   DebtAccount,
   DetectedFieldEntry,
   DocumentAutoFillPayload,
@@ -71,6 +72,7 @@ export interface UploadFileInput {
   rawText?: string;
   sizeBytes?: number;
   categoryHint?: UploadedDocumentCategory;
+  bureauHint?: CreditBureauTag;
 }
 
 export interface FileExtractionResult {
@@ -1048,6 +1050,30 @@ export const ALLOWED_DOCUMENT_CATEGORIES = new Set<UploadedDocumentCategory>([
   'OTHER',
 ]);
 
+export function normalizeBureauHint(raw: unknown, fileName?: string): CreditBureauTag | undefined {
+  if (typeof raw === 'string' && raw.trim()) {
+    const low = raw.trim().toLowerCase();
+    if (low === 'equifax' || low === 'eq') return 'Equifax';
+    if (low === 'experian' || low === 'ex') return 'Experian';
+    if (low === 'transunion' || low === 'trans union' || low === 'tu') return 'TransUnion';
+  }
+  if (fileName) {
+    const fn = fileName.toLowerCase();
+    if (!/tri[\s_-]*(?:bureau|merge)/i.test(fn)) {
+      const hasEq = /equifax/i.test(fn);
+      const hasEx = /experian/i.test(fn);
+      const hasTu = /trans[\s_-]*union/i.test(fn);
+      const count = Number(hasEq) + Number(hasEx) + Number(hasTu);
+      if (count === 1) {
+        if (hasEq) return 'Equifax';
+        if (hasEx) return 'Experian';
+        if (hasTu) return 'TransUnion';
+      }
+    }
+  }
+  return undefined;
+}
+
 export function normalizeDocumentCategoryHint(raw: unknown): UploadedDocumentCategory | undefined {
   if (typeof raw !== 'string') return undefined;
   const upper = raw.trim().toUpperCase() as UploadedDocumentCategory;
@@ -1066,12 +1092,15 @@ export async function extractDocumentAutoFill(
   const text = decoded.text;
   const detectedCategory = classifyDocument(text, fileName);
   const normalizedHint = normalizeDocumentCategoryHint(input.categoryHint);
+  const bureauHint = normalizeBureauHint(input.bureauHint, fileName);
   const category: UploadedDocumentCategory =
     normalizedHint &&
     (detectedCategory === 'OTHER' ||
       normalizedHint === 'GOVERNMENT_ID' ||
       normalizedHint === 'CREDIT_REPORT')
       ? normalizedHint
+      : bureauHint
+      ? 'CREDIT_REPORT'
       : detectedCategory;
 
   const identity = extractIdentityFields(text);
@@ -1083,11 +1112,12 @@ export async function extractDocumentAutoFill(
     negativeItems: [],
     debtAccounts: [],
     inquiries: [],
+    bureauSources: {},
   };
 
   let parseNotes: string[] = [];
-  if (text.length >= 20 && (category === 'CREDIT_REPORT' || /equifax|experian|transunion|score|charge.?off|collection|utilization/i.test(text))) {
-    const report = parseReport(text);
+  if (text.length >= 20 && (category === 'CREDIT_REPORT' || Boolean(bureauHint) || /equifax|experian|transunion|score|charge.?off|collection|utilization/i.test(text))) {
+    const report = parseReport(text, { bureauHint });
     creditProfile.scores = report.scores;
     creditProfile.negativeItems = report.negativeItems;
     creditProfile.debtAccounts = report.debtAccounts;
@@ -1101,8 +1131,19 @@ export async function extractDocumentAutoFill(
     creditProfile.reportSummary = {
       ...report.reportSummary,
       sourceFileName: fileName,
-      monitoringProvider: serviceConnections.monitoringProvider,
+      monitoringProvider: serviceConnections.monitoringProvider || (category === 'CREDIT_REPORT' ? 'Direct Bureau Report Upload' : undefined),
     };
+    const uploadedAt = new Date().toISOString();
+    if (bureauHint) {
+      const bKey = bureauHint.toLowerCase() as 'equifax' | 'experian' | 'transunion';
+      creditProfile.bureauSources![bKey] = { fileName, uploadedAt };
+    } else {
+      for (const bKey of ['equifax', 'experian', 'transunion'] as const) {
+        if (report.scores[bKey]) {
+          creditProfile.bureauSources![bKey] = { fileName, uploadedAt };
+        }
+      }
+    }
 
     if (report.personalInfoOnReport) {
       if (report.personalInfoOnReport.fullName && (!identity.firstName || !identity.lastName)) {
@@ -1173,6 +1214,7 @@ export async function extractDocumentAutoFill(
     mimeType: decoded.mimeType,
     sizeBytes: decoded.sizeBytes,
     category,
+    ...(bureauHint ? { bureauHint } : {}),
     uploadedAt: new Date().toISOString(),
     extractionMethod: extracted.extractionMethod,
     detectedFieldsCount: extracted.detectedFields.length,
@@ -1202,6 +1244,7 @@ export function mergeDocumentAutoFills(results: FileExtractionResult[]): {
       negativeItems: [],
       debtAccounts: [],
       inquiries: [],
+      bureauSources: {},
     },
     serviceConnections: {},
     detectedFields: [],
@@ -1213,7 +1256,7 @@ export function mergeDocumentAutoFills(results: FileExtractionResult[]): {
   };
 
   const negSeen = new Set<string>();
-  const debtSeen = new Set<string>();
+  const debtByKey = new Map<string, DebtAccount>();
   const inqSeen = new Set<string>();
   const reportChunks: string[] = [];
 
@@ -1236,6 +1279,14 @@ export function mergeDocumentAutoFills(results: FileExtractionResult[]): {
     if (s?.experian && !merged.creditProfile.scores!.experian) merged.creditProfile.scores!.experian = s.experian;
     if (s?.transunion && !merged.creditProfile.scores!.transunion) merged.creditProfile.scores!.transunion = s.transunion;
 
+    if (e.creditProfile.bureauSources) {
+      for (const bKey of ['equifax', 'experian', 'transunion'] as const) {
+        if (e.creditProfile.bureauSources[bKey] && !merged.creditProfile.bureauSources![bKey]) {
+          merged.creditProfile.bureauSources![bKey] = e.creditProfile.bureauSources[bKey];
+        }
+      }
+    }
+
     for (const item of e.creditProfile.negativeItems || []) {
       const key = `${item.type}:${item.creditor.toLowerCase()}:${item.bureau.toLowerCase()}`;
       if (!negSeen.has(key)) {
@@ -1244,10 +1295,27 @@ export function mergeDocumentAutoFills(results: FileExtractionResult[]): {
       }
     }
     for (const debt of e.creditProfile.debtAccounts || []) {
-      const key = `${debt.creditor.toLowerCase()}:${(debt.accountNumber || debt.type).toLowerCase()}:${debt.balance}`;
-      if (!debtSeen.has(key)) {
-        debtSeen.add(key);
-        merged.creditProfile.debtAccounts!.push(debt);
+      const key = `${debt.creditor.toLowerCase()}:${(debt.accountNumber || debt.type).toLowerCase()}`;
+      const existing = debtByKey.get(key);
+      if (!existing) {
+        const clone = { ...debt };
+        debtByKey.set(key, clone);
+        merged.creditProfile.debtAccounts!.push(clone);
+      } else {
+        if (!existing.creditLimit && debt.creditLimit) existing.creditLimit = debt.creditLimit;
+        if (debt.creditLimit && (!existing.creditLimit || debt.creditLimit > existing.creditLimit)) existing.creditLimit = debt.creditLimit;
+        if (!existing.dateOpened && debt.dateOpened) existing.dateOpened = debt.dateOpened;
+        if (debt.bureau && existing.bureau !== debt.bureau) {
+          const mergedB = new Set(
+            `${existing.bureau || ''}, ${debt.bureau}`
+              .split(/[,&]+/)
+              .map((p) => p.trim())
+              .filter((p) => p && p !== 'All 3 Bureaus')
+          );
+          if (mergedB.size > 0) {
+            existing.bureau = mergedB.size >= 3 ? 'Equifax, Experian, TransUnion' : Array.from(mergedB).join(', ');
+          }
+        }
       }
     }
     for (const inq of e.creditProfile.inquiries || []) {
@@ -1257,11 +1325,11 @@ export function mergeDocumentAutoFills(results: FileExtractionResult[]): {
         merged.creditProfile.inquiries!.push(inq);
       }
     }
-    if (e.creditProfile.totalAvailableCredit && !merged.creditProfile.totalAvailableCredit) {
-      merged.creditProfile.totalAvailableCredit = e.creditProfile.totalAvailableCredit;
+    if (e.creditProfile.totalAvailableCredit) {
+      merged.creditProfile.totalAvailableCredit = Math.max(merged.creditProfile.totalAvailableCredit ?? 0, e.creditProfile.totalAvailableCredit);
     }
-    if (e.creditProfile.totalDebt && !merged.creditProfile.totalDebt) {
-      merged.creditProfile.totalDebt = e.creditProfile.totalDebt;
+    if (e.creditProfile.totalDebt) {
+      merged.creditProfile.totalDebt = Math.max(merged.creditProfile.totalDebt ?? 0, e.creditProfile.totalDebt);
     }
     if (e.creditProfile.currentUtilization !== undefined && merged.creditProfile.currentUtilization === undefined) {
       merged.creditProfile.currentUtilization = e.creditProfile.currentUtilization;
@@ -1272,14 +1340,34 @@ export function mergeDocumentAutoFills(results: FileExtractionResult[]): {
     if (e.creditProfile.numberOfInquiries !== undefined) {
       merged.creditProfile.numberOfInquiries = Math.max(merged.creditProfile.numberOfInquiries ?? 0, e.creditProfile.numberOfInquiries);
     }
-    if (e.creditProfile.personalInfoOnReport && !merged.creditProfile.personalInfoOnReport) {
-      merged.creditProfile.personalInfoOnReport = e.creditProfile.personalInfoOnReport;
+    if (e.creditProfile.personalInfoOnReport) {
+      merged.creditProfile.personalInfoOnReport = {
+        ...(merged.creditProfile.personalInfoOnReport || {}),
+        ...e.creditProfile.personalInfoOnReport,
+        previousAddresses: Array.from(
+          new Set([
+            ...(merged.creditProfile.personalInfoOnReport?.previousAddresses || []),
+            ...(e.creditProfile.personalInfoOnReport.previousAddresses || []),
+          ])
+        ),
+        employers: Array.from(
+          new Set([
+            ...(merged.creditProfile.personalInfoOnReport?.employers || []),
+            ...(e.creditProfile.personalInfoOnReport.employers || []),
+          ])
+        ),
+      };
     }
     if (e.creditProfile.reportSummary && !merged.creditProfile.reportSummary) {
       merged.creditProfile.reportSummary = e.creditProfile.reportSummary;
     }
     if (e.creditProfile.reportText) {
-      reportChunks.push(e.creditProfile.reportText);
+      const tag = res.fileRecord.bureauHint
+        ? `=== ${res.fileRecord.bureauHint.toUpperCase()} CREDIT REPORT (${res.fileRecord.fileName}) ===\n`
+        : results.length > 1
+        ? `=== ${res.fileRecord.fileName} ===\n`
+        : '';
+      reportChunks.push(`${tag}${e.creditProfile.reportText}`);
     }
 
     if (e.extractionMethod !== 'DETERMINISTIC') {
@@ -1407,9 +1495,10 @@ export function applyAutoFillToClient(
 
   if (areaSet.has('creditProfile')) {
     const cp = extraction.creditProfile;
+    const singleBureauHint = uploadedDocs.length === 1 ? uploadedDocs[0]?.bureauHint : undefined;
     let reparsed: ReturnType<typeof parseReport> | null = null;
     if (cp.reportText && cp.reportText.trim().length >= 50) {
-      reparsed = parseReport(cp.reportText);
+      reparsed = parseReport(cp.reportText, { bureauHint: singleBureauHint });
     }
 
     const syncedFields = syncParsedCreditIntoClient(
@@ -1427,11 +1516,13 @@ export function applyAutoFillToClient(
         oldestAccountAge: cp.oldestAccountAge ?? reparsed?.oldestAccountAge,
         personalInfoOnReport: cp.personalInfoOnReport ?? reparsed?.personalInfoOnReport,
         reportSummary: cp.reportSummary ?? reparsed?.reportSummary,
+        bureauSources: cp.bureauSources,
       },
       {
-        sourceLabel: uploadedDocs[0]?.fileName || 'Document Upload',
+        sourceLabel: uploadedDocs.map((d) => d.fileName).join(', ') || 'Document Upload',
         monitoringProvider: extraction.serviceConnections?.monitoringProvider,
         fillIdentityFromReport: areaSet.has('identity') || !client.address || !client.phone,
+        bureauHint: singleBureauHint,
       }
     );
     updatedFields.push(...syncedFields);

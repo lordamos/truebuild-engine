@@ -324,4 +324,88 @@ describe('documentExtractor', () => {
     assert.ok(copilotAnswer.answer.includes('$25,000'));
     assert.ok(copilotAnswer.answer.includes('Chase Sapphire Preferred'));
   });
+
+  it('merges 3 separate bureau credit reports without SmartCredit cleanly without 3x debt inflation', async () => {
+    const { extractDocumentAutoFill, applyAutoFillToClient } = await import('../server/core/documentExtractor.js');
+    const { getClientReadiness } = await import('../shared/clientReadiness.js');
+
+    const eqText = [
+      'AnnualCreditReport Personal Disclosure — Equifax',
+      'FICO Score 8: 682',
+      'Account: Chase Freedom Unlimited',
+      'Account #: 4111-XXXX-XXXX-9012',
+      'Credit Card | Status: Open | Balance: $1,000 | Credit Limit: $10,000',
+      'Account: Midland Credit Management',
+      'Status: In Collections | Balance: $800',
+      'Boilerplate footer: contact Equifax, Experian, or TransUnion to place alerts.',
+    ].join('\n');
+
+    const exText = [
+      'Experian Personal Credit Profile',
+      'Your Score: 674',
+      'Account: Chase Freedom Unlimited',
+      'Account #: 4111-XXXX-XXXX-9012',
+      'Credit Card | Status: Open | Balance: $1,000 | Credit Limit: $10,000',
+      'Account: Midland Credit Management',
+      'Status: In Collections | Balance: $950',
+      '03/01/2026 | Capital One Auto | Inquiry',
+    ].join('\n');
+
+    const tuText = [
+      'TransUnion Personal File',
+      'Credit Score: 691',
+      'Account: Chase Freedom Unlimited',
+      'Account #: 4111-XXXX-XXXX-9012',
+      'Credit Card | Status: Open | Balance: $1,000 | Credit Limit: $10,000',
+    ].join('\n');
+
+    const eqRes = await extractDocumentAutoFill(
+      { fileName: 'equifax_disclosure.txt', rawText: eqText, categoryHint: 'CREDIT_REPORT', bureauHint: 'Equifax' },
+      { useAi: false }
+    );
+    const exRes = await extractDocumentAutoFill(
+      { fileName: 'experian_report.txt', rawText: exText, categoryHint: 'CREDIT_REPORT', bureauHint: 'Experian' },
+      { useAi: false }
+    );
+    const tuRes = await extractDocumentAutoFill(
+      { fileName: 'transunion_report.txt', rawText: tuText, categoryHint: 'CREDIT_REPORT', bureauHint: 'TransUnion' },
+      { useAi: false }
+    );
+
+    assert.equal(eqRes.extracted.creditProfile.scores?.equifax, 682);
+    assert.equal(exRes.extracted.creditProfile.scores?.experian, 674);
+    assert.equal(tuRes.extracted.creditProfile.scores?.transunion, 691);
+
+    // Apply all 3 one after another sequentially without SmartCredit monitoring configured
+    const personalClient: any = makeBlankClient();
+    personalClient.companyName = '';
+    personalClient.hasCompany = false;
+    personalClient.serviceConnections = {};
+
+    for (const r of [eqRes, exRes, tuRes]) {
+      applyAutoFillToClient(personalClient, r.extracted, ['creditProfile'], [r.fileRecord]);
+    }
+
+    assert.equal(personalClient.creditProfile.currentScores.equifax, 682);
+    assert.equal(personalClient.creditProfile.currentScores.experian, 674);
+    assert.equal(personalClient.creditProfile.currentScores.transunion, 691);
+    // All 3 raw bureau sections retained instead of overwriting earlier uploads
+    assert.ok(personalClient.creditProfile.reportText.includes('682'));
+    assert.ok(personalClient.creditProfile.reportText.includes('674'));
+    assert.ok(personalClient.creditProfile.reportText.includes('691'));
+    // Card limit across all 3 reports must not inflate 3x
+    assert.equal(personalClient.creditProfile.totalAvailableCredit, 10000);
+    assert.equal(personalClient.creditProfile.currentUtilization, 10);
+    // Bureau-tagged derogatory discrepancies preserved per bureau
+    const midlandEq = personalClient.creditProfile.negativeItems.find((n: any) => n.bureau === 'Equifax' && n.creditor.includes('Midland'));
+    const midlandEx = personalClient.creditProfile.negativeItems.find((n: any) => n.bureau === 'Experian' && n.creditor.includes('Midland'));
+    assert.equal(midlandEq?.balance, 800);
+    assert.equal(midlandEx?.balance, 950);
+
+    const readiness = getClientReadiness(personalClient);
+    assert.equal(readiness.directReports, true);
+    assert.equal(readiness.uploadedBureausCount, 3);
+    assert.ok(!readiness.missing.includes('EIN'));
+    assert.ok(!readiness.missing.some((m) => m.toLowerCase().includes('monitoring')));
+  });
 });

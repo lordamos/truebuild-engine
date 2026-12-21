@@ -187,6 +187,24 @@ export interface FundabilityEvaluation {
   entityScore: number;
   blockers: string[];
   recommendations: string[];
+  personalTrack: {
+    personalScore: number;
+    utilizationPct: number;
+    allButOneZero: boolean;
+    count524: number;
+    inquiries90d: number;
+    recentChargeOffs24m: number;
+    maxPrimaryLimit: number;
+    blockers: string[];
+  };
+  businessTrack: {
+    entityScore: number;
+    bankVelocitySafe: boolean;
+    banks90dCount: number;
+    seasonedBankCount: number;
+    totalBanksLogged: number;
+    blockers: string[];
+  };
 }
 
 export function evaluateFundabilityProfile({
@@ -225,24 +243,33 @@ export function evaluateFundabilityProfile({
   );
 
   let score = 100;
+  let personalScore = 100;
   const blockers: string[] = [];
+  const personalBlockers: string[] = [];
+  const businessBlockers: string[] = [];
   const recommendations: string[] = [];
 
   if (recentChargeOffs24m > 0) {
-    score -= Math.min(35, recentChargeOffs24m * 20);
-    blockers.push(`${recentChargeOffs24m} charge-off(s) in trailing 12–24 months`);
+    const pen = Math.min(35, recentChargeOffs24m * 20);
+    score -= pen;
+    personalScore -= pen;
+    const msg = `${recentChargeOffs24m} charge-off(s) in trailing 12–24 months`;
+    blockers.push(msg);
+    personalBlockers.push(msg);
   }
 
   if (util.utilizationPct >= 29) {
     score -= 25;
-    blockers.push(
-      `Revolving utilization at ${util.utilizationPct.toFixed(1)}% (target <29%, ideally <11% or 0–2%)`
-    );
+    personalScore -= 28;
+    const msg = `Revolving utilization at ${util.utilizationPct.toFixed(1)}% (target <29%, ideally <11% or 0–2%)`;
+    blockers.push(msg);
+    personalBlockers.push(msg);
     recommendations.push(
       'Pay down revolving cards or refinance revolving balances into a fixed installment loan while keeping cards open.'
     );
   } else if (util.utilizationPct >= 11) {
     score -= 10;
+    personalScore -= 12;
     recommendations.push(
       'Trim revolving utilization below 11% (ideally 0–2%) before stacking applications.'
     );
@@ -250,6 +277,7 @@ export function evaluateFundabilityProfile({
 
   if (!allButOneZero) {
     score -= 8;
+    personalScore -= 10;
     recommendations.push(
       `Apply All-But-One (ABO): ${util.cardsWithBalanceCount} cards currently report balances > $0.`
     );
@@ -257,28 +285,34 @@ export function evaluateFundabilityProfile({
 
   if (maxPrimaryLimit < 10000) {
     score -= 8;
+    personalScore -= 10;
     recommendations.push('Build at least one primary revolving limit of $10,000+ over time.');
   }
 
   if (inquiries90d > 3) {
     score -= 15;
-    blockers.push(`${inquiries90d} hard inquiries in last 90 days (target 0, ideally ≤3)`);
+    personalScore -= 18;
+    const msg = `${inquiries90d} hard inquiries in last 90 days (target 0, ideally ≤3)`;
+    blockers.push(msg);
+    personalBlockers.push(msg);
   } else if (inquiries90d > 0) {
     score -= 5;
+    personalScore -= 6;
   }
 
   if (!velocity.underChase524) {
     score -= 12;
-    blockers.push(
-      `At ${velocity.revolving24mCount}/5 trailing 24-month personal revolving accounts (Chase 5/24 limit)`
-    );
+    personalScore -= 15;
+    const msg = `At ${velocity.revolving24mCount}/5 trailing 24-month personal revolving accounts (Chase 5/24 limit)`;
+    blockers.push(msg);
+    personalBlockers.push(msg);
   }
 
   if (!velocity.bankVelocitySafe) {
     score -= 10;
-    blockers.push(
-      `${velocity.banks90dCount} bank account(s) opened in last 90 days (limit to 1–3 to avoid ChexSystems/EWS velocity flags)`
-    );
+    const msg = `${velocity.banks90dCount} bank account(s) opened in last 90 days (limit to 1–3 to avoid ChexSystems/EWS velocity flags)`;
+    blockers.push(msg);
+    businessBlockers.push(msg);
   }
 
   if (seasonedBanks.length === 0) {
@@ -308,6 +342,24 @@ export function evaluateFundabilityProfile({
     entityScore,
     blockers,
     recommendations,
+    personalTrack: {
+      personalScore: Math.max(0, Math.min(100, personalScore)),
+      utilizationPct: Number(util.utilizationPct.toFixed(1)),
+      allButOneZero,
+      count524: velocity.revolving24mCount,
+      inquiries90d,
+      recentChargeOffs24m,
+      maxPrimaryLimit,
+      blockers: personalBlockers,
+    },
+    businessTrack: {
+      entityScore,
+      bankVelocitySafe: velocity.bankVelocitySafe,
+      banks90dCount: velocity.banks90dCount,
+      seasonedBankCount: seasonedBanks.length,
+      totalBanksLogged: enrichedBanks.length,
+      blockers: businessBlockers,
+    },
   };
 }
 
