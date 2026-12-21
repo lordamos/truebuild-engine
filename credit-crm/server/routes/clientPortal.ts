@@ -317,6 +317,7 @@ clientPortalRouter.patch('/profile', requireClientPortalAuth, (req, res) => {
 
   if (typeof body.firstName === 'string') client.firstName = body.firstName.trim();
   if (typeof body.lastName === 'string') client.lastName = body.lastName.trim();
+  if (typeof body.dateOfBirth === 'string') client.dateOfBirth = body.dateOfBirth.trim();
   if (typeof body.phone === 'string') client.phone = body.phone.trim();
   if (typeof body.address === 'string') client.address = body.address.trim();
   if (typeof body.city === 'string') client.city = body.city.trim();

@@ -23,6 +23,7 @@ import type {
   CreditReportSummaryMetrics,
   DebtAccount,
   DocumentAutoFillPayload,
+  FieldSourceAttribution,
   NegativeItem,
 } from '../types/credit';
 
@@ -50,11 +51,13 @@ export function NewClient({ navigate }: Props) {
   const [extractedPersonalInfo, setExtractedPersonalInfo] = useState<CreditReportPersonalInfo | undefined>(undefined);
   const [extractedSummary, setExtractedSummary] = useState<CreditReportSummaryMetrics | undefined>(undefined);
   const [extractedBusinessProfile, setExtractedBusinessProfile] = useState<BusinessProfile | undefined>(undefined);
+  const [extractedFieldSources, setExtractedFieldSources] = useState<Record<string, FieldSourceAttribution>>({});
   const [uploadedDocuments, setUploadedDocuments] = useState<ClientDocumentRecord[]>([]);
 
   const [form, setForm] = useState({
     firstName: '',
     lastName: '',
+    dateOfBirth: '',
     email: '',
     phone: '',
     address: '',
@@ -91,17 +94,25 @@ export function NewClient({ navigate }: Props) {
     files: ClientDocumentRecord[]
   ) => {
     const areaSet = new Set(selectedAreas);
+    const hasGovId =
+      files.some((f) => String(f.category || '').toUpperCase() === 'GOVERNMENT_ID') ||
+      extraction.category === 'GOVERNMENT_ID';
+    const dlDoc = files.find((f) => String(f.category || '').toUpperCase() === 'GOVERNMENT_ID');
+    const dlPriorityKeys = ['firstName', 'lastName', 'dateOfBirth', 'address', 'city', 'state', 'zip'] as const;
+
     setForm((prev) => {
       const next = { ...prev };
       if (areaSet.has('identity')) {
-        if (extraction.identity.firstName) next.firstName = extraction.identity.firstName;
-        if (extraction.identity.lastName) next.lastName = extraction.identity.lastName;
+        for (const key of dlPriorityKeys) {
+          const val = (extraction.identity as any)[key];
+          if (!val) continue;
+          const lockedByDl = extractedFieldSources[key]?.category === 'GOVERNMENT_ID';
+          if (hasGovId || (!lockedByDl && !(next as any)[key]) || !lockedByDl) {
+            (next as any)[key] = val;
+          }
+        }
         if (extraction.identity.email) next.email = extraction.identity.email;
         if (extraction.identity.phone) next.phone = extraction.identity.phone;
-        if (extraction.identity.address) next.address = extraction.identity.address;
-        if (extraction.identity.city) next.city = extraction.identity.city;
-        if (extraction.identity.state) next.state = extraction.identity.state;
-        if (extraction.identity.zip) next.zip = extraction.identity.zip;
       }
       if (areaSet.has('business')) {
         if (extraction.business.companyName) next.companyName = extraction.business.companyName;
@@ -123,6 +134,25 @@ export function NewClient({ navigate }: Props) {
       return next;
     });
 
+    if (areaSet.has('identity') && hasGovId && dlDoc) {
+      const nowIso = new Date().toISOString();
+      setExtractedFieldSources((prev) => {
+        const nextSources = { ...prev };
+        for (const key of dlPriorityKeys) {
+          if ((extraction.identity as any)[key]) {
+            nextSources[key] = {
+              documentId: dlDoc.id,
+              fileName: dlDoc.fileName,
+              category: 'GOVERNMENT_ID',
+              confidence: 98,
+              extractedAt: nowIso,
+            };
+          }
+        }
+        return nextSources;
+      });
+    }
+
     if (areaSet.has('business')) {
       const bp: BusinessProfile = { ...(extractedBusinessProfile || {}) };
       if (extraction.business.formationState) bp.formationState = extraction.business.formationState;
@@ -140,7 +170,7 @@ export function NewClient({ navigate }: Props) {
       }
       if (extraction.business.monthsInBusiness) bp.monthsInBusiness = extraction.business.monthsInBusiness;
       setExtractedBusinessProfile(bp);
-      if (extraction.business.companyName || extraction.business.ein || Object.keys(bp).length > 0) {
+      if (extraction.business.companyName || extraction.business.ein || extraction.business.entityType) {
         setHasCompany(true);
       }
     }
@@ -167,7 +197,7 @@ export function NewClient({ navigate }: Props) {
   };
 
   const canNext = () => {
-    if (step === 0) return form.firstName && form.lastName && form.email && form.phone;
+    if (step === 0) return Boolean(form.firstName.trim() && form.lastName.trim() && (form.email.trim() || form.phone.trim()));
     if (step === 1) return (!hasCompany || Boolean(form.companyName.trim())) && Boolean(form.plan);
     return true;
   };
@@ -189,8 +219,15 @@ export function NewClient({ navigate }: Props) {
         companyName: hasCompany ? form.companyName : '',
         ein: hasCompany ? form.ein : '',
         businessType: hasCompany ? form.businessType : '',
-        businessProfile: hasCompany ? extractedBusinessProfile : undefined,
+        businessProfile: hasCompany
+          ? {
+              ...(extractedBusinessProfile || {}),
+              ...(form.state && !extractedBusinessProfile?.formationState ? { formationState: form.state } : {}),
+              ...(form.businessType && !extractedBusinessProfile?.entityType ? { entityType: form.businessType as BusinessProfile['entityType'] } : {}),
+            }
+          : undefined,
         documents: uploadedDocuments,
+        ...(Object.keys(extractedFieldSources).length > 0 ? { fieldSources: extractedFieldSources } : {}),
         serviceConnections: {
           monitoring: { provider: monitoringProvider, apiKey: monitoringApiKey },
           mailjet: { apiKey: mailjetApiKey, secretKey: mailjetSecretKey, fromEmail: mailjetFromEmail },
@@ -207,7 +244,14 @@ export function NewClient({ navigate }: Props) {
           negativeItems: extractedNegativeItems,
           debtAccounts: extractedDebtAccounts,
           ...(extractedBureauSources ? { bureauSources: extractedBureauSources } : {}),
-          ...(extractedPersonalInfo ? { personalInfoOnReport: extractedPersonalInfo } : {}),
+          ...(extractedPersonalInfo || form.dateOfBirth
+            ? {
+                personalInfoOnReport: {
+                  ...(extractedPersonalInfo || {}),
+                  ...(form.dateOfBirth ? { dateOfBirth: form.dateOfBirth } : {}),
+                },
+              }
+            : {}),
           ...(extractedSummary ? { reportSummary: extractedSummary } : {}),
         },
       };
@@ -335,7 +379,7 @@ export function NewClient({ navigate }: Props) {
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
                     <label className={labelCls}>Legal First Name *</label>
                     <input
@@ -352,6 +396,15 @@ export function NewClient({ navigate }: Props) {
                       placeholder="Smith"
                       value={form.lastName}
                       onChange={set('lastName')}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Date of Birth (from ID)</label>
+                    <input
+                      type="date"
+                      className={inputCls}
+                      value={form.dateOfBirth}
+                      onChange={set('dateOfBirth')}
                     />
                   </div>
                 </div>
@@ -658,6 +711,7 @@ export function NewClient({ navigate }: Props) {
                     <span className="text-lux-secondary">Guarantor Principal:</span>
                     <span className="font-semibold text-white">
                       {form.firstName} {form.lastName}
+                      {form.dateOfBirth ? ` · DOB ${form.dateOfBirth}` : ''}
                     </span>
                   </div>
                   <div className="flex justify-between py-1.5 border-b border-white/[0.06]">

@@ -178,7 +178,9 @@ async function extractRawTextFromInput(input: UploadFileInput): Promise<{
   sizeBytes: number;
   mimeType: string;
   isImage: boolean;
+  isScannedPdf?: boolean;
   imageBuffer?: Buffer;
+  pdfBuffer?: Buffer;
   directJson?: Record<string, unknown>;
   warnings: string[];
 }> {
@@ -220,12 +222,21 @@ async function extractRawTextFromInput(input: UploadFileInput): Promise<{
     // Copy to a zero-offset Uint8Array so pdf-parse never reads from Node's shared 8KB Buffer slab.
     const parsed = await pdfParse(Uint8Array.from(buffer));
     const extracted = (parsed.text || '').trim();
+    const isScannedPdf = extracted.length < 40;
     if (extracted.length < 25) {
       warnings.push(
-        `PDF "${fileName}" yielded very little selectable text (${extracted.length} chars); it may be a scanned image.`
+        `PDF "${fileName}" yielded very little selectable text (${extracted.length} chars); it appears to be a scanned PDF and will use multimodal AI scan extraction when configured.`
       );
     }
-    return { text: extracted, sizeBytes, mimeType: 'application/pdf', isImage: false, warnings };
+    return {
+      text: extracted,
+      sizeBytes,
+      mimeType: 'application/pdf',
+      isImage: false,
+      isScannedPdf,
+      pdfBuffer: isScannedPdf ? buffer : undefined,
+      warnings,
+    };
   }
 
   if (
@@ -298,11 +309,18 @@ function flattenObjectForText(obj: Record<string, unknown>, prefix = ''): string
 
 function classifyDocument(text: string, fileName: string): UploadedDocumentCategory {
   const combined = `${fileName}\n${text}`.toLowerCase();
+  const lowerName = fileName.toLowerCase();
   if (/cp\s*575|147c|employer identification number|\bfein\b|\bein\b.*department of the treasury/i.test(combined)) {
     return 'IRS_EIN_LETTER';
   }
   if (/articles of organization|articles of incorporation|certificate of formation|secretary of state|operating agreement/i.test(combined)) {
     return 'BUSINESS_FORMATION';
+  }
+  if (
+    /driver.?licen[cs]e|state.?id|photo.?id|\bpassport\b|\bdl[-_\s]|[-_\s]dl\.|id[-_\s]front|id[-_\s]back/i.test(lowerName) ||
+    /driver.?licen[cs]e|commercial driver|operator.?lic|identification\s*card|\bdln\b|\baamva\b|(?:^|\n)\s*1\s+[^\n]+\n\s*2\s+/i.test(text)
+  ) {
+    return 'GOVERNMENT_ID';
   }
   if (/equifax|experian|transunion|tradeline|charge.?off|in collections|date of first delinquency|credit score|fico/i.test(combined)) {
     return 'CREDIT_REPORT';
@@ -310,7 +328,7 @@ function classifyDocument(text: string, fileName: string): UploadedDocumentCateg
   if (/beginning balance|ending balance|checking summary|total deposits|routing number|statement period/i.test(combined)) {
     return 'BANK_STATEMENT';
   }
-  if (/driver.?license|identification card|passport|\bdob\b|date of birth|\bdln\b|expires/i.test(combined)) {
+  if (/driver.?licen[cs]e|identification\s*card|\bpassport\b|\bdob\b|date\s*of\s*birth|\bdln\b|\bexpires\b|\bexp\b.*\biss\b/i.test(combined)) {
     return 'GOVERNMENT_ID';
   }
   if (/utility bill|electric service|water bill|service address|amount due/i.test(combined)) {
@@ -357,33 +375,83 @@ function isIgnoredName(val: string): boolean {
   );
 }
 
+const DL_PRESERVE_UPPER = new Set([
+  'N', 'S', 'E', 'W', 'NE', 'NW', 'SE', 'SW', 'PO', 'APT', 'STE', 'UNIT', 'II', 'III', 'IV', 'JR', 'SR',
+]);
+
+function toTitleCaseIfAllCaps(value: string): string {
+  const trimmed = value.trim().replace(/\s+/g, ' ');
+  if (!trimmed) return trimmed;
+  if (trimmed !== trimmed.toUpperCase() || !/[A-Z]/.test(trimmed)) return trimmed;
+  return trimmed
+    .split(' ')
+    .map((word, idx) => {
+      const bare = word.replace(/[^A-Z0-9]/g, '');
+      if (idx > 0 && DL_PRESERVE_UPPER.has(bare)) return word;
+      if (/^\d+[A-Z]*$/.test(bare)) return word;
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+    })
+    .join(' ');
+}
+
+function normalizeDobString(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.trim().replace(/[^\d/-]/g, '');
+  if (/^\d{8}$/.test(cleaned)) {
+    const yearFirst = cleaned.startsWith('19') || cleaned.startsWith('20');
+    const formatted = yearFirst
+      ? `${cleaned.slice(0, 4)}-${cleaned.slice(4, 6)}-${cleaned.slice(6, 8)}`
+      : `${cleaned.slice(4, 8)}-${cleaned.slice(0, 2)}-${cleaned.slice(2, 4)}`;
+    return normalizeDateIso(formatted) || formatted;
+  }
+  return normalizeDateIso(raw) || raw.trim();
+}
+
 function extractIdentityFields(text: string): DocumentAutoFillPayload['identity'] {
   const identity: DocumentAutoFillPayload['identity'] = {};
 
+  // Structured direct fields first, plus AAMVA / Driver's License LN (1) / FN (2) / DOB (3) markers
   const directFirst = matchFirst(text, [
     /(?:^|\n)\s*first[_\s]*name\s*[:=]\s*([A-Za-z][A-Za-z' -]{1,30})/i,
     /(?:^|\n)\s*firstName\s*[:=]\s*([A-Za-z][A-Za-z' -]{1,30})/i,
+    /(?:^|\n)\s*(?:2|FN|Given\s*Names?)\s*[:=]?\s+([A-Z][A-Za-z' -]{1,30})/i,
   ]);
   const directLast = matchFirst(text, [
     /(?:^|\n)\s*last[_\s]*name\s*[:=]\s*([A-Za-z][A-Za-z' -]{1,30})/i,
     /(?:^|\n)\s*lastName\s*[:=]\s*([A-Za-z][A-Za-z' -]{1,30})/i,
+    /(?:^|\n)\s*(?:1|LN|Surname|Family\s*Name)\s*[:=]?\s+([A-Z][A-Za-z' -]{1,30})/i,
   ]);
 
-  if (directFirst && !isIgnoredName(directFirst)) identity.firstName = directFirst;
-  if (directLast && !isIgnoredName(directLast)) identity.lastName = directLast;
+  if (directFirst && !isIgnoredName(directFirst)) identity.firstName = toTitleCaseIfAllCaps(directFirst);
+  if (directLast && !isIgnoredName(directLast)) identity.lastName = toTitleCaseIfAllCaps(directLast);
+
+  if (!identity.firstName || !identity.lastName) {
+    const commaMatch = text.match(/(?:^|\n)\s*(?:1\s+)?([A-Z][A-Z'-]{1,25}),\s*([A-Z][A-Z' -]{1,30})(?:\s|$|\n)/m);
+    if (commaMatch && !isIgnoredName(commaMatch[1]) && !isIgnoredName(commaMatch[2])) {
+      if (!identity.lastName) identity.lastName = toTitleCaseIfAllCaps(commaMatch[1]);
+      if (!identity.firstName) identity.firstName = toTitleCaseIfAllCaps(commaMatch[2].split(/\s+/)[0]);
+    }
+  }
 
   if (!identity.firstName || !identity.lastName) {
     const fullName = matchFirst(text, [
-      /(?:^|\n)\s*(?:Consumer Name|Guarantor Name|Applicant Name|Account Holder|Managing Member|Sole Member|Authorized Officer|Client Name|License Holder|Cardholder|Full Name|Prepared For|Name)\s*[:=]\s*([A-Z][a-zA-Z'-]+(?:\s+[A-Z]\.?)?\s+[A-Z][a-zA-Z'-]+)/m,
+      /(?:^|\n)\s*(?:Consumer Name|Guarantor Name|Applicant Name|Account Holder|Managing Member|Sole Member|Authorized Officer|Client Name|License Holder|Cardholder|Full Name|Prepared For|Name)\s*[:=]\s*([A-Za-z][A-Za-z'-]+(?:\s+[A-Za-z]\.?)?\s+[A-Za-z][A-Za-z'-]+)/i,
     ]);
     if (fullName && !isIgnoredName(fullName)) {
       const parts = fullName.split(/\s+/).filter(Boolean);
       if (parts.length >= 2) {
-        if (!identity.firstName) identity.firstName = parts[0];
-        if (!identity.lastName) identity.lastName = parts[parts.length - 1];
+        if (!identity.firstName) identity.firstName = toTitleCaseIfAllCaps(parts[0]);
+        if (!identity.lastName) identity.lastName = toTitleCaseIfAllCaps(parts[parts.length - 1]);
       }
     }
   }
+
+  const dobRaw = matchFirst(text, [
+    /(?:^|\n)\s*(?:3\s*)?(?:Date of Birth|Birth\s*Date|D\.?O\.?B\.?|DOB|dateOfBirth)\s*[:=]?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|\d{8})/i,
+    /\b(?:DOB|3\s*DOB)\s*[:=#]?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})/i,
+  ]);
+  const normalizedDob = normalizeDobString(dobRaw);
+  if (normalizedDob) identity.dateOfBirth = normalizedDob;
 
   // Emails (skip government / bureau support domains)
   const emailMatches = [...text.matchAll(/\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g)];
@@ -407,37 +475,36 @@ function extractIdentityFields(text: string): DocumentAutoFillPayload['identity'
     identity.phone = rawPhone.trim();
   }
 
-  // Address fields
+  // Address fields (including Driver's License AAMVA marker 8 / ADDR & comma-less "CITY ST ZIP")
   const labeledStreet = matchFirst(text, [
-    /(?:^|\n)\s*(?:Street Address|Physical Address|Mailing Address|Principal Address|Home Address|Residential Address|Driver License Address|Service Address|Address)\s*[:=]\s*([^\n]{5,90})/i,
+    /(?:^|\n)\s*(?:8\s+|ADDR(?:ESS)?\s*[:=]?\s*|Street Address|Physical Address|Mailing Address|Principal Address|Home Address|Residential Address|Driver License Address|Service Address|Address)\s*[:=]?\s*([^\n]{5,90})/i,
   ]);
   if (labeledStreet && !/P\.?\s*O\.?\s*Box\s*(?:740241|4500|2000)/i.test(labeledStreet)) {
-    // Handle single-line "123 Main St, Miami, FL 33131"
-    const singleLine = labeledStreet.match(/^([^,\n]+),\s*([A-Za-z .'-]+),\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)$/);
-    if (singleLine) {
-      identity.address = singleLine[1].trim();
-      identity.city = singleLine[2].trim();
+    const singleLine = labeledStreet.match(/^([^,\n]+?),?\s+([A-Za-z .'-]+?)[,\s]+([A-Z]{2})\s+(\d{5}(?:-\d{4})?)$/);
+    if (singleLine && US_STATE_CODES.has(singleLine[3].toUpperCase())) {
+      identity.address = toTitleCaseIfAllCaps(singleLine[1].trim());
+      identity.city = toTitleCaseIfAllCaps(singleLine[2].trim());
       identity.state = singleLine[3].toUpperCase();
       identity.zip = singleLine[4];
     } else {
-      identity.address = labeledStreet.trim();
+      identity.address = toTitleCaseIfAllCaps(labeledStreet.trim());
     }
   }
 
   const directCity = matchFirst(text, [/(?:^|\n)\s*city\s*[:=]\s*([A-Za-z][A-Za-z .'-]{1,40})/i]);
   const directState = matchFirst(text, [/(?:^|\n)\s*state\s*[:=]\s*([A-Za-z]{2})\b/i]);
   const directZip = matchFirst(text, [/(?:^|\n)\s*(?:zip|zipCode|zip_code|postal)\s*[:=]\s*(\d{5}(?:-\d{4})?)/i]);
-  if (directCity && !identity.city) identity.city = directCity;
+  if (directCity && !identity.city) identity.city = toTitleCaseIfAllCaps(directCity);
   if (directState && US_STATE_CODES.has(directState.toUpperCase()) && !identity.state) {
     identity.state = directState.toUpperCase();
   }
   if (directZip && !identity.zip) identity.zip = directZip;
 
-  // Match standalone "City, ST ZIP" excluding bureau PO box cities
+  // Match standalone "City, ST ZIP" or Driver's License comma-less "CITY ST ZIP" excluding bureau PO box cities
   if (!identity.city || !identity.state || !identity.zip) {
-    const cityStateZip = [...text.matchAll(/([A-Za-z][A-Za-z .'-]{1,35}),\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)/g)];
+    const cityStateZip = [...text.matchAll(/(?:^|\n)\s*([A-Za-z][A-Za-z .'-]{1,35}?)(?:,|\s)\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)\b/g)];
     for (const m of cityStateZip) {
-      const city = m[1].trim();
+      const city = toTitleCaseIfAllCaps(m[1].trim());
       const state = m[2].toUpperCase();
       const zip = m[3];
       if (!US_STATE_CODES.has(state)) continue;
@@ -451,14 +518,14 @@ function extractIdentityFields(text: string): DocumentAutoFillPayload['identity'
     }
   }
 
-  // Fallback street line immediately before City, ST ZIP
+  // Fallback street line immediately before City[,] ST ZIP
   if (!identity.address && identity.city && identity.state && identity.zip) {
     const escapedCity = identity.city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const addrMatch = text.match(
-      new RegExp(`(\\d{1,6}\\s+[A-Za-z0-9.\\-#/ ]{3,60})\\s*[\\n,]\\s*${escapedCity},\\s*${identity.state}\\s+${identity.zip}`, 'i')
+      new RegExp(`(\\d{1,6}\\s+[A-Za-z0-9.\\-#/ ]{3,60})\\s*[\\n,]\\s*${escapedCity},?\\s+${identity.state}\\s+${identity.zip}`, 'i')
     );
     if (addrMatch && !/P\.?\s*O\.?\s*Box/i.test(addrMatch[1])) {
-      identity.address = addrMatch[1].trim();
+      identity.address = toTitleCaseIfAllCaps(addrMatch[1].trim());
     }
   }
 
@@ -555,7 +622,10 @@ function extractBusinessFields(text: string): DocumentAutoFillPayload['business'
   }
 
   for (const bank of KNOWN_BANKS) {
-    if (new RegExp(`\\b${bank}\\b`, 'i').test(text) && /(checking|bank|statement|deposit|routing|account)/i.test(text)) {
+    if (
+      new RegExp(`\\b${bank}\\b`, 'i').test(text) &&
+      /(business\s+checking|commercial\s+(?:checking|bank|account)|checking\s+summary|total\s+deposits|routing\s+number|statement\s+period|beginning\s+balance|ending\s+balance)/i.test(text)
+    ) {
       business.businessBankName = bank;
       business.hasDedicatedBusinessBank = true;
       break;
@@ -598,6 +668,7 @@ function buildDetectedFields(payload: Pick<DocumentAutoFillPayload, 'identity' |
 
   push('identity', 'firstName', 'First Name', payload.identity.firstName);
   push('identity', 'lastName', 'Last Name', payload.identity.lastName);
+  push('identity', 'dateOfBirth', 'Date of Birth', payload.identity.dateOfBirth);
   push('identity', 'email', 'Email', payload.identity.email);
   push('identity', 'phone', 'Phone', payload.identity.phone);
   push('identity', 'address', 'Street Address', payload.identity.address);
@@ -677,6 +748,8 @@ function applyDirectJsonHints(
   const str = (key: string) => (typeof directJson[key] === 'string' ? (directJson[key] as string).trim() : undefined);
   if (str('firstName')) identity.firstName = identity.firstName || str('firstName');
   if (str('lastName')) identity.lastName = identity.lastName || str('lastName');
+  const directDob = str('dateOfBirth') || str('dob');
+  if (directDob) identity.dateOfBirth = identity.dateOfBirth || normalizeDobString(directDob);
   if (str('email')) identity.email = identity.email || str('email');
   if (str('phone')) identity.phone = identity.phone || str('phone');
   if (str('address')) identity.address = identity.address || str('address');
@@ -763,37 +836,89 @@ function applyDirectJsonHints(
   }
 }
 
-async function enhanceWithNvidiaIfAvailable(options: {
-  text: string;
-  mimeType: string;
-  imageBuffer?: Buffer;
-  current: DocumentAutoFillPayload;
-}): Promise<{ used: boolean; method: ClientDocumentRecord['extractionMethod']; warning?: string }> {
-  const apiKey = (process.env.NVIDIA_API_KEY || '').trim();
-  if (!apiKey || isPlaceholderValue(apiKey)) {
-    if (options.imageBuffer) {
-      return {
-        used: false,
-        method: 'DETERMINISTIC',
-        warning: 'Image OCR requires NVIDIA_API_KEY on the server. Upload a text PDF, CSV, HTML, DOCX, or TXT file instead.',
-      };
-    }
-    return { used: false, method: 'DETERMINISTIC' };
+export type AiVisionProviderId = 'ANTHROPIC' | 'OPENAI' | 'GEMINI' | 'NVIDIA';
+
+export function resolveConfiguredAiProviders(): Array<{
+  provider: AiVisionProviderId;
+  apiKey: string;
+  textModel: string;
+  visionModel: string;
+  supportsPdfBinary: boolean;
+}> {
+  const providers: Array<{
+    provider: AiVisionProviderId;
+    apiKey: string;
+    textModel: string;
+    visionModel: string;
+    supportsPdfBinary: boolean;
+  }> = [];
+
+  const anthropicKey = (process.env.ANTHROPIC_API_KEY || '').trim();
+  if (anthropicKey && !isPlaceholderValue(anthropicKey)) {
+    const m = (process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-20250514').trim();
+    providers.push({
+      provider: 'ANTHROPIC',
+      apiKey: anthropicKey,
+      textModel: m,
+      visionModel: m,
+      supportsPdfBinary: true,
+    });
   }
 
-  // Invoke remote AI for images, sparse unstructured text (< 3 fields), OR any uploaded CREDIT_REPORT so complex tables & accounts are extracted cleanly
-  const isCreditReport = options.current.category === 'CREDIT_REPORT';
-  if (!options.imageBuffer && !isCreditReport && options.current.detectedFields.length >= 3) {
-    return { used: false, method: 'DETERMINISTIC' };
-  }
-  if (!options.imageBuffer && options.text.trim().length < 40) {
-    return { used: false, method: 'DETERMINISTIC' };
+  const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
+  if (openaiKey && !isPlaceholderValue(openaiKey)) {
+    const baseModel = (process.env.OPENAI_MODEL || 'gpt-4o').trim();
+    const visionModel = (process.env.OPENAI_VISION_MODEL || baseModel).trim();
+    providers.push({
+      provider: 'OPENAI',
+      apiKey: openaiKey,
+      textModel: baseModel,
+      visionModel,
+      supportsPdfBinary: true,
+    });
   }
 
-  const prompt = isCreditReport || options.imageBuffer
-    ? 'Extract ALL visible personal credit, tradeline, derogatory, inquiry, business, and identity fields from this document. ' +
-      'Return strict JSON with optional keys: ' +
-      'identity{firstName,lastName,email,phone,address,city,state,zip}, ' +
+  const geminiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  if (geminiKey && !isPlaceholderValue(geminiKey)) {
+    const gModel = (process.env.GEMINI_MODEL || 'gemini-2.5-pro').trim();
+    providers.push({
+      provider: 'GEMINI',
+      apiKey: geminiKey,
+      textModel: gModel,
+      visionModel: gModel,
+      supportsPdfBinary: true,
+    });
+  }
+
+  const nvidiaKey = (process.env.NVIDIA_API_KEY || '').trim();
+  if (nvidiaKey && !isPlaceholderValue(nvidiaKey)) {
+    providers.push({
+      provider: 'NVIDIA',
+      apiKey: nvidiaKey,
+      textModel: (process.env.NVIDIA_TEXT_MODEL || 'meta/llama-3.3-70b-instruct').trim(),
+      visionModel: (process.env.NVIDIA_VISION_MODEL || 'meta/llama-3.2-90b-vision-instruct').trim(),
+      supportsPdfBinary: false,
+    });
+  }
+
+  return providers;
+}
+
+function buildStrongExtractionPrompt(options: {
+  isCreditReport: boolean;
+  isGovernmentId: boolean;
+  hasBinary: boolean;
+}): string {
+  const idRules =
+    'For U.S. Driver Licenses / State IDs / Passports, read AAMVA fields carefully (1/LN = Last Name, 2/FN = First Name — strip middle names unless part of legal first name, 3/DOB = Date of Birth formatted YYYY-MM-DD, 8/ADDR = street address line + City + 2-letter State + 5-digit ZIP), normalize ALL-CAPS text to clean Title Case while keeping 2-letter US state uppercase, and do NOT invent an email or phone if none is printed on the card. ';
+  if (options.isCreditReport || options.hasBinary || options.isGovernmentId) {
+    return (
+      'You are an ultra-accurate document OCR and structured financial data extractor. ' +
+      idRules +
+      'Extract ALL visible identity, credit report, tradeline, derogatory, inquiry, and business fields from this document. ' +
+      'Return strictly valid JSON (no markdown commentary) with optional keys: ' +
+      'documentCategory (one of: GOVERNMENT_ID, CREDIT_REPORT, IRS_EIN_LETTER, BUSINESS_FORMATION, BANK_STATEMENT, UTILITY_OR_ADDRESS, OTHER), ' +
+      'identity{firstName,lastName,dateOfBirth,email,phone,address,city,state,zip}, ' +
       'personalInfoOnReport{fullName,dateOfBirth,ssnLast4,currentAddress,previousAddresses,employers}, ' +
       'business{companyName,ein,entityType,formationState,formationYear,currentNaicsCode,websiteUrl,businessBankName}, ' +
       'scores{equifax,experian,transunion}, monitoringProvider, ' +
@@ -803,81 +928,333 @@ async function enhanceWithNvidiaIfAvailable(options: {
       'inquiries[{creditor,bureau,date}], summary. ' +
       'Valid debtAccounts.type values: CREDIT_CARD,PERSONAL_LOAN,AUTO,STUDENT,MEDICAL,MORTGAGE,OTHER. ' +
       'Valid negativeItems.type values: LATE_PAYMENT,COLLECTION,CHARGE_OFF,INQUIRY,BANKRUPTCY,JUDGMENT. Never invent placeholders or full 9-digit SSNs.'
-    : 'Extract only explicitly visible client, business EIN/entity, monitoring provider, and credit score fields from this document. ' +
-      'Return strict JSON with optional keys: identity{firstName,lastName,email,phone,address,city,state,zip}, ' +
-      'business{companyName,ein,entityType,formationState,formationYear,currentNaicsCode,websiteUrl,businessBankName}, ' +
-      'scores{equifax,experian,transunion}, monitoringProvider, summary. Never invent placeholders like XX-XXXXXXX.';
+    );
+  }
+  return (
+    'Extract only explicitly visible client identity, business EIN/entity, monitoring provider, and credit score fields from this document. ' +
+    'Return strictly valid JSON with optional keys: ' +
+    'documentCategory, identity{firstName,lastName,dateOfBirth,email,phone,address,city,state,zip}, ' +
+    'business{companyName,ein,entityType,formationState,formationYear,currentNaicsCode,websiteUrl,businessBankName}, ' +
+    'scores{equifax,experian,transunion}, monitoringProvider, summary. Never invent placeholders like XX-XXXXXXX.'
+  );
+}
 
-  try {
-    const model = options.imageBuffer
-      ? 'meta/llama-3.2-90b-vision-instruct'
-      : 'meta/llama-3.1-70b-instruct';
+async function callAiProviderForDocument(params: {
+  provider: ReturnType<typeof resolveConfiguredAiProviders>[number];
+  prompt: string;
+  text: string;
+  mimeType: string;
+  imageBuffer?: Buffer;
+  pdfBuffer?: Buffer;
+}): Promise<{ rawContent: string; modelUsed: string }> {
+  const { provider, prompt, text, mimeType, imageBuffer, pdfBuffer } = params;
+  const redactedSource = redactSensitiveText(text).redacted;
+  const clippedText = redactedSource.slice(0, 28000);
+  const base64Image = imageBuffer ? imageBuffer.toString('base64') : undefined;
+  const base64Pdf = pdfBuffer ? pdfBuffer.toString('base64') : undefined;
 
-    const redactedSource = redactSensitiveText(options.text).redacted;
-    const content = options.imageBuffer
-      ? [
-          { type: 'text', text: prompt },
-          {
-            type: 'image_url',
-            image_url: { url: `data:${options.mimeType};base64,${options.imageBuffer.toString('base64')}` },
-          },
-        ]
-      : `${prompt}\n\nDOCUMENT TEXT:\n${redactedSource.slice(0, 12000)}`;
+  if (provider.provider === 'ANTHROPIC') {
+    const contentBlocks: any[] = [];
+    if (base64Image) {
+      contentBlocks.push({
+        type: 'image',
+        source: {
+          type: 'base64',
+          media_type: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
+          data: base64Image,
+        },
+      });
+    } else if (base64Pdf) {
+      contentBlocks.push({
+        type: 'document',
+        source: {
+          type: 'base64',
+          media_type: 'application/pdf',
+          data: base64Pdf,
+        },
+      });
+    }
+    contentBlocks.push({
+      type: 'text',
+      text: clippedText ? `${prompt}\n\nDOCUMENT TEXT:\n${clippedText}` : prompt,
+    });
 
+    const model = base64Image || base64Pdf ? provider.visionModel : provider.textModel;
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': provider.apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 4096,
+        temperature: 0.1,
+        messages: [{ role: 'user', content: contentBlocks }],
+      }),
+      signal: AbortSignal.timeout(35000),
+    });
+    if (!res.ok) throw new Error(`Anthropic HTTP ${res.status}`);
+    const json = (await res.json()) as any;
+    const rawContent = Array.isArray(json?.content)
+      ? json.content.map((c: any) => (typeof c?.text === 'string' ? c.text : '')).join('\n')
+      : '';
+    return { rawContent, modelUsed: model };
+  }
+
+  if (provider.provider === 'OPENAI') {
+    const contentBlocks: any[] = [
+      {
+        type: 'input_text',
+        text: clippedText ? `${prompt}\n\nDOCUMENT TEXT:\n${clippedText}` : prompt,
+      },
+    ];
+    if (base64Image) {
+      contentBlocks.push({
+        type: 'input_image',
+        image_url: `data:${mimeType};base64,${base64Image}`,
+        detail: 'high',
+      });
+    } else if (base64Pdf) {
+      contentBlocks.push({
+        type: 'input_file',
+        filename: 'scanned-document.pdf',
+        file_data: `data:application/pdf;base64,${base64Pdf}`,
+      });
+    }
+
+    const model = base64Image || base64Pdf ? provider.visionModel : provider.textModel;
+    const res = await fetch('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${provider.apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        input: [{ role: 'user', content: contentBlocks }],
+        temperature: 0.1,
+        max_output_tokens: 4096,
+        store: false,
+      }),
+      signal: AbortSignal.timeout(35000),
+    });
+    if (!res.ok) throw new Error(`OpenAI HTTP ${res.status}`);
+    const json = (await res.json()) as any;
+    const rawContent =
+      (typeof json?.output_text === 'string' && json.output_text) ||
+      (Array.isArray(json?.output)
+        ? json.output
+            .flatMap((o: any) => (Array.isArray(o?.content) ? o.content : []))
+            .map((c: any) => (typeof c?.text === 'string' ? c.text : ''))
+            .join('\n')
+        : '');
+    return { rawContent, modelUsed: model };
+  }
+
+  if (provider.provider === 'GEMINI') {
+    const candidateModels = Array.from(new Set([provider.visionModel, 'gemini-2.5-flash']));
+    let lastErr: any;
+    for (const model of candidateModels) {
+      const parts: any[] = [
+        { text: clippedText ? `${prompt}\n\nDOCUMENT TEXT:\n${clippedText}` : prompt },
+      ];
+      if (base64Image) {
+        parts.push({ inline_data: { mime_type: mimeType, data: base64Image } });
+      } else if (base64Pdf) {
+        parts.push({ inline_data: { mime_type: 'application/pdf', data: base64Pdf } });
+      }
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(provider.apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts }],
+            generationConfig: {
+              temperature: 0.1,
+              maxOutputTokens: 4096,
+              responseMimeType: 'application/json',
+            },
+          }),
+          signal: AbortSignal.timeout(35000),
+        }
+      );
+      if (res.ok) {
+        const json = (await res.json()) as any;
+        const rawContent =
+          json?.candidates?.[0]?.content?.parts
+            ?.map((p: any) => (typeof p?.text === 'string' ? p.text : ''))
+            .join('\n') || '';
+        return { rawContent, modelUsed: model };
+      }
+      lastErr = new Error(`Gemini HTTP ${res.status}`);
+    }
+    throw lastErr || new Error('Gemini request failed');
+  }
+
+  // NVIDIA NIM fallback (text + image URLs; not raw PDF binary)
+  if (base64Pdf && !base64Image) {
+    throw new Error('NVIDIA NIM endpoint does not support raw scanned PDF binary uploads directly.');
+  }
+
+  const candidateModels = base64Image
+    ? Array.from(new Set([provider.visionModel, 'nvidia/llama-3.2-90b-vision-instruct']))
+    : Array.from(new Set([provider.textModel, 'meta/llama-3.1-70b-instruct']));
+  const content = base64Image
+    ? [
+        { type: 'text', text: prompt },
+        {
+          type: 'image_url',
+          image_url: { url: `data:${mimeType};base64,${base64Image}` },
+        },
+      ]
+    : `${prompt}\n\nDOCUMENT TEXT:\n${clippedText}`;
+
+  let lastErr: any;
+  for (const model of candidateModels) {
     const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: `Bearer ${provider.apiKey}`,
       },
       body: JSON.stringify({
         model,
         messages: [{ role: 'user', content }],
         temperature: 0.1,
-        max_tokens: 1800,
+        max_tokens: 4096,
       }),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(25000),
     });
+    if (res.ok) {
+      const json = (await res.json()) as any;
+      const rawContent: string = json?.choices?.[0]?.message?.content || '';
+      return { rawContent, modelUsed: model };
+    }
+    lastErr = new Error(`NVIDIA HTTP ${res.status}`);
+  }
+  throw lastErr || new Error('NVIDIA request failed');
+}
 
-    if (!res.ok) {
+async function enhanceWithStrongAiIfAvailable(options: {
+  text: string;
+  mimeType: string;
+  imageBuffer?: Buffer;
+  pdfBuffer?: Buffer;
+  current: DocumentAutoFillPayload;
+}): Promise<{ used: boolean; method: ClientDocumentRecord['extractionMethod']; modelUsed?: string; warning?: string }> {
+  const providers = resolveConfiguredAiProviders();
+  const hasBinary = Boolean(options.imageBuffer || options.pdfBuffer);
+
+  if (providers.length === 0) {
+    if (hasBinary) {
       return {
         used: false,
         method: 'DETERMINISTIC',
-        warning: `AI document assist returned HTTP ${res.status}; using deterministic extraction only.`,
+        warning:
+          'Scanned image/PDF OCR requires ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or NVIDIA_API_KEY on the server. Upload a searchable text PDF/CSV/HTML or configure a vision key.',
       };
     }
+    return { used: false, method: 'DETERMINISTIC' };
+  }
 
-    const json = (await res.json()) as any;
-    const rawContent: string = json?.choices?.[0]?.message?.content || '';
-    const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) {
-      return { used: false, method: 'DETERMINISTIC' };
+  const isCreditReport = options.current.category === 'CREDIT_REPORT';
+  const isGovernmentId = options.current.category === 'GOVERNMENT_ID';
+  if (!hasBinary && !isCreditReport && !isGovernmentId && options.current.detectedFields.length >= 3) {
+    return { used: false, method: 'DETERMINISTIC' };
+  }
+  if (!hasBinary && options.text.trim().length < 40) {
+    return { used: false, method: 'DETERMINISTIC' };
+  }
+
+  const prompt = buildStrongExtractionPrompt({ isCreditReport, isGovernmentId, hasBinary });
+  const candidateProviders = options.pdfBuffer && !options.imageBuffer
+    ? providers.filter((p) => p.supportsPdfBinary)
+    : providers;
+
+  if (candidateProviders.length === 0) {
+    return {
+      used: false,
+      method: 'DETERMINISTIC',
+      warning:
+        'Scanned PDF OCR requires ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY (current key does not parse PDF binaries directly; upload PNG/JPG scan or configure OpenAI/Anthropic/Gemini).',
+    };
+  }
+
+  let parsed: any = null;
+  let usedModel = '';
+  const failureNotes: string[] = [];
+
+  for (const prov of candidateProviders) {
+    try {
+      const result = await callAiProviderForDocument({
+        provider: prov,
+        prompt,
+        text: options.text,
+        mimeType: options.mimeType,
+        imageBuffer: options.imageBuffer,
+        pdfBuffer: options.pdfBuffer,
+      });
+      const cleanedRaw = result.rawContent.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+      const jsonMatch = cleanedRaw.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        failureNotes.push(`${prov.provider} returned non-JSON output`);
+        continue;
+      }
+      parsed = JSON.parse(jsonMatch[0]);
+      usedModel = `${prov.provider}:${result.modelUsed}`;
+      break;
+    } catch (err: any) {
+      failureNotes.push(`${prov.provider} (${err?.message || 'failed'})`);
     }
-    const parsed = JSON.parse(jsonMatch[0]);
+  }
 
+  if (!parsed) {
+    return {
+      used: false,
+      method: 'DETERMINISTIC',
+      warning: `AI extraction unavailable (${failureNotes.join('; ')}); deterministic parser used.`,
+    };
+  }
+
+  try {
+    const detectedAiCategory = normalizeDocumentCategoryHint(parsed.documentCategory);
+    if (detectedAiCategory && (options.current.category === 'OTHER' || detectedAiCategory === 'GOVERNMENT_ID')) {
+      options.current.category = detectedAiCategory;
+    }
+
+    const preferAiOverRegex = hasBinary || options.current.category === 'GOVERNMENT_ID';
     const id = parsed.identity || {};
-    if (typeof id.firstName === 'string' && !options.current.identity.firstName && !isIgnoredName(id.firstName)) {
-      options.current.identity.firstName = id.firstName.trim();
+
+    if (typeof id.firstName === 'string' && !isIgnoredName(id.firstName) && (preferAiOverRegex || !options.current.identity.firstName)) {
+      options.current.identity.firstName = toTitleCaseIfAllCaps(id.firstName.trim());
     }
-    if (typeof id.lastName === 'string' && !options.current.identity.lastName && !isIgnoredName(id.lastName)) {
-      options.current.identity.lastName = id.lastName.trim();
+    if (typeof id.lastName === 'string' && !isIgnoredName(id.lastName) && (preferAiOverRegex || !options.current.identity.lastName)) {
+      options.current.identity.lastName = toTitleCaseIfAllCaps(id.lastName.trim());
     }
-    if (typeof id.email === 'string' && !options.current.identity.email && id.email.includes('@')) {
+    const rawDob = typeof id.dateOfBirth === 'string' ? id.dateOfBirth : typeof parsed.personalInfoOnReport?.dateOfBirth === 'string' ? parsed.personalInfoOnReport.dateOfBirth : undefined;
+    const normDob = normalizeDobString(rawDob);
+    if (normDob && (preferAiOverRegex || !options.current.identity.dateOfBirth)) {
+      options.current.identity.dateOfBirth = normDob;
+    }
+    if (typeof id.email === 'string' && id.email.includes('@') && !isPlaceholderValue(id.email) && (preferAiOverRegex || !options.current.identity.email)) {
       options.current.identity.email = id.email.trim();
     }
-    if (typeof id.phone === 'string' && !options.current.identity.phone) {
+    if (typeof id.phone === 'string' && id.phone.trim() && (preferAiOverRegex || !options.current.identity.phone)) {
       options.current.identity.phone = id.phone.trim();
     }
-    if (typeof id.address === 'string' && !options.current.identity.address) {
-      options.current.identity.address = id.address.trim();
+    if (typeof id.address === 'string' && id.address.trim() && (preferAiOverRegex || !options.current.identity.address)) {
+      options.current.identity.address = toTitleCaseIfAllCaps(id.address.trim());
     }
-    if (typeof id.city === 'string' && !options.current.identity.city) {
-      options.current.identity.city = id.city.trim();
+    if (typeof id.city === 'string' && id.city.trim() && (preferAiOverRegex || !options.current.identity.city)) {
+      options.current.identity.city = toTitleCaseIfAllCaps(id.city.trim());
     }
-    if (typeof id.state === 'string' && US_STATE_CODES.has(id.state.trim().toUpperCase()) && !options.current.identity.state) {
+    if (typeof id.state === 'string' && US_STATE_CODES.has(id.state.trim().toUpperCase()) && (preferAiOverRegex || !options.current.identity.state)) {
       options.current.identity.state = id.state.trim().toUpperCase();
     }
-    if (typeof id.zip === 'string' && /^\d{5}(-\d{4})?$/.test(id.zip.trim()) && !options.current.identity.zip) {
+    if (typeof id.zip === 'string' && /^\d{5}(-\d{4})?$/.test(id.zip.trim()) && (preferAiOverRegex || !options.current.identity.zip)) {
       options.current.identity.zip = id.zip.trim();
     }
 
@@ -914,8 +1291,8 @@ async function enhanceWithNvidiaIfAvailable(options: {
       const last4Match = typeof pi.ssnLast4 === 'string' ? pi.ssnLast4.match(/(\d{4})$/)?.[1] : undefined;
       options.current.creditProfile.personalInfoOnReport = {
         ...curPi,
-        fullName: curPi.fullName || (typeof pi.fullName === 'string' && !isIgnoredName(pi.fullName) ? pi.fullName.trim() : undefined),
-        dateOfBirth: curPi.dateOfBirth || (typeof pi.dateOfBirth === 'string' ? pi.dateOfBirth.trim() : undefined),
+        fullName: curPi.fullName || (typeof pi.fullName === 'string' && !isIgnoredName(pi.fullName) ? toTitleCaseIfAllCaps(pi.fullName.trim()) : undefined),
+        dateOfBirth: curPi.dateOfBirth || normalizeDobString(typeof pi.dateOfBirth === 'string' ? pi.dateOfBirth : undefined),
         ssnLast4: curPi.ssnLast4 || last4Match,
         currentAddress: curPi.currentAddress || (typeof pi.currentAddress === 'string' ? pi.currentAddress.trim() : undefined),
         previousAddresses: curPi.previousAddresses?.length ? curPi.previousAddresses : Array.isArray(pi.previousAddresses) ? pi.previousAddresses.map(String) : undefined,
@@ -1029,13 +1406,14 @@ async function enhanceWithNvidiaIfAvailable(options: {
 
     return {
       used: true,
-      method: options.imageBuffer ? 'AI_VISION' : 'DETERMINISTIC+AI',
+      method: hasBinary ? 'AI_VISION' : 'DETERMINISTIC+AI',
+      modelUsed: usedModel,
     };
   } catch (err: any) {
     return {
       used: false,
       method: 'DETERMINISTIC',
-      warning: `AI extraction unavailable (${err?.message || 'timeout'}); deterministic parser used.`,
+      warning: `AI extraction unavailable (${err?.message || 'parse error'}); deterministic parser used.`,
     };
   }
 }
@@ -1153,6 +1531,9 @@ export async function extractDocumentAutoFill(
           if (!identity.lastName && !isIgnoredName(parts[parts.length - 1])) identity.lastName = parts[parts.length - 1];
         }
       }
+      if (report.personalInfoOnReport.dateOfBirth && !identity.dateOfBirth) {
+        identity.dateOfBirth = normalizeDobString(report.personalInfoOnReport.dateOfBirth);
+      }
       if (report.personalInfoOnReport.phone && !identity.phone) identity.phone = report.personalInfoOnReport.phone;
       if (report.personalInfoOnReport.currentAddress && !identity.address) {
         const single = report.personalInfoOnReport.currentAddress.match(/^([^,\n]+),\s*([A-Za-z .'-]+),\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)$/);
@@ -1192,28 +1573,32 @@ export async function extractDocumentAutoFill(
   extracted.detectedFields = buildDetectedFields(extracted);
 
   if (options.useAi !== false) {
-    const aiResult = await enhanceWithNvidiaIfAvailable({
+    const aiResult = await enhanceWithStrongAiIfAvailable({
       text,
       mimeType: decoded.mimeType,
       imageBuffer: decoded.imageBuffer,
+      pdfBuffer: decoded.pdfBuffer,
       current: extracted,
     });
     if (aiResult.used) {
       extracted.extractionMethod = aiResult.method;
       extracted.detectedFields = buildDetectedFields(extracted);
-      extracted.parseNotes.push(`AI assist enriched fields via ${aiResult.method}.`);
+      extracted.parseNotes.push(
+        `AI assist enriched fields via ${aiResult.method}${aiResult.modelUsed ? ` (${aiResult.modelUsed})` : ''}.`
+      );
     }
     if (aiResult.warning) {
       extracted.warnings.push(aiResult.warning);
     }
   }
 
+  const finalCategory = extracted.category;
   const fileRecord: ClientDocumentRecord = {
     id: uuidv4(),
     fileName,
     mimeType: decoded.mimeType,
     sizeBytes: decoded.sizeBytes,
-    category,
+    category: finalCategory,
     ...(bureauHint ? { bureauHint } : {}),
     uploadedAt: new Date().toISOString(),
     extractionMethod: extracted.extractionMethod,
@@ -1221,8 +1606,8 @@ export async function extractDocumentAutoFill(
     appliedAreas: [],
     summary:
       extracted.detectedFields.length > 0
-        ? `Detected ${extracted.detectedFields.length} field(s) across ${category.replace(/_/g, ' ').toLowerCase()}`
-        : `Parsed ${decoded.sizeBytes} bytes (${category.replace(/_/g, ' ').toLowerCase()})`,
+        ? `Detected ${extracted.detectedFields.length} field(s) across ${finalCategory.replace(/_/g, ' ').toLowerCase()}`
+        : `Parsed ${decoded.sizeBytes} bytes (${finalCategory.replace(/_/g, ' ').toLowerCase()})`,
     extractedTextPreview: (extracted.extractedText || '').slice(0, 400),
   };
 
@@ -1260,11 +1645,35 @@ export function mergeDocumentAutoFills(results: FileExtractionResult[]): {
   const inqSeen = new Set<string>();
   const reportChunks: string[] = [];
 
+  const govIdResults = results.filter(
+    (r) => String(r.extracted.category || r.fileRecord.category || '').toUpperCase() === 'GOVERNMENT_ID'
+  );
+  const nonGovResults = results.filter(
+    (r) => String(r.extracted.category || r.fileRecord.category || '').toUpperCase() !== 'GOVERNMENT_ID'
+  );
+  const identityOrdered = [...govIdResults, ...nonGovResults];
+  const dlLockedKeys = new Set<string>();
+
+  for (const res of identityOrdered) {
+    const isGovId = String(res.extracted.category || res.fileRecord.category || '').toUpperCase() === 'GOVERNMENT_ID';
+    for (const [k, v] of Object.entries(res.extracted.identity)) {
+      if (!v) continue;
+      if (isGovId) {
+        (merged.identity as any)[k] = v;
+        dlLockedKeys.add(k);
+      } else if (!dlLockedKeys.has(k) && !(merged.identity as any)[k]) {
+        (merged.identity as any)[k] = v;
+      }
+    }
+  }
+  if (govIdResults.length > 0) {
+    merged.parseNotes.push(
+      `Driver's License / ID prioritized FIRST for client name, date of birth, and verified residential address (${govIdResults.map((g) => g.fileRecord.fileName).join(', ')}).`
+    );
+  }
+
   for (const res of results) {
     const e = res.extracted;
-    for (const [k, v] of Object.entries(e.identity)) {
-      if (v && !(merged.identity as any)[k]) (merged.identity as any)[k] = v;
-    }
     for (const [k, v] of Object.entries(e.business)) {
       if (v !== undefined && v !== '' && (merged.business as any)[k] === undefined) {
         (merged.business as any)[k] = v;
@@ -1380,6 +1789,40 @@ export function mergeDocumentAutoFills(results: FileExtractionResult[]): {
   if (reportChunks.length > 0) {
     merged.creditProfile.reportText = reportChunks.join('\n\n---\n\n');
   }
+  // Ensure Driver's License identity stays authoritative inside personalInfoOnReport while archiving conflicting older report addresses
+  if (govIdResults.length > 0) {
+    const dlName = [merged.identity.firstName, merged.identity.lastName].filter(Boolean).join(' ').trim();
+    const dlAddress = [
+      merged.identity.address,
+      [merged.identity.city, merged.identity.state].filter(Boolean).join(', '),
+      merged.identity.zip,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const formattedDlAddr =
+      merged.identity.address && merged.identity.city && merged.identity.state && merged.identity.zip
+        ? `${merged.identity.address}, ${merged.identity.city}, ${merged.identity.state} ${merged.identity.zip}`
+        : dlAddress;
+    const prevPi = merged.creditProfile.personalInfoOnReport || {};
+    const olderAddresses = [...(prevPi.previousAddresses || [])];
+    if (
+      formattedDlAddr &&
+      prevPi.currentAddress &&
+      prevPi.currentAddress.toLowerCase() !== formattedDlAddr.toLowerCase() &&
+      !olderAddresses.some((a) => a.toLowerCase() === prevPi.currentAddress!.toLowerCase())
+    ) {
+      olderAddresses.unshift(prevPi.currentAddress);
+    }
+    merged.creditProfile.personalInfoOnReport = {
+      ...prevPi,
+      ...(dlName ? { fullName: dlName } : {}),
+      ...(merged.identity.dateOfBirth ? { dateOfBirth: merged.identity.dateOfBirth } : {}),
+      ...(formattedDlAddr ? { currentAddress: formattedDlAddr } : {}),
+      ...(olderAddresses.length > 0 ? { previousAddresses: Array.from(new Set(olderAddresses)) } : {}),
+    };
+  }
   merged.extractedText = results
     .map((r) => `[${r.fileRecord.fileName}]\n${r.extracted.extractedText}`)
     .join('\n\n')
@@ -1392,6 +1835,16 @@ export function mergeDocumentAutoFills(results: FileExtractionResult[]): {
   };
 }
 
+const DL_PRIORITY_IDENTITY_KEYS = new Set<keyof DocumentAutoFillPayload['identity']>([
+  'firstName',
+  'lastName',
+  'dateOfBirth',
+  'address',
+  'city',
+  'state',
+  'zip',
+]);
+
 /**
  * Applies approved extracted document areas cleanly onto a Client dossier.
  */
@@ -1403,24 +1856,69 @@ export function applyAutoFillToClient(
 ): { client: Client; updatedFields: string[] } {
   const areaSet = new Set<AutoFillArea>(selectedAreas);
   const updatedFields: string[] = [];
+  const batchHasGovId =
+    uploadedDocs.some((d) => String(d.category || '').toUpperCase() === 'GOVERNMENT_ID') ||
+    extraction.category === 'GOVERNMENT_ID';
 
   if (areaSet.has('identity')) {
     const id = extraction.identity;
+    const prevFullAddress = [client.address, client.city && client.state ? `${client.city}, ${client.state}` : client.state, client.zip]
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+
     const assign = (key: keyof DocumentAutoFillPayload['identity']) => {
       const val = id[key];
-      if (val && val.trim()) {
-        (client as any)[key] = val.trim();
-        updatedFields.push(key);
+      if (!val || !val.trim()) return;
+      const trimmed = val.trim();
+      const isDlPriorityField = DL_PRIORITY_IDENTITY_KEYS.has(key);
+      const alreadyVerifiedByDl = client.fieldSources?.[key]?.category === 'GOVERNMENT_ID';
+      if (!batchHasGovId && isDlPriorityField && alreadyVerifiedByDl && (client as any)[key]) {
+        return;
       }
+      if (!batchHasGovId && !isDlPriorityField && (client as any)[key]) {
+        (client as any)[key] = trimmed;
+        updatedFields.push(key);
+        return;
+      }
+      (client as any)[key] = trimmed;
+      updatedFields.push(key);
     };
     assign('firstName');
     assign('lastName');
+    assign('dateOfBirth');
     assign('email');
     assign('phone');
     assign('address');
     assign('city');
     assign('state');
     assign('zip');
+
+    if (batchHasGovId) {
+      const cpPi = client.creditProfile?.personalInfoOnReport || {};
+      const nextFormattedAddr =
+        client.address && client.city && client.state && client.zip
+          ? `${client.address}, ${client.city}, ${client.state} ${client.zip}`
+          : [client.address, client.city, client.state, client.zip].filter(Boolean).join(' ').trim();
+      const archivedAddresses = [...(cpPi.previousAddresses || [])];
+      if (
+        prevFullAddress &&
+        nextFormattedAddr &&
+        prevFullAddress.toLowerCase() !== nextFormattedAddr.toLowerCase() &&
+        !archivedAddresses.some((a) => a.toLowerCase() === prevFullAddress.toLowerCase())
+      ) {
+        archivedAddresses.unshift(prevFullAddress);
+      }
+      const fullName = [client.firstName, client.lastName].filter(Boolean).join(' ').trim();
+      client.creditProfile = client.creditProfile || ({ currentScores: {}, targetScore: 750, reportText: '', negativeItems: [], debtAccounts: [] } as any);
+      client.creditProfile.personalInfoOnReport = {
+        ...cpPi,
+        ...(fullName ? { fullName } : {}),
+        ...(client.dateOfBirth ? { dateOfBirth: client.dateOfBirth } : {}),
+        ...(nextFormattedAddr ? { currentAddress: nextFormattedAddr } : {}),
+        ...(archivedAddresses.length > 0 ? { previousAddresses: Array.from(new Set(archivedAddresses)) } : {}),
+      };
+    }
   }
 
   if (areaSet.has('business')) {
@@ -1501,6 +1999,11 @@ export function applyAutoFillToClient(
       reparsed = parseReport(cp.reportText, { bureauHint: singleBureauHint });
     }
 
+    const preSyncDlAddr =
+      client.address && client.city && client.state && client.zip
+        ? `${client.address}, ${client.city}, ${client.state} ${client.zip}`
+        : [client.address, client.city, client.state, client.zip].filter(Boolean).join(' ').trim();
+
     const syncedFields = syncParsedCreditIntoClient(
       client,
       {
@@ -1521,11 +2024,31 @@ export function applyAutoFillToClient(
       {
         sourceLabel: uploadedDocs.map((d) => d.fileName).join(', ') || 'Document Upload',
         monitoringProvider: extraction.serviceConnections?.monitoringProvider,
-        fillIdentityFromReport: areaSet.has('identity') || !client.address || !client.phone,
+        fillIdentityFromReport: !batchHasGovId && (areaSet.has('identity') || !client.address || !client.phone),
         bureauHint: singleBureauHint,
       }
     );
     updatedFields.push(...syncedFields);
+
+    if (batchHasGovId && client.creditProfile?.personalInfoOnReport) {
+      const pi = client.creditProfile.personalInfoOnReport;
+      const dlFullName = [client.firstName, client.lastName].filter(Boolean).join(' ').trim();
+      const prevAddrs = new Set<string>(pi.previousAddresses || []);
+      if (
+        preSyncDlAddr &&
+        pi.currentAddress &&
+        pi.currentAddress.trim().toLowerCase() !== preSyncDlAddr.toLowerCase()
+      ) {
+        prevAddrs.add(pi.currentAddress.trim());
+      }
+      client.creditProfile.personalInfoOnReport = {
+        ...pi,
+        ...(dlFullName ? { fullName: dlFullName } : {}),
+        ...(client.dateOfBirth ? { dateOfBirth: client.dateOfBirth } : {}),
+        ...(preSyncDlAddr ? { currentAddress: preSyncDlAddr } : {}),
+        previousAddresses: Array.from(prevAddrs),
+      };
+    }
   }
 
   if (areaSet.has('serviceConnections') && extraction.serviceConnections.monitoringProvider) {

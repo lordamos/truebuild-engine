@@ -194,8 +194,20 @@ export function DocumentAutoFillPanel({
           identity: {
             firstName: d.firstName || undefined,
             lastName: d.lastName || undefined,
+            dateOfBirth: d.dateOfBirth || undefined,
+            email: d.email || undefined,
+            phone: d.phone || undefined,
+            address: d.address || undefined,
+            city: d.city || undefined,
+            state: d.state || undefined,
+            zip: d.zip || undefined,
           },
-          business: {},
+          business: {
+            companyName: d.companyName || undefined,
+            ein: d.ein || undefined,
+            businessType: d.businessType || undefined,
+            formationState: d.formationState || undefined,
+          },
           creditProfile: {
             scores: d.scores || {},
             bureauSources: d.bureauSources || {},
@@ -207,6 +219,7 @@ export function DocumentAutoFillPanel({
             totalDebt: d.totalDebt,
             oldestAccountAge: d.oldestAccountAge,
             numberOfInquiries: d.inquiriesCount,
+            personalInfoOnReport: d.personalInfoOnReport,
             reportText: d.reportText || '',
           },
           serviceConnections: {},
@@ -219,10 +232,10 @@ export function DocumentAutoFillPanel({
         };
         setUploadedFiles((prev) => (bureauHint ? [...prev.filter((p) => p.bureauHint !== bureauHint), ...(d.files || [])] : d.files || []));
         setExtraction(intakePayload);
-        await onApplyExtraction?.(intakePayload, ['identity', 'creditProfile'], d.files || []);
+        await onApplyExtraction?.(intakePayload, ['identity', 'business', 'creditProfile'], d.files || []);
         setSuccessMsg(
           `Read ${files.length} document(s) and auto-filled ${
-            d.reportText ? `${d.reportText.length.toLocaleString()} characters of report text` : 'available intake fields'
+            d.reportText ? `${d.reportText.length.toLocaleString()} characters of report text & intake fields` : 'available intake fields'
           }.`
         );
         return;
@@ -262,9 +275,14 @@ export function DocumentAutoFillPanel({
           inqSeen.add(k);
           return true;
         });
+        const prevHasGovId = uploadedFiles.some((d) => String(d.category || '').toUpperCase() === 'GOVERNMENT_ID');
+        const nextHasGovId = incomingDocs.some((d) => String(d.category || '').toUpperCase() === 'GOVERNMENT_ID');
         combinedMerged = {
           ...extraction,
-          identity: { ...incomingMerged.identity, ...extraction.identity },
+          identity:
+            nextHasGovId && !prevHasGovId
+              ? { ...extraction.identity, ...incomingMerged.identity }
+              : { ...incomingMerged.identity, ...extraction.identity },
           business: { ...incomingMerged.business, ...extraction.business },
           serviceConnections: { ...incomingMerged.serviceConnections, ...extraction.serviceConnections },
           detectedFields: [...extraction.detectedFields, ...incomingMerged.detectedFields],
@@ -297,12 +315,24 @@ export function DocumentAutoFillPanel({
       // Enable areas that have detected data by default
       const areasWithData = new Set(combinedMerged.detectedFields.map((f) => f.area));
       if (combinedMerged.creditProfile.reportText) areasWithData.add('creditProfile');
-      setSelectedAreas({
+      const nextAreas = {
         identity: areasWithData.has('identity'),
         business: areasWithData.has('business'),
         creditProfile: areasWithData.has('creditProfile'),
         serviceConnections: areasWithData.has('serviceConnections'),
-      });
+      };
+      setSelectedAreas(nextAreas);
+
+      // In onboarding mode, immediately populate the New Client form once so user never types extracted info again
+      if (mode === 'onboarding' && onApplyExtraction) {
+        const enabledAreas = (Object.keys(nextAreas) as AutoFillArea[]).filter((a) => nextAreas[a]);
+        if (enabledAreas.length > 0) {
+          await onApplyExtraction(combinedMerged, enabledAreas, combinedDocs);
+          setSuccessMsg(
+            `Read ${combinedDocs.length} document(s) and auto-filled ${combinedMerged.detectedFields.length} field(s) directly into the client form below (review or re-apply anytime).`
+          );
+        }
+      }
     } catch (err: any) {
       setError(err?.message || 'Failed to read uploaded documents.');
     } finally {
@@ -612,9 +642,15 @@ export function DocumentAutoFillPanel({
         <div className="rounded-xl bg-surface-subtle border border-[#D4AF6A]/35 p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.08] pb-3.5">
             <div>
-              <div className="flex items-center gap-2 text-[10px] font-mono uppercase tracking-widest text-[#D4AF6A]">
+              <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono uppercase tracking-widest text-[#D4AF6A]">
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>Document Reader Results</span>
+                {(uploadedFiles.some((d) => String(d.category || '').toUpperCase() === 'GOVERNMENT_ID') ||
+                  Object.values(fieldSources).some((s) => s?.category === 'GOVERNMENT_ID')) && (
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">
+                    Driver&apos;s License Priority (First)
+                  </span>
+                )}
               </div>
               <h3 className="text-sm font-semibold text-white mt-0.5">
                 {uploadedFiles.length} document(s) read · {extraction.detectedFields.length} field(s) extracted

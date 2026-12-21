@@ -98,12 +98,33 @@ clientRouter.get('/:id', (req, res) => {
   res.json({ success: true, data: maskClient(client) });
 });
 
-// GET client by intake token (public)
+// GET client by intake token (public, pre-fills client portal / intake so fields only need to be entered once)
 clientRouter.get('/intake/:token', (req, res) => {
   const client = getClientByToken(req.params.token);
   if (!client) return res.status(404).json({ success: false, error: 'Invalid intake link' });
-  // Return limited safe fields for public intake
-  res.json({ success: true, data: { id: client.id, firstName: client.firstName, companyName: client.companyName, plan: client.plan, stage: client.stage } });
+  res.json({
+    success: true,
+    data: {
+      id: client.id,
+      firstName: client.firstName,
+      lastName: client.lastName,
+      dateOfBirth: client.dateOfBirth || client.creditProfile?.personalInfoOnReport?.dateOfBirth || '',
+      email: client.email,
+      phone: client.phone,
+      address: client.address,
+      city: client.city,
+      state: client.state,
+      zip: client.zip,
+      companyName: client.companyName,
+      hasCompany: client.hasCompany,
+      businessType: client.businessType || client.businessProfile?.entityType || '',
+      einMasked: client.ein ? `***-**-${client.ein.slice(-4)}` : 'Pending Upload',
+      businessProfile: client.businessProfile || {},
+      fieldSources: client.fieldSources || {},
+      plan: client.plan,
+      stage: client.stage,
+    },
+  });
 });
 
 // POST create new client (internal onboarding)
@@ -133,6 +154,7 @@ clientRouter.post('/', async (req, res) => {
     workspaceId: String(body.workspaceId || actor.workspaceId || DEFAULT_WORKSPACE_ID),
     firstName: body.firstName ?? '',
     lastName: body.lastName ?? '',
+    ...(typeof body.dateOfBirth === 'string' && body.dateOfBirth.trim() ? { dateOfBirth: body.dateOfBirth.trim() } : {}),
     email: body.email ?? '',
     phone: body.phone ?? '',
     address: body.address ?? '',
@@ -548,8 +570,17 @@ clientRouter.post('/intake/:token/submit', async (req, res) => {
 
   if (body.firstName) client.firstName = body.firstName;
   if (body.lastName) client.lastName = body.lastName;
+  if (body.dateOfBirth) client.dateOfBirth = String(body.dateOfBirth).trim();
   if (body.email) client.email = body.email;
   if (body.phone) client.phone = body.phone;
+  if (body.address) client.address = body.address;
+  if (body.city) client.city = body.city;
+  if (body.state) client.state = String(body.state).trim().toUpperCase().slice(0, 2);
+  if (body.zip) client.zip = body.zip;
+  if (body.companyName) {
+    client.companyName = body.companyName;
+    client.hasCompany = true;
+  }
 
   evaluateClientFundability(client);
   saveClient(client);
@@ -1371,6 +1402,18 @@ clientRouter.post('/intake/:token/extract-document', async (req, res) => {
       data: {
         firstName: merged.identity.firstName || '',
         lastName: merged.identity.lastName || '',
+        dateOfBirth: merged.identity.dateOfBirth || merged.creditProfile.personalInfoOnReport?.dateOfBirth || '',
+        email: merged.identity.email || '',
+        phone: merged.identity.phone || '',
+        address: merged.identity.address || '',
+        city: merged.identity.city || '',
+        state: merged.identity.state || '',
+        zip: merged.identity.zip || '',
+        companyName: merged.business.companyName || '',
+        ein: merged.business.ein || '',
+        businessType: merged.business.businessType || merged.business.entityType || '',
+        formationState: merged.business.formationState || '',
+        personalInfoOnReport: merged.creditProfile.personalInfoOnReport,
         reportText: merged.creditProfile.reportText || merged.extractedText,
         scores: merged.creditProfile.scores || {},
         bureauSources: merged.creditProfile.bureauSources || {},

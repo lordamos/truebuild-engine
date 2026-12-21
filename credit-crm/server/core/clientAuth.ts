@@ -385,6 +385,7 @@ export function buildClientPortalBundle(client: Client) {
       id: client.id,
       firstName: client.firstName,
       lastName: client.lastName,
+      dateOfBirth: client.dateOfBirth || client.creditProfile?.personalInfoOnReport?.dateOfBirth || '',
       email: client.email,
       phone: client.phone,
       address: client.address,

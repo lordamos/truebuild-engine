@@ -60,12 +60,41 @@ async def ai_extract(document_id, pages, redaction_reviewed=True, external_proce
         for idx, p in enumerate(pages[:25])
     ]
 
+    anthropic_key = (os.getenv("ANTHROPIC_API_KEY") or "").strip()
+    anthropic_model = (os.getenv("ANTHROPIC_MODEL") or "claude-sonnet-4-20250514").strip()
     openai_key = (os.getenv("OPENAI_API_KEY") or "").strip()
-    openai_model = (os.getenv("OPENAI_MODEL") or "gpt-4o-mini").strip()
+    openai_model = (os.getenv("OPENAI_MODEL") or "gpt-4o").strip()
+    gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+    gemini_model = (os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip()
     nvidia_key = (os.getenv("NVIDIA_API_KEY") or "").strip()
+    nvidia_model = (os.getenv("NVIDIA_TEXT_MODEL") or "meta/llama-3.3-70b-instruct").strip()
 
     raw_json_str = None
-    if openai_key and httpx is not None:
+    doc_payload = json.dumps({"document_id": doc_id, "pages": safe_pages})
+
+    if anthropic_key and httpx is not None:
+        async with httpx.AsyncClient(timeout=60) as client:
+            r = await client.post(
+                "https://api.anthropic.com/v1/messages",
+                headers={
+                    "x-api-key": anthropic_key,
+                    "anthropic-version": "2023-06-01",
+                    "content-type": "application/json",
+                },
+                json={
+                    "model": anthropic_model,
+                    "max_tokens": 5000,
+                    "temperature": 0.1,
+                    "system": PROMPT,
+                    "messages": [{"role": "user", "content": doc_payload}],
+                },
+            )
+            r.raise_for_status()
+            resp = r.json()
+            raw_json_str = "".join(
+                b.get("text", "") for b in resp.get("content", []) if isinstance(b, dict)
+            )
+    elif openai_key and httpx is not None:
         async with httpx.AsyncClient(timeout=60) as client:
             r = await client.post(
                 "https://api.openai.com/v1/responses",
@@ -73,29 +102,45 @@ async def ai_extract(document_id, pages, redaction_reviewed=True, external_proce
                 json={
                     "model": openai_model,
                     "instructions": PROMPT,
-                    "input": json.dumps({"document_id": doc_id, "pages": safe_pages}),
+                    "input": doc_payload,
                     "store": False,
                     "max_output_tokens": 5000,
                 },
             )
             r.raise_for_status()
             resp = r.json()
-            raw_json_str = "".join(
+            raw_json_str = resp.get("output_text") or "".join(
                 x.get("text", "")
                 for item in resp.get("output", [])
                 for x in item.get("content", [])
                 if x.get("type") == "output_text"
             )
+    elif gemini_key and httpx is not None:
+        async with httpx.AsyncClient(timeout=60) as client:
+            r = await client.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent?key={gemini_key}",
+                json={
+                    "contents": [{"role": "user", "parts": [{"text": f"{PROMPT}\n\n{doc_payload}"}]}],
+                    "generationConfig": {"temperature": 0.1, "maxOutputTokens": 5000, "responseMimeType": "application/json"},
+                },
+            )
+            r.raise_for_status()
+            resp = r.json()
+            raw_json_str = "".join(
+                p.get("text", "")
+                for p in (resp.get("candidates", [{}])[0].get("content", {}).get("parts", []))
+                if isinstance(p, dict)
+            )
     elif nvidia_key:
         payload = json.dumps(
             {
-                "model": "meta/llama-3.1-70b-instruct",
+                "model": nvidia_model,
                 "messages": [
                     {"role": "system", "content": PROMPT},
-                    {"role": "user", "content": json.dumps({"document_id": doc_id, "pages": safe_pages})},
+                    {"role": "user", "content": doc_payload},
                 ],
                 "temperature": 0.1,
-                "max_tokens": 2500,
+                "max_tokens": 4096,
             }
         ).encode("utf-8")
         req = urllib.request.Request(
@@ -104,7 +149,7 @@ async def ai_extract(document_id, pages, redaction_reviewed=True, external_proce
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {nvidia_key}"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=30) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             raw_json_str = data.get("choices", [{}])[0].get("message", {}).get("content", "")
 
@@ -112,7 +157,7 @@ async def ai_extract(document_id, pages, redaction_reviewed=True, external_proce
         return {
             "rows": [],
             "review_required": False,
-            "warnings": ["No OPENAI_API_KEY or NVIDIA_API_KEY configured; use deterministic credit parser or pass manual rows."],
+            "warnings": ["No ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or NVIDIA_API_KEY configured; use deterministic credit parser or pass manual rows."],
         }
 
     m = re.search(r"\{[\s\S]*\}", raw_json_str)

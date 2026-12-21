@@ -96,12 +96,17 @@ function buildFieldConfidences(
 ): Record<string, DocumentFieldConfidence> {
   const out: Record<string, DocumentFieldConfidence> = {};
   const isOcr = extracted.extractionMethod === 'AI_VISION';
-  const baseHigh = isOcr ? 82 : 95;
-  const baseMed = isOcr ? 72 : 84;
+  const isGovId = extracted.category === 'GOVERNMENT_ID';
+  const baseHigh = isGovId ? 98 : isOcr ? 86 : 95;
+  const baseMed = isGovId ? 95 : isOcr ? 76 : 84;
 
   const assign = (field: string, label: string, val: unknown, highMatch = true) => {
     if (val === undefined || val === null || String(val).trim() === '') return;
-    const confidence = highMatch ? baseHigh : baseMed;
+    const confidence = isGovId && ['firstName', 'lastName', 'dateOfBirth', 'address', 'city', 'state', 'zip'].includes(field)
+      ? 98
+      : highMatch
+      ? baseHigh
+      : baseMed;
     const tier: 'HIGH' | 'MEDIUM' | 'LOW' = confidence >= 85 ? 'HIGH' : confidence >= 65 ? 'MEDIUM' : 'LOW';
     out[field] = {
       field,
@@ -115,10 +120,11 @@ function buildFieldConfidences(
 
   assign('firstName', 'First Name', extracted.identity.firstName, true);
   assign('lastName', 'Last Name', extracted.identity.lastName, true);
+  assign('dateOfBirth', 'Date of Birth', extracted.identity.dateOfBirth, true);
   assign('email', 'Email Address', extracted.identity.email, true);
   assign('phone', 'Phone Number', extracted.identity.phone, true);
-  assign('address', 'Street Address', extracted.identity.address, false);
-  assign('city', 'City', extracted.identity.city, false);
+  assign('address', 'Street Address', extracted.identity.address, isGovId);
+  assign('city', 'City', extracted.identity.city, isGovId);
   assign('state', 'State', extracted.identity.state, true);
   assign('zip', 'ZIP Code', extracted.identity.zip, true);
 
@@ -305,9 +311,16 @@ export function applyIntelligentDocumentsToClient(
   // applyAutoFillToClient prepends newly uploaded docs at the start of client.documents
   const addedDocs = docs.slice(0, files.length);
 
-  for (let i = 0; i < addedDocs.length; i++) {
-    const docRecord: ClientDocumentRecord = addedDocs[i];
-    const src = files[i];
+  const DL_PRIORITY_FIELD_KEYS = new Set(['firstName', 'lastName', 'dateOfBirth', 'address', 'city', 'state', 'zip']);
+
+  // Record provenance with Driver's License / ID winning over non-ID docs for Name, DOB, and Address
+  const docIndices = addedDocs
+    .map((d, idx) => ({ idx, isGovId: String(d.category || '').toUpperCase() === 'GOVERNMENT_ID' }))
+    .sort((a, b) => Number(a.isGovId) - Number(b.isGovId));
+
+  for (const { idx, isGovId } of docIndices) {
+    const docRecord: ClientDocumentRecord = addedDocs[idx];
+    const src = files[idx];
     if (!docRecord.redactedTextPreview && docRecord.extractedTextPreview) {
       docRecord.redactedTextPreview = redactSensitiveText(docRecord.extractedTextPreview).redacted;
       docRecord.extractedTextPreview = docRecord.redactedTextPreview;
@@ -325,11 +338,18 @@ export function applyIntelligentDocumentsToClient(
     const confidences = src?.fieldConfidences || buildFieldConfidences(docRecord.fileName, clonedMerged);
     for (const [fieldKey, fc] of Object.entries(confidences)) {
       if (fieldKey === 'ein' && rejectedFields.length > 0) continue;
+      if (
+        !isGovId &&
+        DL_PRIORITY_FIELD_KEYS.has(fieldKey) &&
+        client.fieldSources[fieldKey]?.category === 'GOVERNMENT_ID'
+      ) {
+        continue;
+      }
       client.fieldSources[fieldKey] = {
         documentId: docRecord.id,
         fileName: docRecord.fileName,
         category: docRecord.category,
-        confidence: fc.confidence,
+        confidence: isGovId && DL_PRIORITY_FIELD_KEYS.has(fieldKey) ? Math.max(98, fc.confidence) : fc.confidence,
         extractedAt: nowIso,
       };
     }

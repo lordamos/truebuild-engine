@@ -96,6 +96,7 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
   // Profile & intake fields
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
@@ -125,6 +126,7 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
     const cl = data?.client || {};
     setFirstName(cl.firstName || '');
     setLastName(cl.lastName || '');
+    setDateOfBirth(cl.dateOfBirth || cl.personalInfoOnReport?.dateOfBirth || '');
     setEmail(cl.email || '');
     setPhone(cl.phone || '');
     setAddress(cl.address || '');
@@ -159,9 +161,9 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
         if (!isSelfService && token) {
           const r2 = await fetch(`${API}/clients/intake/${token}`);
           const j2 = await r2.json();
-          if (j2.success) {
+          if (j2.success && j2.data) {
             setPortal({ client: j2.data });
-            setFirstName(j2.data.firstName || '');
+            syncFormFieldsFromPortal({ client: j2.data });
             setTab('documents');
             return;
           }
@@ -197,7 +199,19 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ firstName, lastName, email, phone, reportText }),
+        body: JSON.stringify({
+          firstName,
+          lastName,
+          dateOfBirth,
+          email,
+          phone,
+          address,
+          city,
+          state: stateCode,
+          zip,
+          ...(hasCompany && companyName ? { companyName } : {}),
+          reportText,
+        }),
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
@@ -231,6 +245,7 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
       const payload: Record<string, unknown> = {
         firstName,
         lastName,
+        dateOfBirth,
         phone,
         address,
         city,
@@ -351,10 +366,25 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
           return;
         }
         const d = json.data || {};
-        if (d.firstName && !firstName) setFirstName(d.firstName);
-        if (d.lastName && !lastName) setLastName(d.lastName);
+        const isGovSlot = slot === 'GOVERNMENT_ID';
+        if (d.firstName && (isGovSlot || !firstName)) setFirstName(d.firstName);
+        if (d.lastName && (isGovSlot || !lastName)) setLastName(d.lastName);
+        if (d.dateOfBirth && (isGovSlot || !dateOfBirth)) setDateOfBirth(d.dateOfBirth);
+        if (d.email && !email) setEmail(d.email);
+        if (d.phone && !phone) setPhone(d.phone);
+        if (d.address && (isGovSlot || !address)) setAddress(d.address);
+        if (d.city && (isGovSlot || !city)) setCity(d.city);
+        if (d.state && (isGovSlot || !stateCode)) setStateCode(d.state);
+        if (d.zip && (isGovSlot || !zip)) setZip(d.zip);
+        if (d.companyName && !companyName) {
+          setHasCompany(true);
+          setCompanyName(d.companyName);
+        }
+        if (d.entityType) setEntityType(d.entityType);
+        if (d.formationState && !formationState) setFormationState(d.formationState);
+        if (d.ein && !einInput) setEinInput(d.ein);
         if (d.reportText) setReportText(d.reportText);
-        setPortalNotice(`Read ${files.map((f) => f.name).join(', ')} — review extracted fields below and click Submit Credit File Securely.`);
+        setPortalNotice(`Read ${files.map((f) => f.name).join(', ')} — all detected fields auto-filled into your file.`);
       }
     } catch (err: any) {
       setError(err?.message || 'Document upload failed.');
@@ -723,6 +753,14 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
             oldestAccountAge={c.oldestAccountAge}
             numberOfInquiries={c.numberOfInquiries}
             personalInfoOnReport={c.personalInfoOnReport}
+            verifiedIdentity={{
+              fullName: [c.firstName, c.lastName].filter(Boolean).join(' '),
+              dateOfBirth: c.dateOfBirth || c.personalInfoOnReport?.dateOfBirth,
+              address: [c.address, [c.city, c.state].filter(Boolean).join(', '), c.zip].filter(Boolean).join(' '),
+              dlVerified: ['firstName', 'lastName', 'dateOfBirth', 'address'].some(
+                (k) => c.fieldSources?.[k]?.category === 'GOVERNMENT_ID'
+              ),
+            }}
             reportSummary={c.reportSummary}
             debtAccounts={c.debtAccounts || []}
             negativeItems={c.negativeItems || []}
@@ -1292,9 +1330,26 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                 setPortal(updatedPortal);
                 syncFormFieldsFromPortal(updatedPortal);
               }}
-              onApplyExtraction={(extraction) => {
-                if (extraction.identity.firstName && !firstName) setFirstName(extraction.identity.firstName);
-                if (extraction.identity.lastName && !lastName) setLastName(extraction.identity.lastName);
+              onApplyExtraction={(extraction, _areas, uploaded) => {
+                const isGov =
+                  extraction.category === 'GOVERNMENT_ID' ||
+                  uploaded.some((u) => String(u.category || '').toUpperCase() === 'GOVERNMENT_ID');
+                if (extraction.identity.firstName && (isGov || !firstName)) setFirstName(extraction.identity.firstName);
+                if (extraction.identity.lastName && (isGov || !lastName)) setLastName(extraction.identity.lastName);
+                if (extraction.identity.dateOfBirth && (isGov || !dateOfBirth)) setDateOfBirth(extraction.identity.dateOfBirth);
+                if (extraction.identity.email && !email) setEmail(extraction.identity.email);
+                if (extraction.identity.phone && !phone) setPhone(extraction.identity.phone);
+                if (extraction.identity.address && (isGov || !address)) setAddress(extraction.identity.address);
+                if (extraction.identity.city && (isGov || !city)) setCity(extraction.identity.city);
+                if (extraction.identity.state && (isGov || !stateCode)) setStateCode(extraction.identity.state);
+                if (extraction.identity.zip && (isGov || !zip)) setZip(extraction.identity.zip);
+                if (extraction.business.companyName && !companyName) {
+                  setHasCompany(true);
+                  setCompanyName(extraction.business.companyName);
+                }
+                if (extraction.business.entityType) setEntityType(extraction.business.entityType);
+                if (extraction.business.formationState && !formationState) setFormationState(extraction.business.formationState);
+                if (extraction.business.ein && !einInput) setEinInput(extraction.business.ein);
                 if (extraction.creditProfile.reportText) setReportText(extraction.creditProfile.reportText);
               }}
             />
@@ -1332,7 +1387,7 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                 <User className="w-4 h-4" />
                 <span>Personal Credit File &amp; Mailing Address</span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-mono text-zinc-400 mb-1">First Name</label>
                   <input value={firstName} onChange={(e) => setFirstName(e.target.value)} className={inputCls} />
@@ -1340,6 +1395,14 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                 <div>
                   <label className="block text-xs font-mono text-zinc-400 mb-1">Last Name</label>
                   <input value={lastName} onChange={(e) => setLastName(e.target.value)} className={inputCls} />
+                </div>
+                <div>
+                  <label className="block text-xs font-mono text-zinc-400 mb-1">Date of Birth (DOB)</label>
+                  <input type="date" value={dateOfBirth} onChange={(e) => setDateOfBirth(e.target.value)} className={inputCls} />
+                </div>
+                <div>
+                  <label className="block text-xs font-mono text-zinc-400 mb-1">Email (Synced Single Entry)</label>
+                  <input value={email} readOnly className={`${inputCls} opacity-75 cursor-not-allowed`} />
                 </div>
                 <div>
                   <label className="block text-xs font-mono text-zinc-400 mb-1">Phone</label>

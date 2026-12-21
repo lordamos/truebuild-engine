@@ -1221,15 +1221,44 @@ export function syncParsedCreditIntoClient(
   }
 
   if (incoming.personalInfoOnReport) {
+    const hasGovIdDoc = (client.documents || []).some(
+      (d) => !d.archived && String(d.category || '').toUpperCase() === 'GOVERNMENT_ID'
+    );
+    const isGovProtected = (field: string) =>
+      client.fieldSources?.[field]?.category === 'GOVERNMENT_ID' ||
+      (hasGovIdDoc && Boolean((client as any)[field]));
+
+    const verifiedDlAddress =
+      isGovProtected('address') && client.address
+        ? client.address && client.city && client.state && client.zip
+          ? `${client.address}, ${client.city}, ${client.state} ${client.zip}`
+          : [client.address, client.city, client.state, client.zip].filter(Boolean).join(' ').trim()
+        : undefined;
+    const verifiedDlName =
+      (isGovProtected('firstName') || isGovProtected('lastName')) && (client.firstName || client.lastName)
+        ? [client.firstName, client.lastName].filter(Boolean).join(' ').trim()
+        : undefined;
+    const verifiedDlDob = isGovProtected('dateOfBirth') && client.dateOfBirth ? client.dateOfBirth : undefined;
+
+    const prevAddresses = new Set<string>([
+      ...(cp.personalInfoOnReport?.previousAddresses || []),
+      ...(incoming.personalInfoOnReport.previousAddresses || []),
+    ]);
+    if (
+      verifiedDlAddress &&
+      incoming.personalInfoOnReport.currentAddress &&
+      incoming.personalInfoOnReport.currentAddress.trim().toLowerCase() !== verifiedDlAddress.toLowerCase()
+    ) {
+      prevAddresses.add(incoming.personalInfoOnReport.currentAddress.trim());
+    }
+
     cp.personalInfoOnReport = {
       ...(cp.personalInfoOnReport || {}),
       ...incoming.personalInfoOnReport,
-      previousAddresses: Array.from(
-        new Set([
-          ...(cp.personalInfoOnReport?.previousAddresses || []),
-          ...(incoming.personalInfoOnReport.previousAddresses || []),
-        ])
-      ),
+      ...(verifiedDlName ? { fullName: verifiedDlName } : {}),
+      ...(verifiedDlDob ? { dateOfBirth: verifiedDlDob } : {}),
+      ...(verifiedDlAddress ? { currentAddress: verifiedDlAddress } : {}),
+      previousAddresses: Array.from(prevAddresses),
       employers: Array.from(
         new Set([
           ...(cp.personalInfoOnReport?.employers || []),
@@ -1244,27 +1273,31 @@ export function syncParsedCreditIntoClient(
       if (pi.fullName && (!client.firstName || !client.lastName)) {
         const parts = pi.fullName.trim().split(/\s+/);
         if (parts.length >= 2) {
-          if (!client.firstName) {
+          if (!client.firstName && !isGovProtected('firstName')) {
             client.firstName = parts[0];
             updatedFields.push('firstName');
           }
-          if (!client.lastName) {
+          if (!client.lastName && !isGovProtected('lastName')) {
             client.lastName = parts[parts.length - 1];
             updatedFields.push('lastName');
           }
         }
       }
+      if (pi.dateOfBirth && !client.dateOfBirth && !isGovProtected('dateOfBirth')) {
+        client.dateOfBirth = pi.dateOfBirth;
+        updatedFields.push('dateOfBirth');
+      }
       if (pi.phone && !client.phone) {
         client.phone = pi.phone;
         updatedFields.push('phone');
       }
-      if (pi.currentAddress && !client.address) {
+      if (pi.currentAddress && !client.address && !isGovProtected('address')) {
         const m = pi.currentAddress.match(/^([^,\n]+),\s*([A-Za-z .'-]+),\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)$/);
         if (m) {
           client.address = m[1].trim();
-          if (!client.city) client.city = m[2].trim();
-          if (!client.state) client.state = m[3].toUpperCase();
-          if (!client.zip) client.zip = m[4];
+          if (!client.city && !isGovProtected('city')) client.city = m[2].trim();
+          if (!client.state && !isGovProtected('state')) client.state = m[3].toUpperCase();
+          if (!client.zip && !isGovProtected('zip')) client.zip = m[4];
         } else {
           client.address = pi.currentAddress;
         }

@@ -843,3 +843,88 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         except Exception:
             pass
         context.close()
+
+
+def test_credit_crm_onboarding_single_entry_and_dl_priority(
+    browser: Browser, credit_crm_url: str, tmp_path
+) -> None:
+    credit_report = tmp_path / "experian_personal_report.txt"
+    credit_report.write_text(
+        "\n".join(
+            [
+                "EXPERIAN PERSONAL CREDIT FILE",
+                "Consumer Name: Jordan Wrongname",
+                "Date of Birth: 1986-01-01",
+                "Current Address: 999 Old Legacy Ln, Orlando, FL 32801",
+                "FICO Score 8: 695",
+                "Account: Chase Freedom Unlimited",
+                "Credit Card | Open | Balance: $900 | Credit Limit: $10,000",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    drivers_license = tmp_path / "florida_driver_license.txt"
+    drivers_license.write_text(
+        "\n".join(
+            [
+                "FLORIDA DRIVER LICENSE CLASS E",
+                "1 RIVERA",
+                "2 JORDAN",
+                "3 DOB: 04/12/1988",
+                "8 742 HARBOR VIEW AVE",
+                "PALM BAY FL 32905",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    context = browser.new_context()
+    page = context.new_page()
+    page_errors: list[str] = []
+    created_id: str | None = None
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    try:
+        page.goto(f"{credit_crm_url}/#/new", wait_until="networkidle", timeout=15000)
+
+        # Upload Credit Report + Driver's License together in #/new; form populates automatically with DL priority
+        page.set_input_files(
+            "#doc-upload-onboarding",
+            [str(credit_report), str(drivers_license)],
+        )
+        page.wait_for_selector("text=directly into the client form below", timeout=15000)
+
+        assert page.get_by_placeholder("John", exact=True).input_value() == "Jordan"
+        assert page.get_by_placeholder("Smith", exact=True).input_value() == "Rivera"
+        assert page.locator('input[type="date"]').input_value() == "1988-04-12"
+        assert page.get_by_placeholder("123 Ocean Palm Drive", exact=True).input_value() == "742 Harbor View Ave"
+        assert page.get_by_placeholder("Palm Bay", exact=True).input_value() == "Palm Bay"
+        assert page.get_by_placeholder("FL", exact=True).input_value() == "FL"
+        assert page.get_by_placeholder("32905", exact=True).input_value() == "32905"
+
+        # Enter email ONCE and advance through all onboarding stages without re-entering identity
+        page.get_by_placeholder("john@domain.com", exact=True).fill("jordan.rivera@example.com")
+        page.get_by_role("button", name="Continue Stage").click()
+        page.get_by_role("button", name="Continue Stage").click()
+        page.get_by_role("button", name="Continue Stage").click()
+
+        page.wait_for_selector("text=Jordan Rivera · DOB 1988-04-12", timeout=10000)
+        page.wait_for_selector("text=jordan.rivera@example.com", timeout=10000)
+        page.get_by_role("button", name="Commit & Launch File").click()
+
+        page.wait_for_url("**/#/client/*", timeout=15000)
+        created_id = page.url.rsplit("/", 1)[-1].split("?")[0]
+        page.wait_for_selector("text=Driver's License Verified (Priority Source)", timeout=10000)
+        page.wait_for_selector("text=1988-04-12", timeout=10000)
+        page.wait_for_selector("text=742 Harbor View Ave", timeout=10000)
+        assert not page_errors, f"Uncaught page errors: {page_errors}"
+    finally:
+        if created_id:
+            try:
+                urllib.request.urlopen(
+                    urllib.request.Request(f"{credit_crm_url}/api/clients/{created_id}", method="DELETE"),
+                    timeout=5.0,
+                ).close()
+            except Exception:
+                pass
+        context.close()

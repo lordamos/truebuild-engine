@@ -408,4 +408,261 @@ describe('documentExtractor', () => {
     assert.ok(!readiness.missing.includes('EIN'));
     assert.ok(!readiness.missing.some((m) => m.toLowerCase().includes('monitoring')));
   });
+
+  it('uses multi-provider Vision/PDF AI cascade for scanned Driver License images & scanned PDFs', async () => {
+    const { extractDocumentAutoFill } = await import('../server/core/documentExtractor.js');
+
+    const prevAnthropic = process.env.ANTHROPIC_API_KEY;
+    const prevOpenai = process.env.OPENAI_API_KEY;
+    const prevGemini = process.env.GEMINI_API_KEY;
+    const prevFetch = globalThis.fetch;
+
+    const calls: Array<{ url: string; body: any }> = [];
+    process.env.ANTHROPIC_API_KEY = 'sk-ant-test-vision-key-9991';
+    process.env.OPENAI_API_KEY = 'sk-openai-test-fallback-key-9992';
+    delete process.env.GEMINI_API_KEY;
+
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const url = String(input);
+      const parsedBody = init?.body ? JSON.parse(String(init.body)) : {};
+      calls.push({ url, body: parsedBody });
+
+      // Simulate Anthropic returning valid DL Vision JSON on first image scan, then failing on second so OpenAI handles scanned PDF failover!
+      if (url.includes('api.anthropic.com') && calls.length === 1) {
+        return new Response(
+          JSON.stringify({
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  documentCategory: 'GOVERNMENT_ID',
+                  identity: {
+                    firstName: 'JORDAN',
+                    lastName: 'RIVERA',
+                    dateOfBirth: '04/12/1988',
+                    address: '742 HARBOR VIEW AVE',
+                    city: 'PALM BAY',
+                    state: 'FL',
+                    zip: '32905',
+                  },
+                }),
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.includes('api.anthropic.com')) {
+        return new Response('rate limit', { status: 429 });
+      }
+
+      if (url.includes('api.openai.com/v1/responses')) {
+        return new Response(
+          JSON.stringify({
+            output_text: JSON.stringify({
+              documentCategory: 'GOVERNMENT_ID',
+              identity: {
+                firstName: 'Jordan',
+                lastName: 'Rivera',
+                dateOfBirth: '1988-04-12',
+                address: '742 Harbor View Ave',
+                city: 'Palm Bay',
+                state: 'FL',
+                zip: '32905',
+              },
+            }),
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      return new Response('unexpected', { status: 500 });
+    }) as typeof fetch;
+
+    try {
+      const png1x1Base64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+      const imgRes = await extractDocumentAutoFill(
+        {
+          fileName: 'IMG_front_scan.png',
+          mimeType: 'image/png',
+          contentBase64: png1x1Base64,
+          categoryHint: 'GOVERNMENT_ID',
+        },
+        { useAi: true }
+      );
+
+      assert.equal(imgRes.extracted.extractionMethod, 'AI_VISION');
+      assert.equal(imgRes.extracted.category, 'GOVERNMENT_ID');
+      assert.equal(imgRes.extracted.identity.firstName, 'Jordan');
+      assert.equal(imgRes.extracted.identity.lastName, 'Rivera');
+      assert.equal(imgRes.extracted.identity.dateOfBirth, '1988-04-12');
+      assert.equal(imgRes.extracted.identity.address, '742 Harbor View Ave');
+      assert.equal(imgRes.extracted.identity.city, 'Palm Bay');
+      assert.equal(imgRes.extracted.identity.state, 'FL');
+      assert.equal(imgRes.extracted.identity.zip, '32905');
+      assert.equal(calls[0].body.messages[0].content[0].type, 'image');
+
+      // Minimal image-only / sparse PDF with zero selectable text triggers native PDF multimodal extraction
+      const sparsePdf = Buffer.from(
+        '%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF',
+        'utf8'
+      ).toString('base64');
+
+      const pdfRes = await extractDocumentAutoFill(
+        {
+          fileName: 'scanned_id_document.pdf',
+          mimeType: 'application/pdf',
+          contentBase64: sparsePdf,
+        },
+        { useAi: true }
+      );
+
+      assert.equal(pdfRes.extracted.extractionMethod, 'AI_VISION');
+      assert.equal(pdfRes.extracted.category, 'GOVERNMENT_ID');
+      assert.equal(pdfRes.extracted.identity.firstName, 'Jordan');
+      assert.equal(pdfRes.extracted.identity.dateOfBirth, '1988-04-12');
+      assert.ok(calls.some((c) => c.url.includes('api.anthropic.com') && JSON.stringify(c.body).includes('"type":"document"')));
+      assert.ok(calls.some((c) => c.url.includes('api.openai.com/v1/responses') && JSON.stringify(c.body).includes('"type":"input_file"')));
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
+      else process.env.ANTHROPIC_API_KEY = prevAnthropic;
+      if (prevOpenai === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevOpenai;
+      if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevGemini;
+    }
+  });
+
+  it('prioritizes Driver License FIRST for name, address, and DOB over credit reports in batch and sequential uploads', async () => {
+    const { extractDocumentAutoFill, mergeDocumentAutoFills, applyAutoFillToClient } = await import(
+      '../server/core/documentExtractor.js'
+    );
+    const { enrichAutoFillBatch, applyIntelligentDocumentsToClient } = await import(
+      '../server/core/documentIntelligence.js'
+    );
+
+    const creditReportInput = {
+      fileName: 'experian_full_report.txt',
+      rawText: [
+        'EXPERIAN PERSONAL CREDIT FILE',
+        'Consumer Name: Jordan X Legacy',
+        'Date of Birth: 1987-01-01',
+        'Current Address: 999 Old Legacy Ln, Orlando, FL 32801',
+        'FICO Score 8: 702',
+        'Account: Chase Sapphire Preferred',
+        'Credit Card | Open | Balance: $1,200 | Credit Limit: $10,000',
+      ].join('\n'),
+    };
+
+    const driverLicenseInput = {
+      fileName: 'florida_drivers_license.txt',
+      categoryHint: 'GOVERNMENT_ID' as const,
+      rawText: [
+        'FLORIDA DRIVER LICENSE CLASS E',
+        '1 RIVERA',
+        '2 JORDAN',
+        '3 DOB: 04/12/1988',
+        '8 742 HARBOR VIEW AVE',
+        'PALM BAY FL 32905',
+      ].join('\n'),
+    };
+
+    // 1. Batch with Credit Report uploaded FIRST and Driver License SECOND -> Driver License MUST win!
+    const reportRes = await extractDocumentAutoFill(creditReportInput, { useAi: false });
+    const dlRes = await extractDocumentAutoFill(driverLicenseInput, { useAi: false });
+
+    assert.equal(dlRes.extracted.category, 'GOVERNMENT_ID');
+    assert.equal(dlRes.extracted.identity.firstName, 'Jordan');
+    assert.equal(dlRes.extracted.identity.lastName, 'Rivera');
+    assert.equal(dlRes.extracted.identity.dateOfBirth, '1988-04-12');
+    assert.equal(dlRes.extracted.identity.address, '742 Harbor View Ave');
+    assert.equal(dlRes.extracted.identity.city, 'Palm Bay');
+    assert.equal(dlRes.extracted.identity.state, 'FL');
+    assert.equal(dlRes.extracted.identity.zip, '32905');
+
+    const batchInputs = [creditReportInput, driverLicenseInput];
+    const perFile = [reportRes, dlRes];
+    const mergedBatch = mergeDocumentAutoFills(perFile);
+    const enriched = enrichAutoFillBatch(perFile, mergedBatch, batchInputs, null);
+
+    assert.equal(enriched.merged.identity.firstName, 'Jordan');
+    assert.equal(enriched.merged.identity.lastName, 'Rivera');
+    assert.equal(enriched.merged.identity.dateOfBirth, '1988-04-12');
+    assert.equal(enriched.merged.identity.address, '742 Harbor View Ave');
+    assert.equal(enriched.merged.creditProfile.personalInfoOnReport?.currentAddress, '742 Harbor View Ave, Palm Bay, FL 32905');
+    assert.ok(
+      enriched.merged.creditProfile.personalInfoOnReport?.previousAddresses?.some((a) => a.includes('999 Old Legacy Ln'))
+    );
+
+    const clientBatch: any = makeBlankClient();
+    applyIntelligentDocumentsToClient(
+      clientBatch,
+      enriched.merged,
+      ['identity', 'creditProfile'],
+      enriched.files
+    );
+
+    assert.equal(clientBatch.firstName, 'Jordan');
+    assert.equal(clientBatch.lastName, 'Rivera');
+    assert.equal(clientBatch.dateOfBirth, '1988-04-12');
+    assert.equal(clientBatch.address, '742 Harbor View Ave');
+    assert.equal(clientBatch.city, 'Palm Bay');
+    assert.equal(clientBatch.state, 'FL');
+    assert.equal(clientBatch.zip, '32905');
+    assert.equal(clientBatch.fieldSources?.address?.category, 'GOVERNMENT_ID');
+    assert.equal(clientBatch.fieldSources?.dateOfBirth?.category, 'GOVERNMENT_ID');
+    assert.equal(clientBatch.fieldSources?.firstName?.category, 'GOVERNMENT_ID');
+    assert.equal(clientBatch.creditProfile.currentScores.experian, 702);
+
+    // 2. Sequential: Credit Report uploaded FIRST, then Driver's License SECOND -> DL overwrites stale report identity
+    const seqClientA: any = makeBlankClient();
+    const enrichedReportOnly = enrichAutoFillBatch([reportRes], mergeDocumentAutoFills([reportRes]), [creditReportInput], seqClientA);
+    applyIntelligentDocumentsToClient(seqClientA, enrichedReportOnly.merged, ['identity', 'creditProfile'], enrichedReportOnly.files);
+    assert.equal(seqClientA.lastName, 'Legacy');
+    assert.equal(seqClientA.address, '999 Old Legacy Ln');
+
+    const enrichedDlOnly = enrichAutoFillBatch([dlRes], mergeDocumentAutoFills([dlRes]), [driverLicenseInput], seqClientA);
+    applyIntelligentDocumentsToClient(seqClientA, enrichedDlOnly.merged, ['identity'], enrichedDlOnly.files);
+    assert.equal(seqClientA.firstName, 'Jordan');
+    assert.equal(seqClientA.lastName, 'Rivera');
+    assert.equal(seqClientA.dateOfBirth, '1988-04-12');
+    assert.equal(seqClientA.address, '742 Harbor View Ave');
+    assert.equal(seqClientA.city, 'Palm Bay');
+    assert.equal(seqClientA.fieldSources?.address?.category, 'GOVERNMENT_ID');
+
+    // 3. Sequential: Driver's License applied FIRST, then subsequent Credit Report CANNOT overwrite DL name, address, or DOB
+    const seqClientB: any = makeBlankClient();
+    const enrichedDlFirst = enrichAutoFillBatch([dlRes], mergeDocumentAutoFills([dlRes]), [driverLicenseInput], seqClientB);
+    applyIntelligentDocumentsToClient(seqClientB, enrichedDlFirst.merged, ['identity'], enrichedDlFirst.files);
+
+    const reportSecond = await extractDocumentAutoFill(
+      {
+        fileName: 'transunion_new_report.txt',
+        rawText: [
+          'TRANSUNION PERSONAL FILE',
+          'Consumer Name: Jordan Wrongname',
+          'Date of Birth: 1990-12-31',
+          'Current Address: 111 Wrong Street, Tampa, FL 33602',
+          'Credit Score: 715',
+        ].join('\n'),
+      },
+      { useAi: false }
+    );
+    applyAutoFillToClient(seqClientB, reportSecond.extracted, ['identity', 'creditProfile'], [reportSecond.fileRecord]);
+
+    assert.equal(seqClientB.firstName, 'Jordan');
+    assert.equal(seqClientB.lastName, 'Rivera');
+    assert.equal(seqClientB.dateOfBirth, '1988-04-12');
+    assert.equal(seqClientB.address, '742 Harbor View Ave');
+    assert.equal(seqClientB.city, 'Palm Bay');
+    assert.equal(seqClientB.state, 'FL');
+    assert.equal(seqClientB.zip, '32905');
+    assert.equal(seqClientB.creditProfile.currentScores.transunion, 715);
+    assert.equal(seqClientB.creditProfile.personalInfoOnReport?.currentAddress, '742 Harbor View Ave, Palm Bay, FL 32905');
+    assert.ok(seqClientB.creditProfile.personalInfoOnReport?.previousAddresses?.some((a: string) => a.includes('111 Wrong Street')));
+  });
 });

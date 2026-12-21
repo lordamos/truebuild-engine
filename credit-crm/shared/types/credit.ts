@@ -480,6 +480,7 @@ export interface DocumentAutoFillPayload {
   identity: {
     firstName?: string;
     lastName?: string;
+    dateOfBirth?: string;
     email?: string;
     phone?: string;
     address?: string;
@@ -546,6 +547,7 @@ export interface Client {
   // Contact Info
   firstName: string;
   lastName: string;
+  dateOfBirth?: string;
   email: string;
   phone: string;
   address: string;

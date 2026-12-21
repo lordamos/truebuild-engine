@@ -27,6 +27,12 @@ export interface PersonalCreditBreakdownProps {
   oldestAccountAge?: number;
   numberOfInquiries?: number;
   personalInfoOnReport?: CreditReportPersonalInfo;
+  verifiedIdentity?: {
+    fullName?: string;
+    dateOfBirth?: string;
+    address?: string;
+    dlVerified?: boolean;
+  };
   reportSummary?: CreditReportSummaryMetrics;
   debtAccounts?: DebtAccount[];
   negativeItems?: NegativeItem[];
@@ -55,6 +61,7 @@ export function PersonalCreditBreakdown({
   oldestAccountAge,
   numberOfInquiries,
   personalInfoOnReport,
+  verifiedIdentity,
   reportSummary,
   debtAccounts = [],
   negativeItems = [],
@@ -237,39 +244,58 @@ export function PersonalCreditBreakdown({
         </div>
       </div>
 
-      {/* Personal Identity Details Extracted From Credit Report Header */}
-      {personalInfoOnReport && (
+      {/* Personal Identity Details (Driver's License Priority + Credit Report Header) */}
+      {(personalInfoOnReport || verifiedIdentity?.fullName || verifiedIdentity?.dateOfBirth || verifiedIdentity?.address) && (
         <div className="rounded-lg bg-canvas-base border border-white/[0.08] p-4 space-y-2">
-          <div className="flex items-center gap-2 text-[11px] font-mono uppercase tracking-wider text-sky-300">
-            <UserCheck className="w-3.5 h-3.5" />
-            <span>Consumer Identity Extracted From Bureau File</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono uppercase tracking-wider text-sky-300">
+            <span className="inline-flex items-center gap-2">
+              <UserCheck className="w-3.5 h-3.5" />
+              <span>Consumer Identity File</span>
+            </span>
+            {verifiedIdentity?.dlVerified && (
+              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px]">
+                Driver&apos;s License Verified (Priority) ✓
+              </span>
+            )}
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div>
-              <span className="text-lux-tertiary block text-[10px] font-mono uppercase">Reported Name</span>
-              <span className="text-white font-medium">{personalInfoOnReport.fullName || '—'}</span>
+              <span className="text-lux-tertiary block text-[10px] font-mono uppercase">Verified Legal Name</span>
+              <span className="text-white font-medium">
+                {verifiedIdentity?.dlVerified && verifiedIdentity.fullName
+                  ? verifiedIdentity.fullName
+                  : personalInfoOnReport?.fullName || verifiedIdentity?.fullName || '—'}
+              </span>
             </div>
             <div>
               <span className="text-lux-tertiary block text-[10px] font-mono uppercase">DOB / SSN Last 4</span>
               <span className="text-white font-mono">
-                {personalInfoOnReport.dateOfBirth || personalInfoOnReport.yearOfBirth || '—'}
-                {personalInfoOnReport.ssnLast4 ? ` · ***-**-${personalInfoOnReport.ssnLast4}` : ''}
+                {(verifiedIdentity?.dlVerified && verifiedIdentity.dateOfBirth) ||
+                  personalInfoOnReport?.dateOfBirth ||
+                  verifiedIdentity?.dateOfBirth ||
+                  personalInfoOnReport?.yearOfBirth ||
+                  '—'}
+                {personalInfoOnReport?.ssnLast4 ? ` · ***-**-${personalInfoOnReport.ssnLast4}` : ''}
               </span>
             </div>
             <div>
-              <span className="text-lux-tertiary block text-[10px] font-mono uppercase">Current Bureau Address</span>
-              <span className="text-white break-words">{personalInfoOnReport.currentAddress || '—'}</span>
+              <span className="text-lux-tertiary block text-[10px] font-mono uppercase">Verified Residential Address</span>
+              <span className="text-white break-words">
+                {verifiedIdentity?.dlVerified && verifiedIdentity.address
+                  ? verifiedIdentity.address
+                  : personalInfoOnReport?.currentAddress || verifiedIdentity?.address || '—'}
+              </span>
             </div>
             <div>
               <span className="text-lux-tertiary block text-[10px] font-mono uppercase">Reported Employer(s)</span>
               <span className="text-white break-words">
-                {personalInfoOnReport.employers?.length ? personalInfoOnReport.employers.join(', ') : '—'}
+                {personalInfoOnReport?.employers?.length ? personalInfoOnReport.employers.join(', ') : '—'}
               </span>
             </div>
           </div>
-          {personalInfoOnReport.previousAddresses && personalInfoOnReport.previousAddresses.length > 0 && (
+          {personalInfoOnReport?.previousAddresses && personalInfoOnReport.previousAddresses.length > 0 && (
             <div className="text-[11px] text-lux-secondary pt-1 border-t border-white/[0.06]">
-              <span className="font-mono uppercase text-[10px] text-lux-tertiary mr-2">Previous Addresses (Scrub Check):</span>
+              <span className="font-mono uppercase text-[10px] text-lux-tertiary mr-2">Previous / Report Addresses (Scrub Check):</span>
               {personalInfoOnReport.previousAddresses.join(' · ')}
             </div>
           )}

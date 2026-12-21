@@ -63,6 +63,7 @@ import {
   Landmark,
   Upload,
   User,
+  Pencil,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { evaluateClientFundability } from '../../shared/fundingReadiness';
@@ -171,6 +172,20 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
   const [showBizConfigModal, setShowBizConfigModal] = useState(false);
   const [savingBizProfile, setSavingBizProfile] = useState(false);
   const [bizFormData, setBizFormData] = useState<BusinessProfile>({});
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileForm, setProfileForm] = useState({
+    firstName: '',
+    lastName: '',
+    dateOfBirth: '',
+    email: '',
+    phone: '',
+    address: '',
+    city: '',
+    state: '',
+    zip: '',
+    companyName: '',
+  });
 
   // TrueBuild Corporate Credit Tradeline State
   const [truebuildData, setTruebuildData] = useState<{ profile?: TrueBuildProfile; vendors?: TrueBuildVendor[]; metrics?: TrueBuildMetrics } | null>(null);
@@ -198,6 +213,21 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
       const res = await fetch(`${API}/clients/${clientId}`);
       const json = await res.json();
       setClient(json.data);
+      if (json.data) {
+        const c = json.data;
+        setProfileForm({
+          firstName: c.firstName || '',
+          lastName: c.lastName || '',
+          dateOfBirth: c.dateOfBirth || c.creditProfile?.personalInfoOnReport?.dateOfBirth || '',
+          email: c.email || '',
+          phone: c.phone || '',
+          address: c.address || '',
+          city: c.city || '',
+          state: c.state || '',
+          zip: c.zip || '',
+          companyName: c.companyName || '',
+        });
+      }
       if (json.data?.businessProfile) {
         setBizFormData(json.data.businessProfile);
       }
@@ -276,6 +306,53 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
       await runBusinessAudit(bizFormData);
     } finally {
       setSavingBizProfile(false);
+    }
+  };
+
+  const saveUnifiedProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!client) return;
+    setSavingProfile(true);
+    try {
+      const cleanState = profileForm.state.trim().toUpperCase().slice(0, 2);
+      const formattedAddr =
+        profileForm.address && profileForm.city && cleanState && profileForm.zip
+          ? `${profileForm.address.trim()}, ${profileForm.city.trim()}, ${cleanState} ${profileForm.zip.trim()}`
+          : [profileForm.address.trim(), profileForm.city.trim(), cleanState, profileForm.zip.trim()].filter(Boolean).join(' ');
+      const fullName = `${profileForm.firstName.trim()} ${profileForm.lastName.trim()}`.trim();
+      const res = await fetch(`${API}/clients/${client.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          firstName: profileForm.firstName.trim(),
+          lastName: profileForm.lastName.trim(),
+          dateOfBirth: profileForm.dateOfBirth.trim(),
+          email: profileForm.email.trim(),
+          phone: profileForm.phone.trim(),
+          address: profileForm.address.trim(),
+          city: profileForm.city.trim(),
+          state: cleanState,
+          zip: profileForm.zip.trim(),
+          companyName: profileForm.companyName.trim(),
+          hasCompany: Boolean(profileForm.companyName.trim() || client.ein),
+          creditProfile: {
+            ...client.creditProfile,
+            personalInfoOnReport: {
+              ...(client.creditProfile.personalInfoOnReport || {}),
+              ...(fullName ? { fullName } : {}),
+              ...(profileForm.dateOfBirth.trim() ? { dateOfBirth: profileForm.dateOfBirth.trim() } : {}),
+              ...(formattedAddr ? { currentAddress: formattedAddr } : {}),
+            },
+          },
+        }),
+      });
+      const json = await res.json();
+      if (json.success && json.data) {
+        setClient(json.data);
+        setEditingProfile(false);
+      }
+    } finally {
+      setSavingProfile(false);
     }
   };
 
@@ -827,6 +904,109 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
               {/* Tab: Overview */}
               {tab === 'overview' && (
                 <div className="space-y-5">
+                  {/* Single-Entry Consumer Identity & Verified File Strip */}
+                  <div className="rounded-xl bg-surface-subtle border border-white/[0.08] p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-sky-300">
+                          <User className="w-3.5 h-3.5" />
+                          <span>Client Identity &amp; Contact File (Entered Once · Synced Everywhere)</span>
+                        </span>
+                        {['firstName', 'lastName', 'dateOfBirth', 'address'].some(
+                          (k) => client.fieldSources?.[k]?.category === 'GOVERNMENT_ID'
+                        ) && (
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">
+                            Driver&apos;s License Verified (Priority Source) ✓
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditingProfile((v) => !v)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.12] bg-canvas-base hover:border-[#D4AF6A]/45 text-xs text-slate-200 transition-colors"
+                      >
+                        <Pencil className="w-3 h-3 text-[#D4AF6A]" />
+                        <span>{editingProfile ? 'Cancel Edit' : 'Edit Client Info'}</span>
+                      </button>
+                    </div>
+
+                    {editingProfile ? (
+                      <form onSubmit={saveUnifiedProfile} className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-white/[0.07]">
+                        <div>
+                          <label className="text-[10px] font-mono text-lux-tertiary block mb-1">First Name</label>
+                          <input value={profileForm.firstName} onChange={(e) => setProfileForm({ ...profileForm, firstName: e.target.value })} className="w-full rounded-lg bg-canvas-base border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
+                        </div>
+                        <div>
+                          <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Last Name</label>
+                          <input value={profileForm.lastName} onChange={(e) => setProfileForm({ ...profileForm, lastName: e.target.value })} className="w-full rounded-lg bg-canvas-base border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
+                        </div>
+                        <div>
+                          <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Date of Birth</label>
+                          <input type="date" value={profileForm.dateOfBirth} onChange={(e) => setProfileForm({ ...profileForm, dateOfBirth: e.target.value })} className="w-full rounded-lg bg-canvas-base border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
+                        </div>
+                        <div>
+                          <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Email</label>
+                          <input type="email" value={profileForm.email} onChange={(e) => setProfileForm({ ...profileForm, email: e.target.value })} className="w-full rounded-lg bg-canvas-base border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
+                        </div>
+                        <div>
+                          <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Phone</label>
+                          <input value={profileForm.phone} onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })} className="w-full rounded-lg bg-canvas-base border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
+                        </div>
+                        <div>
+                          <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Company (Optional)</label>
+                          <input value={profileForm.companyName} onChange={(e) => setProfileForm({ ...profileForm, companyName: e.target.value })} className="w-full rounded-lg bg-canvas-base border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
+                        </div>
+                        <div className="sm:col-span-3 grid grid-cols-1 sm:grid-cols-4 gap-3">
+                          <div className="sm:col-span-2">
+                            <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Street Address</label>
+                            <input value={profileForm.address} onChange={(e) => setProfileForm({ ...profileForm, address: e.target.value })} className="w-full rounded-lg bg-canvas-base border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-mono text-lux-tertiary block mb-1">City</label>
+                            <input value={profileForm.city} onChange={(e) => setProfileForm({ ...profileForm, city: e.target.value })} className="w-full rounded-lg bg-canvas-base border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="text-[10px] font-mono text-lux-tertiary block mb-1">State</label>
+                              <input maxLength={2} value={profileForm.state} onChange={(e) => setProfileForm({ ...profileForm, state: e.target.value.toUpperCase() })} className="w-full rounded-lg bg-canvas-base border border-white/[0.1] px-2.5 py-1.5 text-xs text-white uppercase" />
+                            </div>
+                            <div>
+                              <label className="text-[10px] font-mono text-lux-tertiary block mb-1">ZIP</label>
+                              <input value={profileForm.zip} onChange={(e) => setProfileForm({ ...profileForm, zip: e.target.value })} className="w-full rounded-lg bg-canvas-base border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
+                            </div>
+                          </div>
+                        </div>
+                        <div className="sm:col-span-3 flex justify-end">
+                          <button type="submit" disabled={savingProfile} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#D4AF6A] hover:bg-[#E4C484] text-[#08090C] font-semibold text-xs">
+                            <Check className="w-3.5 h-3.5" />
+                            <span>{savingProfile ? 'Syncing Profile...' : 'Save & Sync Across Entire File'}</span>
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs pt-1">
+                        <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
+                          <div className="text-[10px] font-mono text-lux-tertiary">Legal Name</div>
+                          <div className="font-semibold text-white mt-0.5 truncate">{client.firstName} {client.lastName}</div>
+                        </div>
+                        <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
+                          <div className="text-[10px] font-mono text-lux-tertiary">Date of Birth</div>
+                          <div className="font-mono text-white mt-0.5">{client.dateOfBirth || client.creditProfile?.personalInfoOnReport?.dateOfBirth || 'Pending ID'}</div>
+                        </div>
+                        <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
+                          <div className="text-[10px] font-mono text-lux-tertiary">Contact</div>
+                          <div className="text-white mt-0.5 truncate">{client.email || '—'} {client.phone ? `· ${client.phone}` : ''}</div>
+                        </div>
+                        <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
+                          <div className="text-[10px] font-mono text-lux-tertiary">Verified Address</div>
+                          <div className="text-white mt-0.5 truncate">
+                            {client.address ? `${client.address}, ${client.city || ''} ${client.state || ''} ${client.zip || ''}` : 'Upload Driver’s License'}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   <PersonalCreditBreakdown
                     scores={client.creditProfile.currentScores}
                     targetScore={client.creditProfile.targetScore}
@@ -836,6 +1016,14 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                     oldestAccountAge={client.creditProfile.oldestAccountAge}
                     numberOfInquiries={client.creditProfile.numberOfInquiries}
                     personalInfoOnReport={client.creditProfile.personalInfoOnReport}
+                    verifiedIdentity={{
+                      fullName: [client.firstName, client.lastName].filter(Boolean).join(' '),
+                      dateOfBirth: client.dateOfBirth || client.creditProfile?.personalInfoOnReport?.dateOfBirth,
+                      address: [client.address, [client.city, client.state].filter(Boolean).join(', '), client.zip].filter(Boolean).join(' '),
+                      dlVerified: ['firstName', 'lastName', 'dateOfBirth', 'address'].some(
+                        (k) => client.fieldSources?.[k]?.category === 'GOVERNMENT_ID'
+                      ),
+                    }}
                     reportSummary={client.creditProfile.reportSummary}
                     debtAccounts={client.creditProfile.debtAccounts || []}
                     negativeItems={client.creditProfile.negativeItems || []}
