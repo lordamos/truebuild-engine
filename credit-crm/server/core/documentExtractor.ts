@@ -868,7 +868,7 @@ function applyDirectJsonHints(
   }
 }
 
-export type AiVisionProviderId = 'ANTHROPIC' | 'OPENAI' | 'GEMINI' | 'NVIDIA';
+export type AiVisionProviderId = 'OPENROUTER' | 'ANTHROPIC' | 'OPENAI' | 'GEMINI' | 'NVIDIA';
 
 export function resolveConfiguredAiProviders(): Array<{
   provider: AiVisionProviderId;
@@ -884,6 +884,27 @@ export function resolveConfiguredAiProviders(): Array<{
     visionModel: string;
     supportsPdfBinary: boolean;
   }> = [];
+
+  const openrouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
+  if (openrouterKey && !isPlaceholderValue(openrouterKey)) {
+    const baseOrModel = (
+      process.env.OPENROUTER_TEXT_MODEL ||
+      process.env.OPENROUTER_MODEL ||
+      'google/gemini-2.5-flash'
+    ).trim();
+    const visionOrModel = (
+      process.env.OPENROUTER_VISION_MODEL ||
+      process.env.OPENROUTER_MODEL ||
+      baseOrModel
+    ).trim();
+    providers.push({
+      provider: 'OPENROUTER',
+      apiKey: openrouterKey,
+      textModel: baseOrModel,
+      visionModel: visionOrModel,
+      supportsPdfBinary: true,
+    });
+  }
 
   const anthropicKey = (process.env.ANTHROPIC_API_KEY || '').trim();
   if (anthropicKey && !isPlaceholderValue(anthropicKey)) {
@@ -1153,6 +1174,87 @@ export async function callNvidiaChatWithFallback(options: {
   throw new Error(`NVIDIA HTTP ${lastStatus || 404}${hint}`);
 }
 
+const OPENROUTER_TEXT_FALLBACK_MODELS = [
+  'google/gemini-2.5-flash',
+  'openai/gpt-4o-mini',
+  'anthropic/claude-sonnet-4',
+  'meta-llama/llama-3.3-70b-instruct:free',
+];
+
+const OPENROUTER_VISION_FALLBACK_MODELS = [
+  'google/gemini-2.5-flash',
+  'anthropic/claude-sonnet-4',
+  'openai/gpt-4o',
+];
+
+export async function callOpenRouterChatWithFallback(options: {
+  apiKey: string;
+  preferredModel?: string;
+  isVision?: boolean;
+  hasPdfBinary?: boolean;
+  messages: Array<{ role: string; content: any }>;
+  temperature?: number;
+  maxTokens?: number;
+  timeoutMs?: number;
+}): Promise<{ rawContent: string; modelUsed: string }> {
+  const isMultimodal = Boolean(options.isVision || options.hasPdfBinary);
+  const fallbacks = isMultimodal ? OPENROUTER_VISION_FALLBACK_MODELS : OPENROUTER_TEXT_FALLBACK_MODELS;
+  const candidates = Array.from(
+    new Set([String(options.preferredModel || '').trim(), ...fallbacks].filter(Boolean))
+  );
+
+  const referer = (process.env.APP_URL || process.env.CRM_URL || 'https://credit.sumthin3lse.com').trim();
+  const deadlineMs = Date.now() + (options.timeoutMs ?? (isMultimodal ? 25000 : 12000));
+  let lastStatus = 0;
+  let lastDetail = '';
+
+  for (const model of candidates) {
+    if (Date.now() >= deadlineMs) break;
+    const remaining = Math.max(2000, deadlineMs - Date.now());
+    const bodyObj: Record<string, unknown> = {
+      model,
+      messages: options.messages,
+      temperature: options.temperature ?? 0.1,
+      max_tokens: options.maxTokens ?? 4096,
+    };
+    if (options.hasPdfBinary) {
+      bodyObj.plugins = [{ id: 'file-parser', pdf: { engine: 'mistral-ocr' } }];
+    }
+    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${options.apiKey}`,
+        'HTTP-Referer': referer,
+        'X-Title': 'TrueBuild Credit Acceleration CRM',
+      },
+      body: JSON.stringify(bodyObj),
+      signal: AbortSignal.timeout(remaining),
+    });
+    if (res.ok) {
+      const json = (await res.json()) as any;
+      const rawContent: string = json?.choices?.[0]?.message?.content || '';
+      return { rawContent, modelUsed: String(json?.model || model) };
+    }
+    lastStatus = res.status;
+    const errBody = await res.text().catch(() => '');
+    try {
+      const errJson = JSON.parse(errBody);
+      lastDetail = String(errJson?.error?.message || errJson?.message || errBody).slice(0, 140);
+    } catch {
+      lastDetail = errBody.slice(0, 140);
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(`OpenRouter auth HTTP ${res.status}: check OPENROUTER_API_KEY`);
+    }
+    if (res.status === 400 || res.status === 402 || res.status === 404 || res.status === 429 || res.status >= 500) {
+      continue;
+    }
+  }
+
+  throw new Error(`OpenRouter HTTP ${lastStatus || 502}${lastDetail ? ` (${lastDetail})` : ''}`);
+}
+
 async function callAiProviderForDocument(params: {
   provider: ReturnType<typeof resolveConfiguredAiProviders>[number];
   prompt: string;
@@ -1168,6 +1270,44 @@ async function callAiProviderForDocument(params: {
   const base64Pdf = pdfBuffer ? pdfBuffer.toString('base64') : undefined;
   const hasBinary = Boolean(base64Image || base64Pdf);
   const reqTimeoutMs = hasBinary ? 25000 : 6000;
+
+  if (provider.provider === 'OPENROUTER') {
+    const contentParts: any[] = [
+      {
+        type: 'text',
+        text: clippedText ? `${prompt}\n\nDOCUMENT TEXT:\n${clippedText}` : prompt,
+      },
+    ];
+    if (base64Image) {
+      contentParts.push({
+        type: 'image_url',
+        image_url: { url: `data:${mimeType};base64,${base64Image}` },
+      });
+    } else if (base64Pdf) {
+      contentParts.push({
+        type: 'file',
+        file: {
+          filename: 'scanned-document.pdf',
+          file_data: `data:application/pdf;base64,${base64Pdf}`,
+        },
+      });
+    }
+    return callOpenRouterChatWithFallback({
+      apiKey: provider.apiKey,
+      preferredModel: base64Image || base64Pdf ? provider.visionModel : provider.textModel,
+      isVision: Boolean(base64Image),
+      hasPdfBinary: Boolean(base64Pdf),
+      messages: [
+        {
+          role: 'user',
+          content: base64Image || base64Pdf ? contentParts : (clippedText ? `${prompt}\n\nDOCUMENT TEXT:\n${clippedText}` : prompt),
+        },
+      ],
+      temperature: 0.1,
+      maxTokens: 4096,
+      timeoutMs: hasBinary ? 25000 : 10000,
+    });
+  }
 
   if (provider.provider === 'ANTHROPIC') {
     const contentBlocks: any[] = [];
@@ -1362,7 +1502,7 @@ async function enhanceWithStrongAiIfAvailable(options: {
         used: false,
         method: 'DETERMINISTIC',
         warning:
-          'Scanned image/PDF OCR requires ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or NVIDIA_API_KEY on the server. Upload a searchable text PDF/CSV/HTML or configure a vision key.',
+          'Scanned image/PDF OCR requires OPENROUTER_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or NVIDIA_API_KEY on the server. Upload a searchable text PDF/CSV/HTML or configure an OpenRouter/vision key.',
       };
     }
     return { used: false, method: 'DETERMINISTIC' };
@@ -1387,7 +1527,7 @@ async function enhanceWithStrongAiIfAvailable(options: {
       used: false,
       method: 'DETERMINISTIC',
       warning:
-        'Scanned PDF OCR requires ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY (current key does not parse PDF binaries directly; upload PNG/JPG scan or configure OpenAI/Anthropic/Gemini).',
+        'Scanned PDF OCR requires OPENROUTER_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY (current key does not parse PDF binaries directly; upload PNG/JPG scan or configure OpenRouter/OpenAI/Anthropic/Gemini).',
     };
   }
 
@@ -1425,7 +1565,7 @@ async function enhanceWithStrongAiIfAvailable(options: {
       return {
         used: false,
         method: 'DETERMINISTIC',
-        warning: `AI vision extraction unavailable (${failureNotes.join('; ')}); configure ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or an active NVIDIA NIM endpoint.`,
+        warning: `AI vision extraction unavailable (${failureNotes.join('; ')}); configure OPENROUTER_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY.`,
       };
     }
     options.current.parseNotes.push(`Deterministic parser used (${failureNotes.join('; ')}).`);

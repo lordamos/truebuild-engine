@@ -12,7 +12,10 @@ import {
 } from './documentIntelligence.js';
 import { redactSensitiveText } from './security.js';
 import { isPlaceholderValue } from './envConfig.js';
-import { callNvidiaChatWithFallback } from './documentExtractor.js';
+import {
+  callNvidiaChatWithFallback,
+  callOpenRouterChatWithFallback,
+} from './documentExtractor.js';
 
 function buildDeterministicAnalysis(client: Client, question: string): CopilotAnswer {
   const qLow = question.toLowerCase();
@@ -227,25 +230,52 @@ export async function answerClientCopilotQuestion(client: Client, question: stri
   const cleanQ = String(question || '').trim() || 'What is the next recommended action?';
   const base = buildDeterministicAnalysis(client, cleanQ);
 
-  // If NVIDIA_API_KEY is configured, synthesize a crisp executive brief strictly from redacted dossier summary
+  // Prefer OPENROUTER_API_KEY when configured, falling back cleanly to NVIDIA_API_KEY and deterministic analysis
+  const redactedContext = redactSensitiveText(base.answer).redacted;
+  const systemPrompt =
+    'You are the TrueBuild 2.0 AI Credit Operations Copilot. Answer strictly using the verified redacted dossier summary provided. Be concise, cite exact bureau/document facts, never invent data, and note that actions require human approval.';
+  const userPrompt = `Question: ${redactSensitiveText(cleanQ).redacted}\n\nVerified Redacted Dossier Context:\n${redactedContext}`;
+
+  const openrouterKey = process.env.OPENROUTER_API_KEY?.trim();
+  if (openrouterKey && !isPlaceholderValue(openrouterKey)) {
+    try {
+      const { rawContent, modelUsed } = await callOpenRouterChatWithFallback({
+        apiKey: openrouterKey,
+        preferredModel: process.env.OPENROUTER_TEXT_MODEL || process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash',
+        isVision: false,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        temperature: 0.2,
+        maxTokens: 450,
+        timeoutMs: 10000,
+      });
+      const aiText = rawContent.trim();
+      if (aiText) {
+        return {
+          ...base,
+          answer: aiText,
+          model: `openrouter-${modelUsed.replace(/\//g, '-')}`,
+          redactedForExternalLlm: true,
+        };
+      }
+    } catch {
+      // Fall through cleanly to NVIDIA or deterministic grounded response
+    }
+  }
+
+  // Fallback to NVIDIA_API_KEY if configured
   const nvidiaApiKey = process.env.NVIDIA_API_KEY?.trim();
   if (nvidiaApiKey && !isPlaceholderValue(nvidiaApiKey)) {
     try {
-      const redactedContext = redactSensitiveText(base.answer).redacted;
       const { rawContent, modelUsed } = await callNvidiaChatWithFallback({
         apiKey: nvidiaApiKey,
         preferredModel: process.env.NVIDIA_TEXT_MODEL || 'meta/llama-3.3-70b-instruct',
         isVision: false,
         messages: [
-          {
-            role: 'system',
-            content:
-              'You are the TrueBuild 2.0 AI Credit Operations Copilot. Answer strictly using the verified redacted dossier summary provided. Be concise, cite exact bureau/document facts, never invent data, and note that actions require human approval.',
-          },
-          {
-            role: 'user',
-            content: `Question: ${redactSensitiveText(cleanQ).redacted}\n\nVerified Redacted Dossier Context:\n${redactedContext}`,
-          },
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
         ],
         temperature: 0.2,
         maxTokens: 450,

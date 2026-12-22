@@ -60,6 +60,8 @@ async def ai_extract(document_id, pages, redaction_reviewed=True, external_proce
         for idx, p in enumerate(pages[:25])
     ]
 
+    openrouter_key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
+    openrouter_model = (os.getenv("OPENROUTER_TEXT_MODEL") or os.getenv("OPENROUTER_MODEL") or "google/gemini-2.5-flash").strip()
     anthropic_key = (os.getenv("ANTHROPIC_API_KEY") or "").strip()
     anthropic_model = (os.getenv("ANTHROPIC_MODEL") or "claude-sonnet-4-20250514").strip()
     openai_key = (os.getenv("OPENAI_API_KEY") or "").strip()
@@ -72,7 +74,56 @@ async def ai_extract(document_id, pages, redaction_reviewed=True, external_proce
     raw_json_str = None
     doc_payload = json.dumps({"document_id": doc_id, "pages": safe_pages})
 
-    if anthropic_key and httpx is not None:
+    if openrouter_key:
+        import urllib.error
+
+        referer = (os.getenv("CRM_URL") or os.getenv("APP_URL") or "https://credit.sumthin3lse.com").strip()
+        or_candidates = []
+        for candidate in [
+            openrouter_model,
+            "google/gemini-2.5-flash",
+            "openai/gpt-4o-mini",
+            "anthropic/claude-sonnet-4",
+            "meta-llama/llama-3.3-70b-instruct:free",
+        ]:
+            if candidate and candidate not in or_candidates:
+                or_candidates.append(candidate)
+
+        for model_id in or_candidates:
+            payload = json.dumps(
+                {
+                    "model": model_id,
+                    "messages": [
+                        {"role": "system", "content": PROMPT},
+                        {"role": "user", "content": doc_payload},
+                    ],
+                    "temperature": 0.1,
+                    "max_tokens": 5000,
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                "https://openrouter.ai/api/v1/chat/completions",
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {openrouter_key}",
+                    "HTTP-Referer": referer,
+                    "X-Title": "TrueBuild Engine Mapper",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    raw_json_str = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                    if raw_json_str:
+                        break
+            except urllib.error.HTTPError as exc:
+                if exc.code in (400, 402, 404, 429, 500, 502, 503):
+                    continue
+                raise
+
+    if not raw_json_str and anthropic_key and httpx is not None:
         async with httpx.AsyncClient(timeout=60) as client:
             r = await client.post(
                 "https://api.anthropic.com/v1/messages",
@@ -231,7 +282,7 @@ async def ai_extract(document_id, pages, redaction_reviewed=True, external_proce
         return {
             "rows": [],
             "review_required": False,
-            "warnings": ["No ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or NVIDIA_API_KEY configured; use deterministic credit parser or pass manual rows."],
+            "warnings": ["No OPENROUTER_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or NVIDIA_API_KEY configured; use deterministic credit parser or pass manual rows."],
         }
 
     m = re.search(r"\{[\s\S]*\}", raw_json_str)

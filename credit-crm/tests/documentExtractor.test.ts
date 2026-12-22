@@ -412,12 +412,14 @@ describe('documentExtractor', () => {
   it('uses multi-provider Vision/PDF AI cascade for scanned Driver License images & scanned PDFs', async () => {
     const { extractDocumentAutoFill } = await import('../server/core/documentExtractor.js');
 
+    const prevOpenRouter = process.env.OPENROUTER_API_KEY;
     const prevAnthropic = process.env.ANTHROPIC_API_KEY;
     const prevOpenai = process.env.OPENAI_API_KEY;
     const prevGemini = process.env.GEMINI_API_KEY;
     const prevFetch = globalThis.fetch;
 
     const calls: Array<{ url: string; body: any }> = [];
+    delete process.env.OPENROUTER_API_KEY;
     process.env.ANTHROPIC_API_KEY = 'sk-ant-test-vision-key-9991';
     process.env.OPENAI_API_KEY = 'sk-openai-test-fallback-key-9992';
     delete process.env.GEMINI_API_KEY;
@@ -528,6 +530,8 @@ describe('documentExtractor', () => {
       assert.ok(calls.some((c) => c.url.includes('api.openai.com/v1/responses') && JSON.stringify(c.body).includes('"type":"input_file"')));
     } finally {
       globalThis.fetch = prevFetch;
+      if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = prevOpenRouter;
       if (prevAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
       else process.env.ANTHROPIC_API_KEY = prevAnthropic;
       if (prevOpenai === undefined) delete process.env.OPENAI_API_KEY;
@@ -733,6 +737,7 @@ describe('documentExtractor', () => {
   it('recovers from NVIDIA HTTP 404 by trying fallback models and discovering live /v1/models without noisy text-PDF warnings', async () => {
     const { extractDocumentAutoFill } = await import('../server/core/documentExtractor.js');
 
+    const prevOpenRouter = process.env.OPENROUTER_API_KEY;
     const prevAnthropic = process.env.ANTHROPIC_API_KEY;
     const prevOpenai = process.env.OPENAI_API_KEY;
     const prevGemini = process.env.GEMINI_API_KEY;
@@ -740,6 +745,7 @@ describe('documentExtractor', () => {
     const prevNvidiaModel = process.env.NVIDIA_TEXT_MODEL;
     const prevFetch = globalThis.fetch;
 
+    delete process.env.OPENROUTER_API_KEY;
     delete process.env.ANTHROPIC_API_KEY;
     delete process.env.OPENAI_API_KEY;
     delete process.env.GEMINI_API_KEY;
@@ -807,6 +813,8 @@ describe('documentExtractor', () => {
       assert.equal(fallbackRes.extracted.warnings.some((w) => w.includes('AI extraction unavailable')), false);
     } finally {
       globalThis.fetch = prevFetch;
+      if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = prevOpenRouter;
       if (prevAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
       else process.env.ANTHROPIC_API_KEY = prevAnthropic;
       if (prevOpenai === undefined) delete process.env.OPENAI_API_KEY;
@@ -817,6 +825,94 @@ describe('documentExtractor', () => {
       else process.env.NVIDIA_API_KEY = prevNvidia;
       if (prevNvidiaModel === undefined) delete process.env.NVIDIA_TEXT_MODEL;
       else process.env.NVIDIA_TEXT_MODEL = prevNvidiaModel;
+    }
+  });
+
+  it('uses OpenRouter first for images, scanned PDFs (file-parser mistral-ocr), and text fallback', async () => {
+    const { extractDocumentAutoFill, resolveConfiguredAiProviders } = await import(
+      '../server/core/documentExtractor.js'
+    );
+
+    const prevOpenRouter = process.env.OPENROUTER_API_KEY;
+    const prevNvidia = process.env.NVIDIA_API_KEY;
+    const prevOpenRouterModel = process.env.OPENROUTER_MODEL;
+    const prevFetch = globalThis.fetch;
+
+    process.env.OPENROUTER_API_KEY = 'sk-or-v1-test-openrouter-key-1122';
+    process.env.NVIDIA_API_KEY = 'nvapi-secondary-should-stay-second';
+    process.env.OPENROUTER_MODEL = 'google/gemini-2.5-flash';
+
+    const providers = resolveConfiguredAiProviders();
+    assert.equal(providers[0]?.provider, 'OPENROUTER');
+    assert.equal(providers[0]?.supportsPdfBinary, true);
+
+    const capturedBodies: any[] = [];
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const url = String(input);
+      assert.ok(url.includes('openrouter.ai/api/v1/chat/completions'), `Unexpected URL: ${url}`);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      capturedBodies.push(body);
+      // Simulate first model returning 404 once to prove OpenRouter fallback cascade
+      if (capturedBodies.length === 1) {
+        return new Response(JSON.stringify({ error: { message: 'Model not available' } }), { status: 404 });
+      }
+      return new Response(
+        JSON.stringify({
+          model: body.model,
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  documentCategory: 'GOVERNMENT_ID',
+                  identity: {
+                    firstName: 'DARWIN',
+                    lastName: 'HAYLE',
+                    dateOfBirth: '1985-07-20',
+                    address: '2055 WARRIOR SEAVE',
+                    city: 'BESSEMER',
+                    state: 'AL',
+                    zip: '35020',
+                  },
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    try {
+      const sparsePdf = Buffer.from(
+        '%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF',
+        'utf8'
+      ).toString('base64');
+
+      const pdfRes = await extractDocumentAutoFill(
+        {
+          fileName: 'drivers_license_scan.pdf',
+          mimeType: 'application/pdf',
+          contentBase64: sparsePdf,
+        },
+        { useAi: true }
+      );
+
+      assert.equal(pdfRes.extracted.extractionMethod, 'AI_VISION');
+      assert.equal(pdfRes.extracted.identity.firstName, 'Darwin');
+      assert.equal(pdfRes.extracted.identity.lastName, 'Hayle');
+      assert.equal(pdfRes.extracted.identity.address, '2055 Warrior Ave SE');
+      assert.ok(capturedBodies.some((b) => JSON.stringify(b.plugins || []).includes('mistral-ocr')));
+      assert.ok(
+        capturedBodies.some((b) => JSON.stringify(b.messages || []).includes('"type":"file"'))
+      );
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = prevOpenRouter;
+      if (prevNvidia === undefined) delete process.env.NVIDIA_API_KEY;
+      else process.env.NVIDIA_API_KEY = prevNvidia;
+      if (prevOpenRouterModel === undefined) delete process.env.OPENROUTER_MODEL;
+      else process.env.OPENROUTER_MODEL = prevOpenRouterModel;
     }
   });
 });

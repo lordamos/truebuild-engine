@@ -238,6 +238,74 @@ class UnrestrictedEngineV3Tests(unittest.TestCase):
             os.environ.clear()
             os.environ.update(orig_env)
 
+    def test_openrouter_mapper_ai_extract_and_fallback(self):
+        import asyncio
+        import io
+        import urllib.error
+        from unittest.mock import patch
+        from truebuild_agent.mapper import ai_extract
+
+        orig_env = os.environ.copy()
+        calls = []
+
+        class FakeResp:
+            def __init__(self, payload):
+                self._data = json.dumps(payload).encode("utf-8")
+
+            def read(self):
+                return self._data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=30):
+            url = req.full_url
+            body = json.loads(req.data.decode("utf-8"))
+            calls.append((url, body.get("model")))
+            if len(calls) == 1:
+                raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b"model missing"))
+            return FakeResp(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "rows": [
+                                            {
+                                                "agency": "transunion",
+                                                "furnisher": "Midland Credit",
+                                                "type": "collection",
+                                                "account_mask": "****9912",
+                                                "fields": {"balance": "840"},
+                                            }
+                                        ],
+                                        "warnings": [],
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                }
+            )
+
+        try:
+            os.environ["OPENROUTER_API_KEY"] = "sk-or-v1-test-py-key-9911"
+            os.environ["OPENROUTER_MODEL"] = "missing/test-model-404"
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                out = asyncio.run(ai_extract("doc-or-1", [{"page": 1, "text": "Midland Credit collection $840"}]))
+            self.assertEqual(len(calls), 2)
+            self.assertIn("openrouter.ai/api/v1/chat/completions", calls[0][0])
+            self.assertEqual(calls[0][1], "missing/test-model-404")
+            self.assertEqual(len(out["rows"]), 1)
+            self.assertEqual(out["rows"][0]["furnisher"], "Midland Credit")
+        finally:
+            os.environ.clear()
+            os.environ.update(orig_env)
+
 
 if __name__ == "__main__":
     unittest.main()
