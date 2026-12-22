@@ -121,6 +121,7 @@ function buildFieldConfidences(
   assign('firstName', 'First Name', extracted.identity.firstName, true);
   assign('lastName', 'Last Name', extracted.identity.lastName, true);
   assign('dateOfBirth', 'Date of Birth', extracted.identity.dateOfBirth, true);
+  assign('ssnLast4', 'SSN Last 4', extracted.identity.ssnLast4, true);
   assign('email', 'Email Address', extracted.identity.email, true);
   assign('phone', 'Phone Number', extracted.identity.phone, true);
   assign('address', 'Street Address', extracted.identity.address, isGovId);
@@ -179,6 +180,27 @@ function detectDocumentConflicts(
     pushIfConflict('firstName', 'First Name', existingClient.firstName, extracted.identity.firstName, srcLabel('firstName'), 'MEDIUM');
     pushIfConflict('lastName', 'Last Name', existingClient.lastName, extracted.identity.lastName, srcLabel('lastName'), 'HIGH');
     pushIfConflict('email', 'Email Address', existingClient.email, extracted.identity.email, srcLabel('email'), 'MEDIUM');
+    pushIfConflict('ssnLast4', 'SSN Last 4', existingClient.ssnLast4, extracted.identity.ssnLast4 || extracted.creditProfile.personalInfoOnReport?.ssnLast4, srcLabel('ssnLast4'), 'HIGH');
+
+    const verifiedClientName = [existingClient.firstName, existingClient.lastName].filter(Boolean).join(' ').trim();
+    const reportName = extracted.creditProfile.personalInfoOnReport?.fullName?.trim();
+    if (
+      verifiedClientName &&
+      reportName &&
+      verifiedClientName.toLowerCase() !== reportName.toLowerCase() &&
+      !conflicts.some((c) => c.field === 'fullName' && c.incomingValue === reportName)
+    ) {
+      conflicts.push({
+        field: 'fullName',
+        label: 'Legal Name vs Report Name Variant',
+        existingValue: verifiedClientName,
+        incomingValue: reportName,
+        existingSource: srcLabel('firstName'),
+        incomingSource: fileName,
+        severity: 'HIGH',
+        resolved: false,
+      });
+    }
   }
 
   if (priorFileValues) {
@@ -293,7 +315,7 @@ export function applyIntelligentDocumentsToClient(
   merged: DocumentAutoFillPayload,
   areas: AutoFillArea[],
   files: ClientDocumentRecord[],
-  options?: { extraSeedEins?: Iterable<string> }
+  options?: { extraSeedEins?: Iterable<string>; selectedFieldKeys?: string[] }
 ): { updatedFields: string[]; rejectedFields: string[]; conflicts: DocumentConflict[] } {
   const rejectedFields: string[] = [];
   const clonedMerged: DocumentAutoFillPayload = JSON.parse(JSON.stringify(merged));
@@ -303,7 +325,9 @@ export function applyIntelligentDocumentsToClient(
     delete clonedMerged.business.ein;
   }
 
-  const result = applyAutoFillToClient(client, clonedMerged, areas, files);
+  const result = applyAutoFillToClient(client, clonedMerged, areas, files, {
+    selectedFieldKeys: options?.selectedFieldKeys,
+  });
 
   const nowIso = new Date().toISOString();
   if (!client.fieldSources) client.fieldSources = {};

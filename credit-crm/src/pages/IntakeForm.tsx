@@ -97,6 +97,7 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
+  const [ssnLast4, setSsnLast4] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
@@ -108,6 +109,15 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
   const [entityType, setEntityType] = useState('LLC');
   const [formationState, setFormationState] = useState('');
   const [einInput, setEinInput] = useState('');
+  const [dispatchMode, setDispatchMode] = useState<'PRINT_YOURSELF' | 'CLIENT_SELF' | 'AGENCY_PAID'>('PRINT_YOURSELF');
+  const [monitoringProvider, setMonitoringProvider] = useState('');
+  const [monitoringApiKey, setMonitoringApiKey] = useState('');
+  const [mailjetApiKey, setMailjetApiKey] = useState('');
+  const [mailjetSecretKey, setMailjetSecretKey] = useState('');
+  const [mailjetFromEmail, setMailjetFromEmail] = useState('');
+  const [letterstreamApiKey, setLetterstreamApiKey] = useState('');
+  const [letterstreamApiSecret, setLetterstreamApiSecret] = useState('');
+  const [stripePostageBusy, setStripePostageBusy] = useState(false);
   const [reportText, setReportText] = useState('');
   const [slotBusy, setSlotBusy] = useState<'CREDIT_REPORT' | 'GOVERNMENT_ID' | 'COMPANY_DOC' | 'ADDRESS_PROOF' | null>(null);
   const [dragSlot, setDragSlot] = useState<'CREDIT_REPORT' | 'GOVERNMENT_ID' | 'COMPANY_DOC' | null>(null);
@@ -127,6 +137,7 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
     setFirstName(cl.firstName || '');
     setLastName(cl.lastName || '');
     setDateOfBirth(cl.dateOfBirth || cl.personalInfoOnReport?.dateOfBirth || '');
+    setSsnLast4(cl.ssnLast4 || cl.personalInfoOnReport?.ssnLast4 || '');
     setEmail(cl.email || '');
     setPhone(cl.phone || '');
     setAddress(cl.address || '');
@@ -146,6 +157,12 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
     setHasCompany(inferredHasCompany);
     setEntityType(cl.businessProfile?.entityType || cl.businessType || 'LLC');
     setFormationState(cl.businessProfile?.formationState || cl.state || '');
+    const sc = cl.serviceConnections || {};
+    if (sc.dispatchMode || sc.letterstream?.mode) {
+      setDispatchMode(sc.dispatchMode || sc.letterstream?.mode || 'PRINT_YOURSELF');
+    }
+    setMonitoringProvider(sc.monitoring?.provider || '');
+    setMailjetFromEmail(sc.mailjet?.fromEmail || cl.email || '');
   };
 
   const loadPortal = async () => {
@@ -182,6 +199,30 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
 
   useEffect(() => {
     void loadPortal();
+    if (isSelfService) {
+      const hash = window.location.hash || '';
+      const qIdx = hash.indexOf('?');
+      const searchParams = new URLSearchParams(window.location.search || '');
+      const hashParams = qIdx >= 0 ? new URLSearchParams(hash.slice(qIdx + 1)) : new URLSearchParams();
+      const isPaidReturn =
+        hashParams.get('ls_paid') === '1' ||
+        hashParams.get('stripe_status') === 'success' ||
+        searchParams.get('ls_paid') === '1' ||
+        searchParams.get('stripe_status') === 'success';
+      const sessionId = hashParams.get('session_id') || searchParams.get('session_id');
+      if (isPaidReturn && sessionId) {
+        fetch(`${API}/portal/billing/letterstream-verify?session_id=${encodeURIComponent(sessionId)}`)
+          .then((r) => r.json())
+          .then((j) => {
+            if (j?.success && j?.data?.portal) {
+              setPortal(j.data.portal);
+              syncFormFieldsFromPortal(j.data.portal);
+              setPortalNotice('Stripe certified mail postage verified! We can now dispatch your packets directly.');
+            }
+          })
+          .catch(() => {});
+      }
+    }
   }, [token, authenticatedSession]);
 
   const submitIntake = async () => {
@@ -242,10 +283,17 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
     setPortalNotice('');
     const nextHasCompany = override?.hasCompany !== undefined ? override.hasCompany : hasCompany;
     try {
+      const cleanSsn4 = ssnLast4.replace(/\D/g, '').slice(0, 4);
+      if (ssnLast4.trim() && cleanSsn4.length !== 4) {
+        setError('SSN Last 4 must be exactly 4 numeric digits (or leave blank).');
+        setSavingProfile(false);
+        return;
+      }
       const payload: Record<string, unknown> = {
         firstName,
         lastName,
         dateOfBirth,
+        ssnLast4: cleanSsn4,
         phone,
         address,
         city,
@@ -260,6 +308,24 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
               ...(formationState.trim() ? { formationState: formationState.trim().toUpperCase().slice(0, 2) } : {}),
             }
           : {},
+        serviceConnections: {
+          dispatchMode,
+          monitoring: {
+            provider: monitoringProvider.trim(),
+            ...(monitoringApiKey.trim() ? { apiKey: monitoringApiKey.trim() } : {}),
+          },
+          mailjet: {
+            mode: dispatchMode === 'AGENCY_PAID' ? 'AGENCY_MANAGED' : 'CLIENT_SELF',
+            fromEmail: mailjetFromEmail.trim() || email.trim(),
+            ...(mailjetApiKey.trim() ? { apiKey: mailjetApiKey.trim() } : {}),
+            ...(mailjetSecretKey.trim() ? { secretKey: mailjetSecretKey.trim() } : {}),
+          },
+          letterstream: {
+            mode: dispatchMode,
+            ...(letterstreamApiKey.trim() ? { apiKey: letterstreamApiKey.trim() } : {}),
+            ...(letterstreamApiSecret.trim() ? { apiSecret: letterstreamApiSecret.trim() } : {}),
+          },
+        },
       };
       if (nextHasCompany && einInput.trim()) payload.ein = einInput.trim();
       const res = await fetch(`${API}/portal/profile`, {
@@ -288,6 +354,38 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     await persistProfilePayload();
+  };
+
+  const autoFillPortalDispatch = () => {
+    setMailjetFromEmail((prev) => prev || email || '');
+    const addr = [address, city, stateCode, zip].filter(Boolean).join(', ');
+    setPortalNotice(
+      `Pre-filled setup fields from your profile: ${firstName} ${lastName} <${email || 'no email'}>${
+        addr ? ` · ${addr}` : ''
+      }.`
+    );
+  };
+
+  const launchPortalStripePostage = async () => {
+    setStripePostageBusy(true);
+    setError('');
+    try {
+      const res = await fetch(`${API}/portal/billing/letterstream-checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          letterCount: Math.max(1, portal?.disputes?.length || 1),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success || !json.data?.url) {
+        setError(json?.error || 'Stripe checkout is not available right now.');
+        return;
+      }
+      window.location.href = json.data.url;
+    } finally {
+      setStripePostageBusy(false);
+    }
   };
 
   const handleGuidedSlotUpload = async (
@@ -965,8 +1063,26 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                     </div>
                   )}
                   {creditReportDocs.length > 0 && (
-                    <div className="text-[11px] font-mono text-[#10B981] truncate">
-                      {creditReportDocs.map((d) => d.fileName).join(', ')}
+                    <div className="space-y-1">
+                      {creditReportDocs.map((d: any) => (
+                        <div key={d.id} className="flex items-center justify-between gap-2 text-[10px] font-mono text-[#10B981]">
+                          <span className="truncate">
+                            {d.fileName} ({d.bureauHint || 'Report'} · {new Date(d.uploadedAt).toLocaleDateString()}
+                            {d.parsedScore ? ` · ${d.parsedScore}` : ''})
+                          </span>
+                          {isSelfService && (
+                            <button
+                              type="button"
+                              disabled={removingDocId === d.id}
+                              onClick={() => void handleRemovePortalDoc(d.id)}
+                              className="text-zinc-400 hover:text-rose-300 shrink-0"
+                              title="Remove report"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -1325,31 +1441,55 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
               existingDocuments={portal?.documents || []}
               fieldSources={c.fieldSources || {}}
               missingChecklist={portal?.checklist || []}
+              existingScores={c.currentScores}
+              currentValues={{
+                fullName: `${firstName} ${lastName}`.trim(),
+                firstName,
+                lastName,
+                dateOfBirth,
+                ssnLast4,
+                email,
+                phone,
+                address,
+                city,
+                state: stateCode,
+                zip,
+                companyName: hasCompany ? companyName : '',
+                ein: einInput,
+                businessType: hasCompany ? entityType : '',
+                monitoringProvider,
+              }}
               compact
+              onRemoveDocument={isSelfService ? handleRemovePortalDoc : undefined}
               onClientUpdated={(updatedPortal) => {
                 setPortal(updatedPortal);
                 syncFormFieldsFromPortal(updatedPortal);
               }}
-              onApplyExtraction={(extraction, _areas, uploaded) => {
+              onApplyExtraction={(extraction, _areas, uploaded, selectedFieldKeys) => {
+                const allow = (k: string) => !selectedFieldKeys || selectedFieldKeys.includes(k);
                 const isGov =
                   extraction.category === 'GOVERNMENT_ID' ||
                   uploaded.some((u) => String(u.category || '').toUpperCase() === 'GOVERNMENT_ID');
-                if (extraction.identity.firstName && (isGov || !firstName)) setFirstName(extraction.identity.firstName);
-                if (extraction.identity.lastName && (isGov || !lastName)) setLastName(extraction.identity.lastName);
-                if (extraction.identity.dateOfBirth && (isGov || !dateOfBirth)) setDateOfBirth(extraction.identity.dateOfBirth);
-                if (extraction.identity.email && !email) setEmail(extraction.identity.email);
-                if (extraction.identity.phone && !phone) setPhone(extraction.identity.phone);
-                if (extraction.identity.address && (isGov || !address)) setAddress(extraction.identity.address);
-                if (extraction.identity.city && (isGov || !city)) setCity(extraction.identity.city);
-                if (extraction.identity.state && (isGov || !stateCode)) setStateCode(extraction.identity.state);
-                if (extraction.identity.zip && (isGov || !zip)) setZip(extraction.identity.zip);
-                if (extraction.business.companyName && !companyName) {
+                if (extraction.identity.firstName && allow('firstName') && (selectedFieldKeys ? true : isGov || !firstName)) setFirstName(extraction.identity.firstName);
+                if (extraction.identity.lastName && allow('lastName') && (selectedFieldKeys ? true : isGov || !lastName)) setLastName(extraction.identity.lastName);
+                if (extraction.identity.dateOfBirth && allow('dateOfBirth') && (selectedFieldKeys ? true : isGov || !dateOfBirth)) setDateOfBirth(extraction.identity.dateOfBirth);
+                if (extraction.identity.ssnLast4 && allow('ssnLast4') && (selectedFieldKeys ? true : !ssnLast4)) setSsnLast4(extraction.identity.ssnLast4);
+                if (extraction.identity.email && allow('email') && (selectedFieldKeys ? true : !email)) setEmail(extraction.identity.email);
+                if (extraction.identity.phone && allow('phone') && (selectedFieldKeys ? true : !phone)) setPhone(extraction.identity.phone);
+                if (extraction.identity.address && allow('address') && (selectedFieldKeys ? true : isGov || !address)) setAddress(extraction.identity.address);
+                if (extraction.identity.city && allow('city') && (selectedFieldKeys ? true : isGov || !city)) setCity(extraction.identity.city);
+                if (extraction.identity.state && allow('state') && (selectedFieldKeys ? true : isGov || !stateCode)) setStateCode(extraction.identity.state);
+                if (extraction.identity.zip && allow('zip') && (selectedFieldKeys ? true : isGov || !zip)) setZip(extraction.identity.zip);
+                if (extraction.business.companyName && allow('companyName') && (selectedFieldKeys ? true : !companyName)) {
                   setHasCompany(true);
                   setCompanyName(extraction.business.companyName);
                 }
-                if (extraction.business.entityType) setEntityType(extraction.business.entityType);
+                if (extraction.business.entityType && allow('businessType')) setEntityType(extraction.business.entityType);
                 if (extraction.business.formationState && !formationState) setFormationState(extraction.business.formationState);
-                if (extraction.business.ein && !einInput) setEinInput(extraction.business.ein);
+                if (extraction.business.ein && allow('ein') && (selectedFieldKeys ? true : !einInput)) setEinInput(extraction.business.ein);
+                if (extraction.serviceConnections?.monitoringProvider && allow('monitoringProvider')) {
+                  setMonitoringProvider(extraction.serviceConnections.monitoringProvider);
+                }
                 if (extraction.creditProfile.reportText) setReportText(extraction.creditProfile.reportText);
               }}
             />
@@ -1409,6 +1549,22 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                   <input value={phone} onChange={(e) => setPhone(e.target.value)} className={inputCls} />
                 </div>
                 <div>
+                  <label className="block text-xs font-mono text-zinc-400 mb-1">SSN Last 4 (Optional)</label>
+                  <input
+                    name="portal-ssn-last4"
+                    autoComplete="off"
+                    maxLength={4}
+                    inputMode="numeric"
+                    placeholder="1234"
+                    value={ssnLast4}
+                    onChange={(e) => setSsnLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    className={inputCls}
+                  />
+                  <span className="block text-[10px] text-zinc-500 mt-1">
+                    Optional; helps credit bureaus match your dispute file.
+                  </span>
+                </div>
+                <div>
                   <label className="block text-xs font-mono text-zinc-400 mb-1">Street Address</label>
                   <input value={address} onChange={(e) => setAddress(e.target.value)} className={inputCls} />
                 </div>
@@ -1466,6 +1622,8 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                       Federal EIN (Current: {c.einMasked || 'Pending'})
                     </label>
                     <input
+                      name="portal-federal-ein"
+                      autoComplete="off"
                       value={einInput}
                       onChange={(e) => setEinInput(e.target.value)}
                       placeholder="Enter new 9-digit EIN (XX-XXXXXXX)"
@@ -1478,12 +1636,111 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
                   Personal-only mode: leave unchecked unless you are building corporate credit or determining business funding readiness.
                 </p>
               )}
+            </div>
+
+            <div className="rounded-2xl bg-[#141418] border border-white/[0.1] p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-mono uppercase tracking-wider text-[#D4AF67]">
+                  Dispute Mailing Options &amp; Optional Monitoring
+                </div>
+                <button
+                  type="button"
+                  onClick={autoFillPortalDispatch}
+                  className="inline-flex items-center gap-1 rounded border border-[#D4AF67]/45 bg-[#D4AF67]/10 px-2.5 py-1 text-[10px] font-mono text-[#E5C47C] hover:bg-[#D4AF67]/20"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Auto-Fill From Profile</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                {[
+                  { id: 'PRINT_YOURSELF' as const, label: 'Print & Mail Yourself (Free)', hint: 'Print USPS certified dispute packets locally.' },
+                  { id: 'CLIENT_SELF' as const, label: 'Use Your Own API Keys', hint: 'Connect your own Mailjet + LetterStream account.' },
+                  { id: 'AGENCY_PAID' as const, label: 'Have Us Mail Letters For You', hint: 'Pay USPS certified postage safely via Stripe Checkout.' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setDispatchMode(opt.id)}
+                    className={`rounded-lg border p-3 text-left transition-colors ${
+                      dispatchMode === opt.id
+                        ? 'border-[#D4AF67] bg-[#D4AF67]/10 text-white'
+                        : 'border-white/[0.1] bg-[#09090B] text-zinc-300'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold">{opt.label}</div>
+                    <div className="text-[10px] text-zinc-400 mt-1">{opt.hint}</div>
+                  </button>
+                ))}
+              </div>
+              {dispatchMode === 'AGENCY_PAID' && (
+                <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-emerald-200">
+                    {c.serviceConnections?.letterstream?.stripePaymentStatus === 'PAID'
+                      ? `Stripe Postage Verified (${c.serviceConnections.letterstream.paidCredits ?? 0} certified mail credit(s) ready)`
+                      : 'Complete one-click Stripe Checkout to cover USPS Certified Mail postage (no raw card stored here).'}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={stripePostageBusy}
+                    onClick={() => void launchPortalStripePostage()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#10B981] hover:bg-emerald-400 text-[#09090B] font-bold px-3.5 py-2 text-xs"
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    <span>{stripePostageBusy ? 'Opening Stripe...' : 'Pay Mailing Postage via Stripe'}</span>
+                  </button>
+                </div>
+              )}
+              {dispatchMode === 'CLIENT_SELF' && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap gap-3 text-[11px] text-zinc-300">
+                    <a href="https://app.mailjet.com/signup" target="_blank" rel="noreferrer" className="text-[#D4AF67] underline">
+                      Open Mailjet Signup →
+                    </a>
+                    <a href="https://www.letterstream.com/" target="_blank" rel="noreferrer" className="text-[#D4AF67] underline">
+                      Open LetterStream Portal →
+                    </a>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-mono text-zinc-400 mb-1">Mailjet API Key</label>
+                      <input type="password" autoComplete="new-password" placeholder="Leave blank if unchanged" value={mailjetApiKey} onChange={(e) => setMailjetApiKey(e.target.value)} className={inputCls} />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-mono text-zinc-400 mb-1">Mailjet Secret Key</label>
+                      <input type="password" autoComplete="new-password" placeholder="Leave blank if unchanged" value={mailjetSecretKey} onChange={(e) => setMailjetSecretKey(e.target.value)} className={inputCls} />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-mono text-zinc-400 mb-1">Mailjet From Email</label>
+                      <input type="email" autoComplete="off" value={mailjetFromEmail} onChange={(e) => setMailjetFromEmail(e.target.value)} className={inputCls} />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-mono text-zinc-400 mb-1">LetterStream API Key</label>
+                      <input type="password" autoComplete="new-password" placeholder="Leave blank if unchanged" value={letterstreamApiKey} onChange={(e) => setLetterstreamApiKey(e.target.value)} className={inputCls} />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-mono text-zinc-400 mb-1">LetterStream API Secret</label>
+                      <input type="password" autoComplete="new-password" placeholder="Leave blank if unchanged" value={letterstreamApiSecret} onChange={(e) => setLetterstreamApiSecret(e.target.value)} className={inputCls} />
+                    </div>
+                  </div>
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div>
+                  <label className="block text-[11px] font-mono text-zinc-400 mb-1">Optional Monitoring (SmartCredit / IdentityIQ only)</label>
+                  <input autoComplete="off" placeholder="Leave blank unless SmartCredit / IdentityIQ" value={monitoringProvider} onChange={(e) => setMonitoringProvider(e.target.value)} className={inputCls} />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-mono text-zinc-400 mb-1">Monitoring API Key (Optional)</label>
+                  <input type="password" autoComplete="new-password" placeholder="Leave blank if unused" value={monitoringApiKey} onChange={(e) => setMonitoringApiKey(e.target.value)} className={inputCls} />
+                </div>
+              </div>
               <button
                 type="submit"
                 disabled={savingProfile}
                 className="px-5 py-2.5 rounded-lg bg-[#D4AF67] hover:bg-[#E5C47C] text-[#09090B] font-semibold text-xs uppercase tracking-wider"
               >
-                {savingProfile ? 'Saving Profile...' : 'Save Personal & Business Info'}
+                {savingProfile ? 'Saving Profile...' : 'Save Personal, Business & Dispatch Info'}
               </button>
             </div>
           </form>
@@ -1661,19 +1918,68 @@ export function IntakeForm({ token, authenticatedSession = false, onLogout }: In
 
         {/* TAB 8: Invoices */}
         {tab === 'invoices' && (
-          <div className="rounded-xl bg-[#141418] border border-white/[0.08] p-5 space-y-3">
+          <div className="rounded-xl bg-[#141418] border border-white/[0.08] p-5 space-y-4">
             <h2 className="text-xs font-mono uppercase tracking-wider text-[#D4AF67]">Invoices &amp; Billing</h2>
             {portal?.invoice ? (
-              <div className="rounded-lg bg-[#09090B] border border-white/[0.08] p-4 flex items-center justify-between">
-                <div>
-                  <div className="text-sm font-semibold text-[#F4F4F5]">{portal.invoice.lineItem}</div>
-                  <div className="text-xs font-mono text-zinc-400 mt-1">
-                    Amount: ${Number(portal.invoice.amount || 0).toLocaleString()}
+              <div className="space-y-3">
+                <div className="rounded-lg bg-[#09090B] border border-white/[0.08] p-4 flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-semibold text-[#F4F4F5]">{portal.invoice.lineItem}</div>
+                    <div className="text-xs font-mono text-zinc-400 mt-1">
+                      Total Program Fee: ${Number(portal.invoice.amount || 0).toLocaleString()}
+                    </div>
                   </div>
+                  <span className={`text-xs font-mono px-3 py-1 rounded ${portal.invoice.status === 'PAID' ? 'bg-[#10B981]/15 text-[#10B981]' : 'bg-[#F59E0B]/15 text-[#F59E0B]'}`}>
+                    {portal.invoice.status}
+                  </span>
                 </div>
-                <span className={`text-xs font-mono px-3 py-1 rounded ${portal.invoice.status === 'PAID' ? 'bg-[#10B981]/15 text-[#10B981]' : 'bg-[#F59E0B]/15 text-[#F59E0B]'}`}>
-                  {portal.invoice.status}
-                </span>
+                {Number(portal.invoice.retainerAmount || 0) > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div className="rounded-lg bg-[#09090B] border border-white/[0.08] p-3 flex items-center justify-between">
+                      <div>
+                        <div className="text-zinc-400 font-mono text-[10px]">Initial Retainer</div>
+                        <div className="font-semibold text-[#F4F4F5] mt-0.5">
+                          ${Number(portal.invoice.retainerAmount).toLocaleString()}
+                        </div>
+                      </div>
+                      <span className={`font-mono px-2 py-0.5 rounded text-[11px] ${portal.invoice.retainerStatus === 'PAID' ? 'bg-[#10B981]/15 text-[#10B981]' : 'bg-[#F59E0B]/15 text-[#F59E0B]'}`}>
+                        {portal.invoice.retainerStatus || 'PENDING'}
+                      </span>
+                    </div>
+                    <div className="rounded-lg bg-[#09090B] border border-white/[0.08] p-3 flex items-center justify-between">
+                      <div>
+                        <div className="text-zinc-400 font-mono text-[10px]">Upon Approval Fee</div>
+                        <div className="font-semibold text-[#F4F4F5] mt-0.5">
+                          ${Number(portal.invoice.approvalFeeAmount ?? Math.max(0, Number(portal.invoice.amount || 0) - Number(portal.invoice.retainerAmount || 0))).toLocaleString()}
+                        </div>
+                      </div>
+                      <span className={`font-mono px-2 py-0.5 rounded text-[11px] ${portal.invoice.status === 'PAID' ? 'bg-[#10B981]/15 text-[#10B981]' : 'bg-[#F59E0B]/15 text-[#F59E0B]'}`}>
+                        {portal.invoice.status}
+                      </span>
+                    </div>
+                  </div>
+                )}
+                {isSelfService && (
+                  <div className="rounded-lg bg-[#09090B] border border-white/[0.08] p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold text-[#F4F4F5]">USPS Certified Mail Postage (Optional Agency Dispatch)</div>
+                      <div className="text-[11px] text-zinc-400 mt-0.5">
+                        {c.serviceConnections?.letterstream?.stripePaymentStatus === 'PAID'
+                          ? `Paid (${c.serviceConnections.letterstream.paidCredits ?? 0} mail credits active)`
+                          : 'Let us handle certified printing & USPS mailing via Stripe Checkout, or print free yourself.'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={stripePostageBusy}
+                      onClick={() => void launchPortalStripePostage()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#10B981] hover:bg-emerald-400 text-[#09090B] font-bold px-3.5 py-2 text-xs"
+                    >
+                      <CreditCard className="w-3.5 h-3.5" />
+                      <span>{stripePostageBusy ? 'Opening Stripe...' : 'Pay Mailing Postage via Stripe'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               <p className="text-xs text-zinc-400">No invoice issued yet.</p>

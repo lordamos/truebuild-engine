@@ -5,10 +5,21 @@ import { isPlaceholderValue } from './envConfig.js';
 
 function getMailjetClient(client?: Client) {
   const conn = client?.serviceConnections?.mailjet;
-  if (!conn?.apiKey || !conn?.secretKey || isPlaceholderValue(conn.apiKey) || isPlaceholderValue(conn.secretKey)) {
-    return null;
+  if (conn?.apiKey && conn?.secretKey && !isPlaceholderValue(conn.apiKey) && !isPlaceholderValue(conn.secretKey)) {
+    return Mailjet.apiConnect(conn.apiKey, conn.secretKey);
   }
-  return Mailjet.apiConnect(conn.apiKey, conn.secretKey);
+  if (
+    conn?.mode === 'AGENCY_MANAGED' &&
+    client?.serviceConnections?.letterstream?.mode === 'AGENCY_PAID' &&
+    client?.serviceConnections?.letterstream?.stripePaymentStatus === 'PAID'
+  ) {
+    const aKey = (process.env.AGENCY_MAILJET_API_KEY || '').trim();
+    const aSec = (process.env.AGENCY_MAILJET_SECRET_KEY || '').trim();
+    if (aKey && aSec && !isPlaceholderValue(aKey) && !isPlaceholderValue(aSec)) {
+      return Mailjet.apiConnect(aKey, aSec);
+    }
+  }
+  return null;
 }
 
 export interface SendEmailParams {
@@ -28,7 +39,7 @@ export interface SendResult {
 
 export async function sendEmail(params: SendEmailParams): Promise<SendResult> {
   const conn = params.client?.serviceConnections?.mailjet;
-  const fromEmail = conn?.fromEmail || '';
+  const fromEmail = conn?.fromEmail || (conn?.mode === 'AGENCY_MANAGED' ? (process.env.AGENCY_MAILJET_FROM_EMAIL || '').trim() : '');
   const fromName = conn?.fromName || 'Credit Acceleration Team';
   const notConnected = params.client
     ? missingServiceMessage(params.client, 'Mailjet')

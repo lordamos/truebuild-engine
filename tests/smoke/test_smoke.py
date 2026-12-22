@@ -893,6 +893,8 @@ def test_credit_crm_onboarding_single_entry_and_dl_priority(
             [str(credit_report), str(drivers_license)],
         )
         page.wait_for_selector("text=directly into the client form below", timeout=15000)
+        # Upload receipt remains visible instead of disappearing into "No file chosen"
+        page.wait_for_selector("text=Uploaded File Receipts", timeout=10000)
 
         assert page.get_by_placeholder("John", exact=True).input_value() == "Jordan"
         assert page.get_by_placeholder("Smith", exact=True).input_value() == "Rivera"
@@ -902,14 +904,19 @@ def test_credit_crm_onboarding_single_entry_and_dl_priority(
         assert page.get_by_placeholder("FL", exact=True).input_value() == "FL"
         assert page.get_by_placeholder("32905", exact=True).input_value() == "32905"
 
-        # Enter email ONCE and advance through all onboarding stages without re-entering identity
+        # Enter email ONCE + optional SSN Last 4 and advance through all onboarding stages
         page.get_by_placeholder("john@domain.com", exact=True).fill("jordan.rivera@example.com")
+        page.get_by_placeholder("1234", exact=True).fill("5678")
         page.get_by_role("button", name="Continue Stage").click()
+        # Click Mailjet & LetterStream setup drawer buttons cleanly in Stage 02
+        page.get_by_role("button", name="Auto-Fill Setup From Client Profile").click()
+        page.wait_for_selector("text=Pre-filled setup sheet from profile", timeout=5000)
         page.get_by_role("button", name="Continue Stage").click()
         page.get_by_role("button", name="Continue Stage").click()
 
         page.wait_for_selector("text=Jordan Rivera · DOB 1988-04-12", timeout=10000)
         page.wait_for_selector("text=jordan.rivera@example.com", timeout=10000)
+        page.wait_for_selector("text=$1,250 Total", timeout=10000)
         page.get_by_role("button", name="Commit & Launch File").click()
 
         page.wait_for_url("**/#/client/*", timeout=15000)
@@ -917,6 +924,14 @@ def test_credit_crm_onboarding_single_entry_and_dl_priority(
         page.wait_for_selector("text=Driver's License Verified (Priority Source)", timeout=10000)
         page.wait_for_selector("text=1988-04-12", timeout=10000)
         page.wait_for_selector("text=742 Harbor View Ave", timeout=10000)
+        page.wait_for_selector("text=$250 Initial: PENDING", timeout=10000)
+
+        # Verify 3-bureau waiver modal prevents blind advance when <3 bureaus are present, and allows explicit waiver
+        page.get_by_role("button", name="Advance to Docs Verified").click()
+        page.wait_for_selector("text=All 3 Bureau Reports Required Before Docs Verified", timeout=10000)
+        page.get_by_placeholder("e.g. Client requested TransUnion-only round 1").fill("Smoke test single-bureau waiver")
+        page.get_by_role("button", name="Confirm Partial Waiver & Advance").click()
+        page.wait_for_selector("text=Advance to Submitted", timeout=10000)
         assert not page_errors, f"Uncaught page errors: {page_errors}"
     finally:
         if created_id:

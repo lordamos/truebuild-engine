@@ -184,7 +184,10 @@ export async function seedDeterministicWorkspace(
   let totalDisputes = 0;
 
   for (const spec of clientSpecs) {
-    const invoiceAmount = spec.plan === 'A' ? 1000 : 1500;
+    const isPlanA = spec.plan === 'A';
+    const retainerAmount = isPlanA ? 250 : 0;
+    const approvalFeeAmount = isPlanA ? 1000 : 1500;
+    const invoiceAmount = retainerAmount + approvalFeeAmount;
     const client: Client = {
       id: spec.id,
       shellId: shell.id,
@@ -220,7 +223,12 @@ export async function seedDeterministicWorkspace(
         id: deterministicUuid(`${seedKey}:invoice:${spec.id}`),
         clientId: spec.id,
         amount: invoiceAmount,
-        lineItem: 'Commercial Underwriting & Business Credit Consulting Services',
+        retainerAmount,
+        retainerStatus: isPlanA ? 'PENDING' : 'WAIVED',
+        approvalFeeAmount,
+        lineItem: isPlanA
+          ? 'Tier A — $250 Initial Retainer + $1,000 Upon Approval'
+          : 'Tier B — $0 Upfront + $1,500 Deferred Performance Fee',
         status: 'PENDING',
         issuedAt: startedAt,
         dueAt: startedAt,

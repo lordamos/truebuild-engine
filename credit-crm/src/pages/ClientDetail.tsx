@@ -64,9 +64,17 @@ import {
   Upload,
   User,
   Pencil,
+  Archive,
+  Trash2,
+  RotateCcw,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { evaluateClientFundability } from '../../shared/fundingReadiness';
+import {
+  canAdvanceToDocsVerified,
+  getClientReadiness,
+  getClientPlanFeeSummary,
+} from '../../shared/clientReadiness';
 
 const API = '/api';
 
@@ -178,6 +186,7 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
     firstName: '',
     lastName: '',
     dateOfBirth: '',
+    ssnLast4: '',
     email: '',
     phone: '',
     address: '',
@@ -185,7 +194,30 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
     state: '',
     zip: '',
     companyName: '',
+    ein: '',
   });
+  const [editingEin, setEditingEin] = useState(false);
+  const [quickEin, setQuickEin] = useState('');
+  const [quickCompanyName, setQuickCompanyName] = useState('');
+  const [dossierActionBusy, setDossierActionBusy] = useState(false);
+  const [feeBusy, setFeeBusy] = useState(false);
+  const [showBureauWaiverModal, setShowBureauWaiverModal] = useState(false);
+  const [waiverReason, setWaiverReason] = useState('');
+  const [advanceError, setAdvanceError] = useState('');
+  const [activeDispatchDrawer, setActiveDispatchDrawer] = useState<'mailjet' | 'letterstream' | null>(null);
+  const [dispatchForm, setDispatchForm] = useState({
+    dispatchMode: 'PRINT_YOURSELF' as 'CLIENT_SELF' | 'AGENCY_PAID' | 'PRINT_YOURSELF',
+    monitoringProvider: '',
+    monitoringApiKey: '',
+    mailjetApiKey: '',
+    mailjetSecretKey: '',
+    mailjetFromEmail: '',
+    letterstreamApiKey: '',
+    letterstreamApiSecret: '',
+  });
+  const [dispatchSaving, setDispatchSaving] = useState(false);
+  const [dispatchNotice, setDispatchNotice] = useState('');
+  const [stripeCheckoutBusy, setStripeCheckoutBusy] = useState(false);
 
   // TrueBuild Corporate Credit Tradeline State
   const [truebuildData, setTruebuildData] = useState<{ profile?: TrueBuildProfile; vendors?: TrueBuildVendor[]; metrics?: TrueBuildMetrics } | null>(null);
@@ -219,6 +251,7 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
           firstName: c.firstName || '',
           lastName: c.lastName || '',
           dateOfBirth: c.dateOfBirth || c.creditProfile?.personalInfoOnReport?.dateOfBirth || '',
+          ssnLast4: c.ssnLast4 || c.creditProfile?.personalInfoOnReport?.ssnLast4 || '',
           email: c.email || '',
           phone: c.phone || '',
           address: c.address || '',
@@ -226,6 +259,22 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
           state: c.state || '',
           zip: c.zip || '',
           companyName: c.companyName || '',
+          ein: c.ein && !String(c.ein).includes('*') ? c.ein : '',
+        });
+        setQuickEin(c.ein && !String(c.ein).includes('*') ? c.ein : '');
+        setQuickCompanyName(c.companyName || '');
+        setDispatchForm({
+          dispatchMode:
+            c.serviceConnections?.dispatchMode ||
+            c.serviceConnections?.letterstream?.mode ||
+            'PRINT_YOURSELF',
+          monitoringProvider: c.serviceConnections?.monitoring?.provider || '',
+          monitoringApiKey: '',
+          mailjetApiKey: '',
+          mailjetSecretKey: '',
+          mailjetFromEmail: c.serviceConnections?.mailjet?.fromEmail || c.email || '',
+          letterstreamApiKey: '',
+          letterstreamApiSecret: '',
         });
       }
       if (json.data?.businessProfile) {
@@ -235,7 +284,30 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
     } finally { setLoading(false); }
   };
 
-  useEffect(() => { load(); }, [clientId]);
+  useEffect(() => {
+    load();
+    const hash = window.location.hash || '';
+    const qIdx = hash.indexOf('?');
+    const searchParams = new URLSearchParams(window.location.search || '');
+    const hashParams = qIdx >= 0 ? new URLSearchParams(hash.slice(qIdx + 1)) : new URLSearchParams();
+    const isPaidReturn =
+      hashParams.get('ls_paid') === '1' ||
+      hashParams.get('stripe_status') === 'success' ||
+      searchParams.get('ls_paid') === '1' ||
+      searchParams.get('stripe_status') === 'success';
+    const sessionId = hashParams.get('session_id') || searchParams.get('session_id');
+    if (isPaidReturn && sessionId) {
+      fetch(`${API}/clients/${clientId}/billing/letterstream-verify?session_id=${encodeURIComponent(sessionId)}`)
+        .then((r) => r.json())
+        .then((j) => {
+          if (j?.success && j?.data?.client) {
+            setClient(j.data.client);
+            setDispatchNotice('Stripe mailing postage verified! Agency-managed certified mail dispatch is active.');
+          }
+        })
+        .catch(() => {});
+    }
+  }, [clientId]);
 
 
   const submitLinkTradeline = async (e: React.FormEvent) => {
@@ -312,6 +384,19 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
   const saveUnifiedProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!client) return;
+    setAdvanceError('');
+    if (profileForm.ein.trim()) {
+      const cleanedEin = profileForm.ein.trim().replace(/-/g, '');
+      if (!/^\d{9}$/.test(cleanedEin)) {
+        setAdvanceError('Federal EIN must be 9 digits (XX-XXXXXXX), or leave blank to clear.');
+        return;
+      }
+    }
+    const cleanSsn4 = profileForm.ssnLast4.replace(/\D/g, '').slice(0, 4);
+    if (profileForm.ssnLast4.trim() && cleanSsn4.length !== 4) {
+      setAdvanceError('SSN Last 4 must be exactly 4 digits, or leave blank.');
+      return;
+    }
     setSavingProfile(true);
     try {
       const cleanState = profileForm.state.trim().toUpperCase().slice(0, 2);
@@ -327,6 +412,7 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
           firstName: profileForm.firstName.trim(),
           lastName: profileForm.lastName.trim(),
           dateOfBirth: profileForm.dateOfBirth.trim(),
+          ssnLast4: cleanSsn4,
           email: profileForm.email.trim(),
           phone: profileForm.phone.trim(),
           address: profileForm.address.trim(),
@@ -334,37 +420,270 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
           state: cleanState,
           zip: profileForm.zip.trim(),
           companyName: profileForm.companyName.trim(),
-          hasCompany: Boolean(profileForm.companyName.trim() || client.ein),
+          ...(profileForm.ein.trim() ? { ein: profileForm.ein.trim() } : {}),
+          hasCompany: Boolean(profileForm.companyName.trim() || profileForm.ein.trim() || client.ein),
           creditProfile: {
             ...client.creditProfile,
             personalInfoOnReport: {
               ...(client.creditProfile.personalInfoOnReport || {}),
               ...(fullName ? { fullName } : {}),
               ...(profileForm.dateOfBirth.trim() ? { dateOfBirth: profileForm.dateOfBirth.trim() } : {}),
+              ...(cleanSsn4 ? { ssnLast4: cleanSsn4 } : {}),
               ...(formattedAddr ? { currentAddress: formattedAddr } : {}),
             },
           },
         }),
       });
       const json = await res.json();
-      if (json.success && json.data) {
+      if (!res.ok || !json.success) {
+        setAdvanceError(json?.error || 'Failed to update client info.');
+        return;
+      }
+      if (json.data) {
         setClient(json.data);
         setEditingProfile(false);
+        await load();
       }
     } finally {
       setSavingProfile(false);
     }
   };
 
-  const advanceStage = async () => {
+  const saveQuickEin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!client) return;
+    setAdvanceError('');
+    if (quickEin.trim()) {
+      const cleaned = quickEin.trim().replace(/-/g, '');
+      if (!/^\d{9}$/.test(cleaned)) {
+        setAdvanceError('Federal EIN must be 9 digits (XX-XXXXXXX), or leave blank to clear.');
+        return;
+      }
+    }
+    setSavingProfile(true);
+    try {
+      const res = await fetch(`${API}/clients/${client.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(quickEin.trim() ? { ein: quickEin.trim() } : {}),
+          companyName: quickCompanyName.trim(),
+          hasCompany: Boolean(quickEin.trim() || quickCompanyName.trim() || client.ein),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setAdvanceError(json?.error || 'Failed to update EIN.');
+        return;
+      }
+      setEditingEin(false);
+      await load();
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const advanceStage = async (waiverText?: string) => {
+    if (!client) return;
+    setAdvanceError('');
+    if (nextStage === 'DOCS_VERIFIED' && !waiverText) {
+      const check = canAdvanceToDocsVerified(client);
+      if (!check.allowed) {
+        setShowBureauWaiverModal(true);
+        return;
+      }
+    }
     setAdvancingStage(true);
-    await fetch(`${API}/clients/${clientId}/advance`, { 
-      method: 'POST', 
-      headers: { 'Content-Type': 'application/json' }, 
-      body: JSON.stringify({}) 
+    try {
+      const res = await fetch(`${API}/clients/${clientId}/advance`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          waiverText
+            ? { waiveIncompleteBureaus: true, waiverReason: waiverText }
+            : {}
+        ),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        if (json?.code === 'INCOMPLETE_BUREAUS') {
+          setShowBureauWaiverModal(true);
+        }
+        setAdvanceError(json?.error || 'Could not advance stage.');
+        return;
+      }
+      setShowBureauWaiverModal(false);
+      setWaiverReason('');
+      await load();
+    } finally {
+      setAdvancingStage(false);
+    }
+  };
+
+  const toggleArchiveDossier = async () => {
+    if (!client) return;
+    const nextArchived = !client.archived;
+    if (
+      !window.confirm(
+        nextArchived
+          ? `Archive ${client.firstName} ${client.lastName}? You can restore anytime from Dashboard > Show Archived.`
+          : `Restore ${client.firstName} ${client.lastName} to active pipeline?`
+      )
+    ) {
+      return;
+    }
+    setDossierActionBusy(true);
+    try {
+      const res = await fetch(`${API}/clients/${client.id}/archive`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ archived: nextArchived }),
+      });
+      if (res.ok) await load();
+    } finally {
+      setDossierActionBusy(false);
+    }
+  };
+
+  const deleteClientDossier = async () => {
+    if (!client) return;
+    if (
+      !window.confirm(
+        `Permanently delete ${client.firstName} ${client.lastName}? This removes this dossier from storage.`
+      )
+    ) {
+      return;
+    }
+    setDossierActionBusy(true);
+    try {
+      const res = await fetch(`${API}/clients/${client.id}`, { method: 'DELETE' });
+      if (res.ok) {
+        navigate({ name: 'dashboard' });
+      }
+    } finally {
+      setDossierActionBusy(false);
+    }
+  };
+
+  const updateInvoiceStatus = async (payload: {
+    retainerStatus?: 'PENDING' | 'PAID';
+    status?: 'PENDING' | 'PAID' | 'OVERDUE';
+  }) => {
+    if (!client) return;
+    setFeeBusy(true);
+    try {
+      const res = await fetch(`${API}/clients/${client.id}/invoice`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (res.ok && json.success && json.data) {
+        setClient(json.data);
+      }
+    } finally {
+      setFeeBusy(false);
+    }
+  };
+
+  const removeClientDocument = async (docId: string) => {
+    if (!client) return;
+    const res = await fetch(`${API}/clients/${client.id}/documents/${docId}`, {
+      method: 'DELETE',
     });
-    await load();
-    setAdvancingStage(false);
+    const json = await res.json();
+    if (res.ok && json.success && json.data) {
+      setClient(json.data);
+    }
+  };
+
+  const autoFillDispatchFromDossier = () => {
+    if (!client) return;
+    setDispatchForm((prev) => ({
+      ...prev,
+      mailjetFromEmail: prev.mailjetFromEmail || client.email || '',
+    }));
+    const fullName = `${client.firstName} ${client.lastName}`.trim();
+    const addr = [client.address, client.city, client.state, client.zip].filter(Boolean).join(', ');
+    setDispatchNotice(
+      `Pre-filled setup fields from dossier: Sender "${fullName}" <${client.email || 'no-email'}>${
+        addr ? ` · Return Address "${addr}"` : ''
+      }.`
+    );
+  };
+
+  const saveClientDispatchSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!client) return;
+    setDispatchSaving(true);
+    setDispatchNotice('');
+    try {
+      const sc: any = {
+        dispatchMode: dispatchForm.dispatchMode,
+        monitoring: {
+          provider: dispatchForm.monitoringProvider.trim(),
+          ...(dispatchForm.monitoringApiKey.trim()
+            ? { apiKey: dispatchForm.monitoringApiKey.trim() }
+            : {}),
+        },
+        mailjet: {
+          mode: dispatchForm.dispatchMode === 'AGENCY_PAID' ? 'AGENCY_MANAGED' : 'CLIENT_SELF',
+          fromEmail: dispatchForm.mailjetFromEmail.trim(),
+          ...(dispatchForm.mailjetApiKey.trim()
+            ? { apiKey: dispatchForm.mailjetApiKey.trim() }
+            : {}),
+          ...(dispatchForm.mailjetSecretKey.trim()
+            ? { secretKey: dispatchForm.mailjetSecretKey.trim() }
+            : {}),
+        },
+        letterstream: {
+          mode: dispatchForm.dispatchMode,
+          ...(dispatchForm.letterstreamApiKey.trim()
+            ? { apiKey: dispatchForm.letterstreamApiKey.trim() }
+            : {}),
+          ...(dispatchForm.letterstreamApiSecret.trim()
+            ? { apiSecret: dispatchForm.letterstreamApiSecret.trim() }
+            : {}),
+        },
+      };
+      const res = await fetch(`${API}/clients/${client.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ serviceConnections: sc }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setDispatchNotice(json?.error || 'Failed to save dispatch settings.');
+        return;
+      }
+      setDispatchNotice('Saved per-client dispatch settings (no agency keys stored on client).');
+      await load();
+    } finally {
+      setDispatchSaving(false);
+    }
+  };
+
+  const launchStripePostageCheckout = async () => {
+    if (!client) return;
+    setStripeCheckoutBusy(true);
+    setDispatchNotice('');
+    try {
+      const res = await fetch(`${API}/clients/${client.id}/billing/letterstream-checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          letterCount: Math.max(1, client.disputes?.length || 1),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success || !json.data?.url) {
+        setDispatchNotice(json?.error || 'Stripe checkout unavailable.');
+        return;
+      }
+      window.location.href = json.data.url;
+    } finally {
+      setStripeCheckoutBusy(false);
+    }
   };
 
   const sendEmail = async (stage: EmailStage) => {
@@ -513,6 +832,11 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
             <span className="text-[11px] font-mono px-2.5 py-0.5 rounded uppercase tracking-wider bg-[#D4AF6A]/10 text-[#E4C484] border border-[#D4AF6A]/35">
               Plan {client.plan}
             </span>
+            {client.archived && (
+              <span className="text-[11px] font-mono px-2.5 py-0.5 rounded uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                ARCHIVED
+              </span>
+            )}
           </div>
           <p className="text-lux-secondary text-xs mt-1.5 font-mono">
             {client.companyName ? `${client.companyName} · ` : ''}
@@ -521,6 +845,28 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            disabled={dossierActionBusy}
+            onClick={toggleArchiveDossier}
+            title={client.archived ? 'Restore archived client' : 'Archive client'}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-canvas-base hover:border-amber-500/45 text-slate-300 hover:text-amber-300 text-xs font-medium transition-colors border border-white/[0.1]"
+          >
+            {client.archived ? <RotateCcw className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
+            <span>{client.archived ? 'Restore' : 'Archive'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={dossierActionBusy}
+            onClick={deleteClientDossier}
+            title="Delete client dossier"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-medium transition-colors border border-rose-500/30"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Delete</span>
+          </button>
+
           <button
             onClick={copyIntakeLink}
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-canvas-base hover:border-[#D4AF6A]/45 text-slate-200 text-xs font-medium transition-colors border border-white/[0.1]"
@@ -541,7 +887,7 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
 
           {nextStage && (
             <button
-              onClick={advanceStage}
+              onClick={() => void advanceStage()}
               disabled={advancingStage}
               className="flex items-center gap-1.5 bg-[#D4AF6A] hover:bg-[#E4C484] disabled:opacity-50 text-[#08090C] px-4 py-2 rounded-lg text-xs font-semibold transition-colors"
             >
@@ -559,6 +905,15 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
           )}
         </div>
       </div>
+
+      {advanceError && (
+        <div role="alert" className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200 flex items-center justify-between gap-3">
+          <span>{advanceError}</span>
+          <button type="button" onClick={() => setAdvanceError('')} className="text-rose-300 hover:text-white">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Unified Bureau Scorecard & Operational Summary */}
       <div className="rounded-xl bg-surface-subtle border border-white/[0.08] p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-6">
@@ -613,17 +968,51 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
             </div>
             <div>
               <div className="text-[10px] font-mono uppercase text-lux-tertiary">Fee Status</div>
-              <div
-                className={`font-mono font-semibold tabular-nums mt-0.5 ${
-                  client.invoice?.status === 'PAID'
-                    ? 'text-emerald-400'
-                    : client.invoice?.status === 'OVERDUE'
-                    ? 'text-rose-400'
-                    : 'text-[#E4C484]'
-                }`}
-              >
-                ${(client.invoice?.amount ?? 0).toLocaleString()} · {client.invoice?.status ?? 'PENDING'}
-              </div>
+              {(() => {
+                const fee = getClientPlanFeeSummary(client);
+                return (
+                  <div className="space-y-1 mt-0.5">
+                    <div
+                      className={`font-mono font-semibold tabular-nums ${
+                        fee.approvalStatus === 'PAID'
+                          ? 'text-emerald-400'
+                          : fee.approvalStatus === 'OVERDUE'
+                          ? 'text-rose-400'
+                          : 'text-[#E4C484]'
+                      }`}
+                    >
+                      ${fee.totalAgreementAmount.toLocaleString()} Total · Approval {fee.approvalStatus}
+                    </div>
+                    {client.plan === 'A' && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-slate-300">
+                        <span>
+                          $250 Initial: {fee.retainerStatus} · $1,000 Approval: {fee.approvalStatus}
+                        </span>
+                        {fee.retainerStatus !== 'PAID' && (
+                          <button
+                            type="button"
+                            disabled={feeBusy}
+                            onClick={() => void updateInvoiceStatus({ retainerStatus: 'PAID' })}
+                            className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[9px] text-emerald-300 hover:bg-emerald-500/20"
+                          >
+                            Mark $250 Paid
+                          </button>
+                        )}
+                        {fee.approvalStatus !== 'PAID' && (
+                          <button
+                            type="button"
+                            disabled={feeBusy}
+                            onClick={() => void updateInvoiceStatus({ status: 'PAID' })}
+                            className="rounded border border-[#D4AF6A]/40 bg-[#D4AF6A]/10 px-1.5 py-0.5 text-[9px] text-[#E4C484] hover:bg-[#D4AF6A]/20"
+                          >
+                            Mark $1k Paid
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
             <div>
               <div className="text-[10px] font-mono uppercase text-lux-tertiary">Agents / Letters</div>
@@ -677,21 +1066,17 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold text-sky-300">Personal Credit Data:</span>
             {(() => {
-              const r: any = (client as any).readiness || {};
-              const hasReports = Boolean(
-                r.directReports ||
-                  (client.creditProfile.reportText && client.creditProfile.reportText.length >= 50) ||
-                  client.creditProfile.currentScores.equifax ||
-                  client.creditProfile.currentScores.experian ||
-                  client.creditProfile.currentScores.transunion
-              );
+              const r = getClientReadiness(client);
               const eqReady = Boolean(client.creditProfile.currentScores.equifax || client.creditProfile.bureauSources?.equifax);
               const exReady = Boolean(client.creditProfile.currentScores.experian || client.creditProfile.bureauSources?.experian);
               const tuReady = Boolean(client.creditProfile.currentScores.transunion || client.creditProfile.bureauSources?.transunion);
+              const uploadedCount = [eqReady, exReady, tuReady].filter(Boolean).length;
               return (
                 <>
-                  <span className={`px-2 py-0.5 rounded font-mono text-[10px] border ${hasReports ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25' : 'bg-amber-500/10 text-amber-300 border-amber-500/25'}`}>
-                    3-Bureau Direct Upload: {hasReports ? `Active (${[eqReady && 'EQ', exReady && 'EX', tuReady && 'TU'].filter(Boolean).join('/') || 'Report On File'})` : 'Upload EQ / EX / TU'}
+                  <span className={`px-2 py-0.5 rounded font-mono text-[10px] border ${uploadedCount === 3 ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25' : r.bureauWaived ? 'bg-sky-500/10 text-sky-300 border-sky-500/25' : 'bg-amber-500/10 text-amber-300 border-amber-500/25'}`}>
+                    3-Bureau Upload: {uploadedCount}/3 ({[eqReady && 'EQ', exReady && 'EX', tuReady && 'TU'].filter(Boolean).join('/') || 'None'})
+                    {r.missingBureaus.length > 0 && !r.bureauWaived ? ` · Missing ${r.missingBureaus.join(', ')}` : ''}
+                    {r.bureauWaived ? ' · Waived' : ''}
                   </span>
                   <span className={`px-2 py-0.5 rounded font-mono text-[10px] border ${r.monitoring ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25' : 'bg-white/[0.04] text-slate-400 border-white/[0.1]'}`}>
                     Monitoring: {r.monitoring ? 'Connected' : 'Optional (Not Required)'}
@@ -702,13 +1087,46 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold text-[#E4C484]">Business &amp; Dispatch:</span>
-            {(['ein', 'mailjet', 'letterstream'] as const).map((k) => {
-              const ok = Boolean((client as any).readiness?.[k]);
-              const label = k === 'ein' ? `EIN ${client.ein || 'not entered'}` : k === 'mailjet' ? 'Mailjet' : 'LetterStream';
+            <button
+              type="button"
+              onClick={() => {
+                setTab('overview');
+                setEditingEin(true);
+              }}
+              className={`px-2 py-0.5 rounded font-mono text-[10px] border transition-colors ${
+                (client as any).readiness?.ein
+                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
+                  : 'bg-amber-500/10 text-amber-300 border-amber-500/25 hover:border-[#D4AF6A]'
+              }`}
+            >
+              EIN {client.ein ? `**-***${client.ein.replace(/\D/g, '').slice(-4)}` : 'not entered'} · Edit
+            </button>
+            {(['mailjet', 'letterstream'] as const).map((k) => {
+              const r = getClientReadiness(client);
+              const ok = Boolean(r[k]);
+              const label = k === 'mailjet' ? 'Mailjet' : 'LetterStream';
+              const statusLabel =
+                k === 'letterstream' &&
+                (client.serviceConnections?.letterstream?.mode === 'AGENCY_PAID' ||
+                  client.serviceConnections?.dispatchMode === 'AGENCY_PAID') &&
+                ok
+                  ? 'Agency Stripe Paid ✓'
+                  : ok
+                  ? 'Connected ✓'
+                  : 'Click to Connect / Stripe Mail';
               return (
-                <span key={k} className={`px-2 py-0.5 rounded font-mono text-[10px] border ${ok ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25' : 'bg-amber-500/10 text-amber-300 border-amber-500/25'}`}>
-                  {label}: {ok ? 'Connected' : 'Client to connect'}
-                </span>
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setActiveDispatchDrawer((cur) => (cur === k ? null : k))}
+                  className={`px-2 py-0.5 rounded font-mono text-[10px] border transition-colors ${
+                    ok
+                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
+                      : 'bg-amber-500/10 text-amber-300 border-amber-500/25 hover:border-[#D4AF6A]'
+                  }`}
+                >
+                  {label}: {statusLabel}
+                </button>
               );
             })}
           </div>
@@ -718,8 +1136,134 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
           <span className="text-[#D4AF6A] font-medium">Documents &amp; Auto-Fill</span>
           {' '}with zero monitoring subscription required, or optionally link{' '}
           <a className="text-[#D4AF6A] underline" href="https://www.smartcredit.com/join/?pid=81764" target="_blank" rel="noreferrer">SmartCredit</a>
-          {' '}/ IdentityIQ. Mailjet and LetterStream are connected by the client when ready.
+          {' '}/ IdentityIQ. Click Mailjet or LetterStream above to auto-fill client setup, connect client keys, or pay postage for Agency-managed Stripe mailing.
         </p>
+
+        {activeDispatchDrawer && (
+          <form onSubmit={saveClientDispatchSettings} className="mt-3 rounded-xl border border-[#D4AF6A]/40 bg-canvas-base p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-2.5">
+              <div className="font-semibold text-[#E4C484]">
+                {activeDispatchDrawer === 'mailjet'
+                  ? 'Mailjet Per-Client Dispatch & Sender Auto-Fill'
+                  : 'LetterStream Certified Mail & Stripe Postage Options'}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={autoFillDispatchFromDossier}
+                  className="inline-flex items-center gap-1 rounded border border-[#D4AF6A]/45 bg-[#D4AF6A]/10 px-2.5 py-1 text-[10px] font-mono text-[#E4C484] hover:bg-[#D4AF6A]/20"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Auto-Fill From Client Dossier</span>
+                </button>
+                <a
+                  href={activeDispatchDrawer === 'mailjet' ? 'https://app.mailjet.com/signup' : 'https://www.letterstream.com/'}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] text-[#D4AF6A] underline"
+                >
+                  <span>{activeDispatchDrawer === 'mailjet' ? 'Mailjet Signup' : 'LetterStream Portal'}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                <button type="button" onClick={() => setActiveDispatchDrawer(null)} className="text-slate-400 hover:text-white">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {dispatchNotice && (
+              <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200">
+                {dispatchNotice}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+              {[
+                { id: 'PRINT_YOURSELF' as const, label: 'Print & Mail Yourself (Free)', hint: 'Download & mail certified packets locally.' },
+                { id: 'CLIENT_SELF' as const, label: 'Client Enters Own API Keys', hint: 'Save client Mailjet/LetterStream keys below.' },
+                { id: 'AGENCY_PAID' as const, label: 'Agency Mails For Client (Stripe)', hint: 'Uses Agency LetterStream API after Stripe payment.' },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setDispatchForm((f) => ({ ...f, dispatchMode: m.id }))}
+                  className={`rounded-lg border p-2.5 text-left ${
+                    dispatchForm.dispatchMode === m.id
+                      ? 'border-[#D4AF6A] bg-[#D4AF6A]/10 text-white'
+                      : 'border-white/[0.1] bg-surface-subtle text-slate-300'
+                  }`}
+                >
+                  <div className="font-semibold text-[11px]">{m.label}</div>
+                  <div className="text-[10px] text-lux-tertiary mt-0.5">{m.hint}</div>
+                </button>
+              ))}
+            </div>
+
+            <div className="rounded-lg border border-white/[0.08] bg-surface-subtle p-2.5 text-[11px] text-slate-300">
+              <strong className="text-white">Pre-Filled Return / Sender Data:</strong>{' '}
+              {client.firstName} {client.lastName} &lt;{dispatchForm.mailjetFromEmail || client.email || 'no email'}&gt; ·{' '}
+              {[client.address, client.city, client.state, client.zip].filter(Boolean).join(', ') || 'No street address yet'}
+            </div>
+
+            {dispatchForm.dispatchMode === 'AGENCY_PAID' && (
+              <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-3 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="font-semibold text-emerald-200">
+                    {client.serviceConnections?.letterstream?.stripePaymentStatus === 'PAID'
+                      ? `Stripe Postage Active (${client.serviceConnections.letterstream.paidCredits ?? 0} mail credit(s) available)`
+                      : 'Pay Certified Mail Postage via Stripe Checkout (No card saved in CRM)'}
+                  </div>
+                  <div className="text-[10px] text-emerald-300/80">
+                    Estimated Packet Size: {Math.max(1, client.disputes?.length || 1)} certified letter(s)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={stripeCheckoutBusy}
+                  onClick={() => void launchStripePostageCheckout()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#08090C] font-bold px-3.5 py-2 text-xs"
+                >
+                  <CreditCard className="w-3.5 h-3.5" />
+                  <span>{stripeCheckoutBusy ? 'Opening Stripe…' : 'Pay via Stripe Checkout'}</span>
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Client Mailjet API Key</label>
+                <input type="password" autoComplete="new-password" placeholder="Keep blank to preserve" value={dispatchForm.mailjetApiKey} onChange={(e) => setDispatchForm({ ...dispatchForm, mailjetApiKey: e.target.value })} className="w-full rounded bg-surface-subtle border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
+              </div>
+              <div>
+                <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Client Mailjet Secret Key</label>
+                <input type="password" autoComplete="new-password" placeholder="Keep blank to preserve" value={dispatchForm.mailjetSecretKey} onChange={(e) => setDispatchForm({ ...dispatchForm, mailjetSecretKey: e.target.value })} className="w-full rounded bg-surface-subtle border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
+              </div>
+              <div>
+                <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Client Mailjet From Email</label>
+                <input type="email" autoComplete="off" value={dispatchForm.mailjetFromEmail} onChange={(e) => setDispatchForm({ ...dispatchForm, mailjetFromEmail: e.target.value })} className="w-full rounded bg-surface-subtle border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
+              </div>
+              <div>
+                <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Client LetterStream API Key</label>
+                <input type="password" autoComplete="new-password" placeholder="Keep blank to preserve" value={dispatchForm.letterstreamApiKey} onChange={(e) => setDispatchForm({ ...dispatchForm, letterstreamApiKey: e.target.value })} className="w-full rounded bg-surface-subtle border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
+              </div>
+              <div>
+                <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Client LetterStream API Secret</label>
+                <input type="password" autoComplete="new-password" placeholder="Keep blank to preserve" value={dispatchForm.letterstreamApiSecret} onChange={(e) => setDispatchForm({ ...dispatchForm, letterstreamApiSecret: e.target.value })} className="w-full rounded bg-surface-subtle border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
+              </div>
+              <div>
+                <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Monitoring (SmartCredit / IdentityIQ)</label>
+                <input autoComplete="off" placeholder="Blank unless connected" value={dispatchForm.monitoringProvider} onChange={(e) => setDispatchForm({ ...dispatchForm, monitoringProvider: e.target.value })} className="w-full rounded bg-surface-subtle border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button type="submit" disabled={dispatchSaving} className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF6A] hover:bg-[#E4C484] text-[#08090C] font-semibold px-4 py-1.5 text-xs">
+                <Check className="w-3.5 h-3.5" />
+                <span>{dispatchSaving ? 'Saving…' : 'Save Client Dispatch Settings'}</span>
+              </button>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* Left Dossier Rail + Active Workspace */}
@@ -848,6 +1392,25 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                     existingDocuments={client.documents || []}
                     fieldSources={client.fieldSources || {}}
                     missingChecklist={(client as any).missingDocumentChecklist || []}
+                    existingScores={client.creditProfile.currentScores}
+                    currentValues={{
+                      fullName: `${client.firstName} ${client.lastName}`.trim(),
+                      firstName: client.firstName,
+                      lastName: client.lastName,
+                      dateOfBirth: client.dateOfBirth || '',
+                      ssnLast4: client.ssnLast4 || client.creditProfile?.personalInfoOnReport?.ssnLast4 || '',
+                      email: client.email,
+                      phone: client.phone,
+                      address: client.address,
+                      city: client.city,
+                      state: client.state,
+                      zip: client.zip,
+                      companyName: client.companyName || '',
+                      ein: client.ein || '',
+                      businessType: client.businessType || '',
+                      monitoringProvider: client.serviceConnections?.monitoring?.provider || '',
+                    }}
+                    onRemoveDocument={removeClientDocument}
                     onClientUpdated={(updated) => setClient(updated)}
                   />
                 </div>
@@ -956,6 +1519,14 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                           <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Company (Optional)</label>
                           <input value={profileForm.companyName} onChange={(e) => setProfileForm({ ...profileForm, companyName: e.target.value })} className="w-full rounded-lg bg-canvas-base border border-white/[0.1] px-2.5 py-1.5 text-xs text-white" />
                         </div>
+                        <div>
+                          <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Federal EIN (Editable · XX-XXXXXXX)</label>
+                          <input name="dossier-edit-ein" autoComplete="off" placeholder={client.ein ? `Current: ${client.ein} (enter 9 digits to change)` : 'XX-XXXXXXX'} value={profileForm.ein} onChange={(e) => setProfileForm({ ...profileForm, ein: e.target.value })} className="w-full rounded-lg bg-canvas-base border border-white/[0.1] px-2.5 py-1.5 text-xs text-white font-mono" />
+                        </div>
+                        <div>
+                          <label className="text-[10px] font-mono text-lux-tertiary block mb-1">SSN Last 4 (Optional)</label>
+                          <input name="dossier-edit-ssn-last4" autoComplete="off" maxLength={4} inputMode="numeric" placeholder="1234" value={profileForm.ssnLast4} onChange={(e) => setProfileForm({ ...profileForm, ssnLast4: e.target.value.replace(/\D/g, '').slice(0, 4) })} className="w-full rounded-lg bg-canvas-base border border-white/[0.1] px-2.5 py-1.5 text-xs text-white font-mono" />
+                        </div>
                         <div className="sm:col-span-3 grid grid-cols-1 sm:grid-cols-4 gap-3">
                           <div className="sm:col-span-2">
                             <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Street Address</label>
@@ -984,7 +1555,7 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                         </div>
                       </form>
                     ) : (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs pt-1">
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs pt-1">
                         <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
                           <div className="text-[10px] font-mono text-lux-tertiary">Legal Name</div>
                           <div className="font-semibold text-white mt-0.5 truncate">{client.firstName} {client.lastName}</div>
@@ -992,6 +1563,14 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                         <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
                           <div className="text-[10px] font-mono text-lux-tertiary">Date of Birth</div>
                           <div className="font-mono text-white mt-0.5">{client.dateOfBirth || client.creditProfile?.personalInfoOnReport?.dateOfBirth || 'Pending ID'}</div>
+                        </div>
+                        <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
+                          <div className="text-[10px] font-mono text-lux-tertiary">SSN Last 4</div>
+                          <div className="font-mono text-white mt-0.5">
+                            {client.ssnLast4 || client.creditProfile?.personalInfoOnReport?.ssnLast4
+                              ? `***-**-${client.ssnLast4 || client.creditProfile?.personalInfoOnReport?.ssnLast4}`
+                              : 'Optional'}
+                          </div>
                         </div>
                         <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
                           <div className="text-[10px] font-mono text-lux-tertiary">Contact</div>
@@ -1019,6 +1598,7 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                     verifiedIdentity={{
                       fullName: [client.firstName, client.lastName].filter(Boolean).join(' '),
                       dateOfBirth: client.dateOfBirth || client.creditProfile?.personalInfoOnReport?.dateOfBirth,
+                      ssnLast4: client.ssnLast4 || client.creditProfile?.personalInfoOnReport?.ssnLast4,
                       address: [client.address, [client.city, client.state].filter(Boolean).join(', '), client.zip].filter(Boolean).join(' '),
                       dlVerified: ['firstName', 'lastName', 'dateOfBirth', 'address'].some(
                         (k) => client.fieldSources?.[k]?.category === 'GOVERNMENT_ID'
@@ -1059,7 +1639,16 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                             </h3>
                             <div className="grid grid-cols-3 gap-2 text-xs pt-1">
                               <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
-                                <div className="text-[10px] font-mono text-lux-tertiary">EIN</div>
+                                <div className="flex items-center justify-between">
+                                  <div className="text-[10px] font-mono text-lux-tertiary">EIN</div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingEin((v) => !v)}
+                                    className="text-[10px] font-mono text-[#D4AF6A] hover:underline"
+                                  >
+                                    {editingEin ? 'Cancel' : 'Edit'}
+                                  </button>
+                                </div>
                                 <div className="font-mono font-semibold text-white mt-0.5 truncate">{client.ein || 'Pending'}</div>
                               </div>
                               <div className="rounded-lg bg-canvas-base border border-white/[0.07] p-2.5">
@@ -1073,6 +1662,63 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
                                 <div className="font-mono font-semibold text-white mt-0.5">{bizAuditsDone} / 5</div>
                               </div>
                             </div>
+                            {editingEin && (
+                              <form onSubmit={saveQuickEin} className="mt-2 rounded-lg border border-[#D4AF6A]/40 bg-canvas-base p-3 space-y-2 text-xs">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  <div>
+                                    <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Entity / Company Name</label>
+                                    <input
+                                      value={quickCompanyName}
+                                      onChange={(e) => setQuickCompanyName(e.target.value)}
+                                      placeholder="Apex Ventures LLC"
+                                      className="w-full rounded bg-surface-subtle border border-white/[0.1] px-2.5 py-1.5 text-xs text-white"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="text-[10px] font-mono text-lux-tertiary block mb-1">Federal EIN (XX-XXXXXXX)</label>
+                                    <input
+                                      name="quick-edit-ein"
+                                      autoComplete="off"
+                                      value={quickEin}
+                                      onChange={(e) => setQuickEin(e.target.value)}
+                                      placeholder={client.ein ? `Current: ${client.ein}` : 'XX-XXXXXXX'}
+                                      className="w-full rounded bg-surface-subtle border border-white/[0.1] px-2.5 py-1.5 text-xs text-white font-mono"
+                                    />
+                                  </div>
+                                </div>
+                                <div className="flex justify-end gap-2">
+                                  {client.ein && (
+                                    <button
+                                      type="button"
+                                      disabled={savingProfile}
+                                      onClick={async () => {
+                                        setSavingProfile(true);
+                                        try {
+                                          const r = await fetch(`${API}/clients/${client.id}`, {
+                                            method: 'PATCH',
+                                            headers: { 'Content-Type': 'application/json' },
+                                            body: JSON.stringify({ ein: '' }),
+                                          });
+                                          if (r.ok) {
+                                            setQuickEin('');
+                                            setEditingEin(false);
+                                            await load();
+                                          }
+                                        } finally {
+                                          setSavingProfile(false);
+                                        }
+                                      }}
+                                      className="rounded border border-rose-500/35 bg-rose-500/10 px-3 py-1 text-[11px] text-rose-300 hover:bg-rose-500/20"
+                                    >
+                                      Clear EIN
+                                    </button>
+                                  )}
+                                  <button type="submit" disabled={savingProfile} className="rounded bg-[#D4AF6A] hover:bg-[#E4C484] px-3 py-1 text-[11px] font-semibold text-[#08090C]">
+                                    {savingProfile ? 'Saving…' : 'Save EIN & Entity'}
+                                  </button>
+                                </div>
+                              </form>
+                            )}
                           </div>
                           <div className="flex flex-wrap gap-2">
                             <button
@@ -2324,6 +2970,69 @@ export function ClientDetail({ clientId, navigate, demoEnabled = false }: Props)
           </div>
         )}
       </AnimatePresence>
+
+      {showBureauWaiverModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-amber-500/45 bg-surface-subtle p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-2 border-b border-white/[0.08] pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 text-amber-400" />
+                  <span>All 3 Bureau Reports Required Before Docs Verified</span>
+                </h3>
+                <p className="text-xs text-amber-200 mt-1">
+                  Missing bureaus: {canAdvanceToDocsVerified(client).missingBureaus.join(', ')}. Upload all 3 reports or document an explicit partial-bureau waiver.
+                </p>
+              </div>
+              <button type="button" onClick={() => setShowBureauWaiverModal(false)} className="text-slate-400 hover:text-white">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBureauWaiverModal(false);
+                  setTab('documents');
+                }}
+                className="w-full rounded-lg border border-[#D4AF6A]/45 bg-[#D4AF6A]/10 py-2 font-semibold text-[#E4C484] hover:bg-[#D4AF6A]/20"
+              >
+                Upload Missing Bureau Reports Instead
+              </button>
+              <div className="pt-2 border-t border-white/[0.08]">
+                <label className="text-[10px] font-mono uppercase text-lux-tertiary block mb-1">
+                  Or Record Explicit Partial-Bureau Waiver Reason *
+                </label>
+                <input
+                  value={waiverReason}
+                  onChange={(e) => setWaiverReason(e.target.value)}
+                  placeholder="e.g. Client requested TransUnion-only round 1"
+                  className="w-full rounded-lg bg-canvas-base border border-white/[0.12] px-3 py-2 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowBureauWaiverModal(false)}
+                className="px-3 py-1.5 rounded-lg text-xs text-slate-400 hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!waiverReason.trim() || advancingStage}
+                onClick={() => void advanceStage(waiverReason.trim())}
+                className="px-4 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-[#08090C] text-xs font-bold"
+              >
+                Confirm Partial Waiver &amp; Advance
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

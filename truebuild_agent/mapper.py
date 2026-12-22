@@ -132,26 +132,100 @@ async def ai_extract(document_id, pages, redaction_reviewed=True, external_proce
                 if isinstance(p, dict)
             )
     elif nvidia_key:
-        payload = json.dumps(
-            {
-                "model": nvidia_model,
-                "messages": [
-                    {"role": "system", "content": PROMPT},
-                    {"role": "user", "content": doc_payload},
-                ],
-                "temperature": 0.1,
-                "max_tokens": 4096,
-            }
-        ).encode("utf-8")
-        req = urllib.request.Request(
-            "https://integrate.api.nvidia.com/v1/chat/completions",
-            data=payload,
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {nvidia_key}"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            raw_json_str = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+        import urllib.error
+
+        candidates = []
+        for candidate in [
+            nvidia_model,
+            "meta/llama-3.3-70b-instruct",
+            "meta/llama-4-maverick-17b-128e-instruct",
+            "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+            "qwen/qwen2.5-72b-instruct",
+            "meta/llama-3.1-8b-instruct",
+        ]:
+            if candidate and candidate not in candidates:
+                candidates.append(candidate)
+
+        tried = set()
+        saw_404 = False
+        for model_id in candidates:
+            tried.add(model_id)
+            payload = json.dumps(
+                {
+                    "model": model_id,
+                    "messages": [
+                        {"role": "system", "content": PROMPT},
+                        {"role": "user", "content": doc_payload},
+                    ],
+                    "temperature": 0.1,
+                    "max_tokens": 4096,
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                "https://integrate.api.nvidia.com/v1/chat/completions",
+                data=payload,
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {nvidia_key}"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    raw_json_str = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                    if raw_json_str:
+                        break
+            except urllib.error.HTTPError as exc:
+                if exc.code in (400, 404, 422, 429, 500, 502, 503):
+                    if exc.code == 404:
+                        saw_404 = True
+                    continue
+                raise
+
+        if not raw_json_str and saw_404:
+            try:
+                mreq = urllib.request.Request(
+                    "https://integrate.api.nvidia.com/v1/models",
+                    headers={"Authorization": f"Bearer {nvidia_key}"},
+                    method="GET",
+                )
+                with urllib.request.urlopen(mreq, timeout=10) as mresp:
+                    models_json = json.loads(mresp.read().decode("utf-8"))
+                discovered = [
+                    str(m.get("id") or "")
+                    for m in models_json.get("data", [])
+                    if isinstance(m, dict)
+                    and m.get("id")
+                    and str(m.get("id")) not in tried
+                    and not re.search(r"(embed|rerank|reward|guard|parse|paddleocr)", str(m.get("id")), re.I)
+                    and re.search(r"(llama|nemotron|qwen|mistral|gemma|deepseek)", str(m.get("id")), re.I)
+                ]
+                for model_id in discovered[:5]:
+                    payload = json.dumps(
+                        {
+                            "model": model_id,
+                            "messages": [
+                                {"role": "system", "content": PROMPT},
+                                {"role": "user", "content": doc_payload},
+                            ],
+                            "temperature": 0.1,
+                            "max_tokens": 4096,
+                        }
+                    ).encode("utf-8")
+                    req = urllib.request.Request(
+                        "https://integrate.api.nvidia.com/v1/chat/completions",
+                        data=payload,
+                        headers={"Content-Type": "application/json", "Authorization": f"Bearer {nvidia_key}"},
+                        method="POST",
+                    )
+                    try:
+                        with urllib.request.urlopen(req, timeout=30) as resp:
+                            data = json.loads(resp.read().decode("utf-8"))
+                            raw_json_str = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                            if raw_json_str:
+                                break
+                    except urllib.error.HTTPError:
+                        continue
+            except Exception:
+                pass
 
     if not raw_json_str:
         return {

@@ -31,6 +31,7 @@ export interface PersonalCreditBreakdownProps {
     fullName?: string;
     dateOfBirth?: string;
     address?: string;
+    ssnLast4?: string;
     dlVerified?: boolean;
   };
   reportSummary?: CreditReportSummaryMetrics;
@@ -297,6 +298,36 @@ export function PersonalCreditBreakdown({
             <div className="text-[11px] text-lux-secondary pt-1 border-t border-white/[0.06]">
               <span className="font-mono uppercase text-[10px] text-lux-tertiary mr-2">Previous / Report Addresses (Scrub Check):</span>
               {personalInfoOnReport.previousAddresses.join(' · ')}
+            </div>
+          )}
+          {(personalInfoOnReport?.identityMismatchWarning ||
+            (personalInfoOnReport?.nameVariants && personalInfoOnReport.nameVariants.length > 0)) && (
+            <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2.5 space-y-1.5 text-[11px]">
+              {personalInfoOnReport?.identityMismatchWarning && (
+                <div className="text-rose-200 font-medium">
+                  Identity Mismatch Flag: {personalInfoOnReport.identityMismatchWarning}
+                </div>
+              )}
+              {personalInfoOnReport?.nameVariants && personalInfoOnReport.nameVariants.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono uppercase text-[10px] text-rose-300">
+                    Report Name Variants (Dispute / Scrub):
+                  </span>
+                  {personalInfoOnReport.nameVariants.map((nv) => (
+                    <span
+                      key={nv}
+                      className="rounded border border-rose-400/35 bg-black/30 px-2 py-0.5 font-mono text-[10px] text-rose-200"
+                    >
+                      {nv}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {verifiedIdentity?.ssnLast4 && !personalInfoOnReport?.ssnLast4 && (
+            <div className="text-[11px] text-lux-secondary font-mono">
+              Verified Dossier SSN Last 4: ***-**-{verifiedIdentity.ssnLast4}
             </div>
           )}
         </div>

@@ -386,6 +386,7 @@ export function buildClientPortalBundle(client: Client) {
       firstName: client.firstName,
       lastName: client.lastName,
       dateOfBirth: client.dateOfBirth || client.creditProfile?.personalInfoOnReport?.dateOfBirth || '',
+      ssnLast4: client.ssnLast4 || client.creditProfile?.personalInfoOnReport?.ssnLast4 || '',
       email: client.email,
       phone: client.phone,
       address: client.address,
@@ -394,6 +395,29 @@ export function buildClientPortalBundle(client: Client) {
       zip: client.zip,
       companyName: client.companyName,
       businessType: client.businessType || '',
+      bureauWaiver: client.bureauWaiver,
+      serviceConnections: {
+        dispatchMode: client.serviceConnections?.dispatchMode,
+        monitoring: client.serviceConnections?.monitoring
+          ? { provider: client.serviceConnections.monitoring.provider }
+          : undefined,
+        mailjet: client.serviceConnections?.mailjet
+          ? {
+              fromEmail: client.serviceConnections.mailjet.fromEmail,
+              fromName: client.serviceConnections.mailjet.fromName,
+              mode: client.serviceConnections.mailjet.mode,
+              apiKeyConfigured: Boolean(client.serviceConnections.mailjet.apiKey),
+            }
+          : undefined,
+        letterstream: client.serviceConnections?.letterstream
+          ? {
+              mode: client.serviceConnections.letterstream.mode,
+              stripePaymentStatus: client.serviceConnections.letterstream.stripePaymentStatus,
+              paidCredits: client.serviceConnections.letterstream.paidCredits,
+              apiKeyConfigured: Boolean(client.serviceConnections.letterstream.apiKey),
+            }
+          : undefined,
+      },
       hasCompany:
         client.hasCompany !== undefined
           ? client.hasCompany

@@ -33,7 +33,8 @@ import { validateProductionEin } from '../../shared/einGenerator.js';
 import { appendLifecycleTransition, canDispatchLetter } from '../../shared/disputeLifecycle.js';
 import { getRequestUser } from '../core/auth.js';
 import { DEFAULT_WORKSPACE_ID, filterClientsByWorkspace, recordAuditEvent } from '../core/security.js';
-import { getClientReadiness, maskEin } from '../../shared/clientReadiness.js';
+import { canAdvanceToDocsVerified, getClientReadiness, maskEin } from '../../shared/clientReadiness.js';
+import { createLetterStreamStripeCheckout, verifyLetterStreamStripeCheckout } from '../core/letterstream.js';
 import { scheduleDisputeTimers } from '../../shared/disputeTimers.js';
 import {
   initializePositiveReportingSuite,
@@ -84,10 +85,72 @@ function mergeConnections(existing: Client['serviceConnections'], incoming: any)
 }
 
 
-// GET all clients (workspace-scoped when workspaceId query parameter is specified)
+function findDuplicateMatches(
+  allClients: Client[],
+  candidate: {
+    firstName?: string;
+    lastName?: string;
+    email?: string;
+    companyName?: string;
+    ein?: string;
+    excludeId?: string;
+  }
+) {
+  const emailLow = (candidate.email || '').trim().toLowerCase();
+  const fullNameLow = `${candidate.firstName || ''} ${candidate.lastName || ''}`.trim().toLowerCase();
+  const companyLow = (candidate.companyName || '').trim().toLowerCase();
+  const einDigits = (candidate.ein || '').replace(/\D/g, '');
+
+  const matches: Array<{
+    id: string;
+    fullName: string;
+    companyName: string;
+    email: string;
+    einMasked: string;
+    stage: PipelineStage;
+    reasons: string[];
+  }> = [];
+
+  for (const c of allClients) {
+    if (c.archived) continue;
+    if (candidate.excludeId && c.id === candidate.excludeId) continue;
+    const reasons: string[] = [];
+    if (emailLow && c.email && c.email.trim().toLowerCase() === emailLow) reasons.push('Email');
+    const cName = `${c.firstName || ''} ${c.lastName || ''}`.trim().toLowerCase();
+    if (fullNameLow && cName && fullNameLow.length >= 4 && cName === fullNameLow) reasons.push('Legal Name');
+    if (companyLow && c.companyName && companyLow.length >= 3 && c.companyName.trim().toLowerCase() === companyLow) reasons.push('Company Name');
+    const cEin = (c.ein || '').replace(/\D/g, '');
+    if (einDigits.length === 9 && cEin === einDigits) reasons.push('Federal EIN');
+    if (reasons.length > 0) {
+      matches.push({
+        id: c.id,
+        fullName: `${c.firstName} ${c.lastName}`.trim(),
+        companyName: c.companyName || '',
+        email: c.email || '',
+        einMasked: c.ein ? maskEin(c.ein) : '',
+        stage: c.stage,
+        reasons,
+      });
+    }
+  }
+  return matches;
+}
+
+// POST /api/clients/check-duplicate
+clientRouter.post('/check-duplicate', (req, res) => {
+  const workspaceId = typeof req.body?.workspaceId === 'string' ? req.body.workspaceId : undefined;
+  const scoped = filterClientsByWorkspace(getAllClients(), workspaceId);
+  const matches = findDuplicateMatches(scoped, req.body || {});
+  res.json({ success: true, data: { hasDuplicates: matches.length > 0, matches } });
+});
+
+// GET all clients (workspace-scoped when workspaceId query parameter is specified; excludes archived unless includeArchived=true)
 clientRouter.get('/', (req, res) => {
   const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined;
-  const scoped = filterClientsByWorkspace(getAllClients(), workspaceId);
+  const includeArchived = req.query.includeArchived === 'true';
+  const scoped = filterClientsByWorkspace(getAllClients(), workspaceId).filter(
+    (c) => includeArchived || !c.archived
+  );
   res.json({ success: true, data: scoped.map(maskClient) });
 });
 
@@ -119,6 +182,7 @@ clientRouter.get('/intake/:token', (req, res) => {
       hasCompany: client.hasCompany,
       businessType: client.businessType || client.businessProfile?.entityType || '',
       einMasked: client.ein ? `***-**-${client.ein.slice(-4)}` : 'Pending Upload',
+      ssnLast4: client.ssnLast4 || client.creditProfile?.personalInfoOnReport?.ssnLast4 || '',
       businessProfile: client.businessProfile || {},
       fieldSources: client.fieldSources || {},
       plan: client.plan,
@@ -145,7 +209,14 @@ clientRouter.post('/', async (req, res) => {
   }
 
   const plan: PricingPlan = body.plan === 'B' ? 'B' : 'A';
-  const invoiceAmount = plan === 'A' ? 1000 : 1500;
+  const isPlanA = plan === 'A';
+  const retainerAmount = isPlanA ? 250 : 0;
+  const approvalFeeAmount = isPlanA ? 1000 : 1500;
+  const invoiceAmount = retainerAmount + approvalFeeAmount;
+  const cleanSsn4 =
+    typeof body.ssnLast4 === 'string' && /^\d{4}$/.test(body.ssnLast4.replace(/\D/g, '').slice(-4))
+      ? body.ssnLast4.replace(/\D/g, '').slice(-4)
+      : undefined;
   const baselineScores = body.creditProfile?.currentScores || {};
   const hasAnyScore = Boolean(baselineScores.equifax || baselineScores.experian || baselineScores.transunion);
 
@@ -155,6 +226,7 @@ clientRouter.post('/', async (req, res) => {
     firstName: body.firstName ?? '',
     lastName: body.lastName ?? '',
     ...(typeof body.dateOfBirth === 'string' && body.dateOfBirth.trim() ? { dateOfBirth: body.dateOfBirth.trim() } : {}),
+    ...(cleanSsn4 ? { ssnLast4: cleanSsn4 } : {}),
     email: body.email ?? '',
     phone: body.phone ?? '',
     address: body.address ?? '',
@@ -214,7 +286,12 @@ clientRouter.post('/', async (req, res) => {
       id: uuidv4(),
       clientId: '',
       amount: invoiceAmount,
-      lineItem: 'Commercial Underwriting & Business Credit Consulting Services',
+      retainerAmount,
+      retainerStatus: isPlanA ? (body.retainerPaid ? 'PAID' : 'PENDING') : 'WAIVED',
+      approvalFeeAmount,
+      lineItem: isPlanA
+        ? 'Tier A — $250 Initial Retainer + $1,000 Upon First Facility Approval'
+        : 'Tier B — $0 Upfront + $1,500 Deferred Performance Fee',
       status: 'PENDING',
       issuedAt: '',
       dueAt: '',
@@ -254,21 +331,36 @@ clientRouter.patch('/:id', (req, res) => {
   }
   delete incoming.readiness;
   delete incoming.missingDocumentChecklist;
+  if (incoming.ssnLast4 !== undefined) {
+    const clean4 = String(incoming.ssnLast4 || '').replace(/\D/g, '').slice(-4);
+    if (!String(incoming.ssnLast4 || '').trim()) {
+      incoming.ssnLast4 = undefined;
+    } else if (clean4.length === 4) {
+      incoming.ssnLast4 = clean4;
+    } else {
+      return res.status(400).json({ success: false, error: 'SSN Last 4 must be exactly 4 digits.' });
+    }
+  }
   const seedEins = [
     ...(getRawStore().seedEinRegistry || []),
     ...getAllClients().filter((c) => c.seeded && c.ein).map((c) => c.ein as string),
   ];
-  if (incoming.ein !== undefined && String(incoming.ein).trim() !== '') {
-    const einCheck = validateProductionEin(String(incoming.ein), {
-      allowSeeded: Boolean(client.seeded),
-      extraSeedEins: seedEins,
-    });
-    if (!einCheck.valid) {
-      return res.status(400).json({ success: false, error: einCheck.reason });
+  if (incoming.ein !== undefined) {
+    if (String(incoming.ein).trim() === '') {
+      incoming.ein = undefined;
+    } else {
+      const einCheck = validateProductionEin(String(incoming.ein), {
+        allowSeeded: Boolean(client.seeded),
+        extraSeedEins: seedEins,
+      });
+      if (!einCheck.valid) {
+        return res.status(400).json({ success: false, error: einCheck.reason });
+      }
+      incoming.ein = einCheck.formatted;
     }
-    incoming.ein = einCheck.formatted;
   }
   const updated = { ...client, ...incoming, id: client.id, updatedAt: new Date().toISOString() };
+  evaluateClientFundability(updated);
   saveClient(updated);
   recordAuditEvent({
     workspaceId: updated.workspaceId || DEFAULT_WORKSPACE_ID,
@@ -283,8 +375,62 @@ clientRouter.patch('/:id', (req, res) => {
   res.json({ success: true, data: maskClient(updated) });
 });
 
-// POST advance pipeline stage + trigger email
+// PATCH /api/clients/:id/archive — Archive or restore duplicate/inactive dossier cleanly without losing audit trail
+clientRouter.patch('/:id/archive', (req, res) => {
+  const actor = getRequestUser(req);
+  const client = getClientById(req.params.id);
+  if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
+  const archived = req.body?.archived !== false;
+  client.archived = archived;
+  client.archivedAt = archived ? new Date().toISOString() : undefined;
+  saveClient(client);
+  recordAuditEvent({
+    workspaceId: client.workspaceId || DEFAULT_WORKSPACE_ID,
+    actorEmail: actor.email,
+    actorRole: actor.role,
+    action: archived ? 'CLIENT_ARCHIVED' : 'CLIENT_RESTORED',
+    resourceType: 'CLIENT',
+    resourceId: client.id,
+    summary: `${archived ? 'Archived' : 'Restored'} dossier for ${client.firstName} ${client.lastName}`.trim(),
+    ip: req.ip,
+  });
+  res.json({ success: true, data: maskClient(client) });
+});
+
+// PATCH /api/clients/:id/invoice — Update $250 retainer or approval fee payment status
+clientRouter.patch('/:id/invoice', (req, res) => {
+  const actor = getRequestUser(req);
+  const client = getClientById(req.params.id);
+  if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
+  if (!client.invoice) {
+    return res.status(400).json({ success: false, error: 'Client invoice is not initialized.' });
+  }
+  const { retainerStatus, status } = req.body || {};
+  if (retainerStatus && ['PENDING', 'PAID', 'WAIVED'].includes(retainerStatus)) {
+    client.invoice.retainerStatus = retainerStatus;
+    client.invoice.retainerPaidAt = retainerStatus === 'PAID' ? new Date().toISOString() : undefined;
+  }
+  if (status && ['PENDING', 'PAID', 'OVERDUE'].includes(status)) {
+    client.invoice.status = status;
+    client.invoice.paidAt = status === 'PAID' ? new Date().toISOString() : undefined;
+  }
+  saveClient(client);
+  recordAuditEvent({
+    workspaceId: client.workspaceId || DEFAULT_WORKSPACE_ID,
+    actorEmail: actor.email,
+    actorRole: actor.role,
+    action: 'CLIENT_INVOICE_UPDATED',
+    resourceType: 'CLIENT',
+    resourceId: client.id,
+    summary: `Updated fee status for ${client.firstName} ${client.lastName} (retainer=${client.invoice.retainerStatus}, approval=${client.invoice.status})`,
+    ip: req.ip,
+  });
+  res.json({ success: true, data: maskClient(client) });
+});
+
+// POST advance pipeline stage + enforce 3-bureau verification gate before DOCS_VERIFIED
 clientRouter.post('/:id/advance', async (req, res) => {
+  const actor = getRequestUser(req);
   const client = getClientById(req.params.id);
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
 
@@ -300,6 +446,39 @@ clientRouter.post('/:id/advance', async (req, res) => {
 
   const transition = stageMap[client.stage];
   if (!transition) return res.status(400).json({ success: false, error: 'Cannot advance from current stage' });
+
+  if (transition.nextStage === 'DOCS_VERIFIED') {
+    const waive = Boolean(req.body?.waiveIncompleteBureaus);
+    const waiverReason = typeof req.body?.waiverReason === 'string' ? req.body.waiverReason.trim() : '';
+    const check = canAdvanceToDocsVerified(client, { waiveIncompleteBureaus: waive, waiverReason });
+    if (!check.allowed) {
+      return res.status(400).json({
+        success: false,
+        code: 'INCOMPLETE_BUREAUS',
+        missingBureaus: check.missingBureaus,
+        error: check.reason,
+      });
+    }
+    if (check.missingBureaus.length > 0 && waive && !client.bureauWaiver?.waived) {
+      client.bureauWaiver = {
+        waived: true,
+        missingBureaus: check.missingBureaus,
+        reason: waiverReason,
+        waivedBy: actor.email,
+        waivedAt: new Date().toISOString(),
+      };
+      recordAuditEvent({
+        workspaceId: client.workspaceId || DEFAULT_WORKSPACE_ID,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        action: 'BUREAU_VERIFICATION_WAIVED',
+        resourceType: 'CLIENT',
+        resourceId: client.id,
+        summary: `Explicitly waived missing bureau report(s) (${check.missingBureaus.join(', ')}): ${waiverReason}`,
+        ip: req.ip,
+      });
+    }
+  }
 
   client.stage = transition.nextStage;
 
@@ -318,6 +497,10 @@ clientRouter.post('/:id/advance', async (req, res) => {
     if (client.invoice) {
       client.invoice.status = 'PAID';
       client.invoice.paidAt = new Date().toISOString();
+      if (client.plan === 'A') {
+        client.invoice.retainerStatus = 'PAID';
+        client.invoice.retainerPaidAt = client.invoice.retainerPaidAt || client.invoice.paidAt;
+      }
     }
   }
 
@@ -331,7 +514,7 @@ clientRouter.post('/:id/advance', async (req, res) => {
   }
 
   saveClient(client);
-  res.json({ success: true, data: client });
+  res.json({ success: true, data: maskClient(client) });
 });
 
 // POST run all agents (credit + business)
@@ -347,7 +530,10 @@ clientRouter.post('/:id/run-agents', async (req, res) => {
 
   client.agentOutputs = { ...client.agentOutputs, ...outputs };
   client.disputes = [...client.disputes, ...newDisputes];
-  client.stage = 'DOCS_VERIFIED';
+  const docsGate = canAdvanceToDocsVerified(client);
+  if (client.stage === 'NEW' && docsGate.allowed) {
+    client.stage = 'DOCS_VERIFIED';
+  }
   
   if (newDisputes.length > 0) {
     const entry = await dispatchEmail(client, 'LETTERS_READY');
@@ -355,7 +541,11 @@ clientRouter.post('/:id/run-agents', async (req, res) => {
   }
   
   saveClient(client);
-  res.json({ success: true, data: client });
+  res.json({
+    success: true,
+    data: maskClient(client),
+    ...(docsGate.allowed ? {} : { stageBlockedReason: docsGate.reason }),
+  });
 });
 
 // POST run 5-Prompt Business Underwriting & Funding Readiness Engine
@@ -571,6 +761,10 @@ clientRouter.post('/intake/:token/submit', async (req, res) => {
   if (body.firstName) client.firstName = body.firstName;
   if (body.lastName) client.lastName = body.lastName;
   if (body.dateOfBirth) client.dateOfBirth = String(body.dateOfBirth).trim();
+  if (body.ssnLast4) {
+    const clean4 = String(body.ssnLast4).replace(/\D/g, '').slice(-4);
+    if (clean4.length === 4) client.ssnLast4 = clean4;
+  }
   if (body.email) client.email = body.email;
   if (body.phone) client.phone = body.phone;
   if (body.address) client.address = body.address;
@@ -1403,6 +1597,7 @@ clientRouter.post('/intake/:token/extract-document', async (req, res) => {
         firstName: merged.identity.firstName || '',
         lastName: merged.identity.lastName || '',
         dateOfBirth: merged.identity.dateOfBirth || merged.creditProfile.personalInfoOnReport?.dateOfBirth || '',
+        ssnLast4: merged.identity.ssnLast4 || merged.creditProfile.personalInfoOnReport?.ssnLast4 || '',
         email: merged.identity.email || '',
         phone: merged.identity.phone || '',
         address: merged.identity.address || '',
@@ -1474,7 +1669,8 @@ clientRouter.post('/:id/documents/extract', async (req, res) => {
         if (newDisputes.length > 0 && client.disputes.length === 0) {
           client.disputes = newDisputes;
         }
-        if (client.stage === 'NEW') client.stage = 'DOCS_VERIFIED';
+        const docsGate = canAdvanceToDocsVerified(client);
+        if (client.stage === 'NEW' && docsGate.allowed) client.stage = 'DOCS_VERIFIED';
         runOverseerOrchestration(client, actor.email);
       }
       saveClient(client);
@@ -1529,7 +1725,7 @@ clientRouter.post('/:id/documents/apply', async (req, res) => {
   const client = getClientById(req.params.id);
   if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
 
-  const { extraction, selectedAreas, files, runAiAnalysis } = req.body || {};
+  const { extraction, selectedAreas, files, runAiAnalysis, selectedFieldKeys } = req.body || {};
   if (!extraction || typeof extraction !== 'object') {
     return res.status(400).json({ success: false, error: 'Missing extracted document payload.' });
   }
@@ -1550,7 +1746,10 @@ clientRouter.post('/:id/documents/apply', async (req, res) => {
       extraction,
       areas,
       Array.isArray(files) ? files : [],
-      { extraSeedEins: seedEins }
+      {
+        extraSeedEins: seedEins,
+        selectedFieldKeys: Array.isArray(selectedFieldKeys) ? selectedFieldKeys : undefined,
+      }
     );
     evaluateClientFundability(client);
     let agentsCompleted = 0;
@@ -1561,7 +1760,8 @@ clientRouter.post('/:id/documents/apply', async (req, res) => {
       if (newDisputes.length > 0 && client.disputes.length === 0) {
         client.disputes = newDisputes;
       }
-      if (client.stage === 'NEW') client.stage = 'DOCS_VERIFIED';
+      const docsGate = canAdvanceToDocsVerified(client);
+      if (client.stage === 'NEW' && docsGate.allowed) client.stage = 'DOCS_VERIFIED';
       agentsCompleted = Object.keys(outputs).length;
       runOverseerOrchestration(client, actor.email);
     }
@@ -1592,6 +1792,100 @@ clientRouter.post('/:id/documents/apply', async (req, res) => {
       success: false,
       error: err?.message || 'Failed to apply auto-fill to client dossier.',
     });
+  }
+});
+
+// DELETE /api/clients/:id/documents/:docId — Remove an uploaded document file & clear its bureau link cleanly
+clientRouter.delete('/:id/documents/:docId', (req, res) => {
+  const actor = getRequestUser(req);
+  const client = getClientById(req.params.id);
+  if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
+  const docId = String(req.params.docId || '').trim();
+  const target = (client.documents || []).find((d) => d.id === docId);
+  if (!target) return res.status(404).json({ success: false, error: 'Document not found' });
+
+  client.documents = (client.documents || []).filter((d) => d.id !== docId);
+  if (client.fieldSources) {
+    for (const [fieldKey, attr] of Object.entries(client.fieldSources)) {
+      if (attr?.documentId === docId) delete client.fieldSources[fieldKey];
+    }
+  }
+  if (target.bureauHint && client.creditProfile?.bureauSources) {
+    const bKey = target.bureauHint.toLowerCase() as 'equifax' | 'experian' | 'transunion';
+    if (client.creditProfile.bureauSources[bKey]?.fileName === target.fileName) {
+      delete client.creditProfile.bureauSources[bKey];
+    }
+  }
+  evaluateClientFundability(client);
+  saveClient(client);
+  recordAuditEvent({
+    workspaceId: client.workspaceId || DEFAULT_WORKSPACE_ID,
+    actorEmail: actor.email,
+    actorRole: actor.role,
+    action: 'DOCUMENT_REMOVED',
+    resourceType: 'DOCUMENT',
+    resourceId: docId,
+    summary: `Removed document "${target.fileName}" from ${client.firstName} ${client.lastName}`,
+    ip: req.ip,
+  });
+  res.json({ success: true, data: { removedFileName: target.fileName, client: maskClient(client) } });
+});
+
+// POST /api/clients/:id/billing/letterstream-checkout — Start Stripe Hosted Checkout for agency certified mail fulfillment
+clientRouter.post('/:id/billing/letterstream-checkout', async (req, res) => {
+  const client = getClientById(req.params.id);
+  if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
+  try {
+    const letterCount = Number(req.body?.letterCount) || Math.max(1, client.disputes?.length || 3);
+    const origin = `${req.protocol}://${req.get('host')}`;
+    const successUrl = String(req.body?.successUrl || `${origin}/#/client/${client.id}?tab=disputes&ls_paid=1&session_id={CHECKOUT_SESSION_ID}`);
+    const cancelUrl = String(req.body?.cancelUrl || `${origin}/#/client/${client.id}?tab=disputes&ls_cancel=1`);
+    const session = await createLetterStreamStripeCheckout({ client, letterCount, successUrl, cancelUrl });
+    client.serviceConnections = {
+      ...(client.serviceConnections || {}),
+      dispatchMode: 'AGENCY_PAID',
+      letterstream: {
+        ...(client.serviceConnections?.letterstream || {}),
+        mode: 'AGENCY_PAID',
+        stripeCheckoutSessionId: session.sessionId,
+        stripePaymentStatus: 'PENDING',
+      },
+    };
+    saveClient(client);
+    res.json({ success: true, data: session });
+  } catch (err: any) {
+    res.status(422).json({ success: false, error: err?.message || 'Stripe Checkout creation failed.' });
+  }
+});
+
+// GET /api/clients/:id/billing/letterstream-verify?session_id=...
+clientRouter.get('/:id/billing/letterstream-verify', async (req, res) => {
+  const client = getClientById(req.params.id);
+  if (!client) return res.status(404).json({ success: false, error: 'Client not found' });
+  const sessionId = String(req.query.session_id || client.serviceConnections?.letterstream?.stripeCheckoutSessionId || '').trim();
+  if (!sessionId) {
+    return res.status(400).json({ success: false, error: 'Missing Stripe Checkout session_id.' });
+  }
+  try {
+    const check = await verifyLetterStreamStripeCheckout(sessionId);
+    if (check.paid) {
+      client.serviceConnections = {
+        ...(client.serviceConnections || {}),
+        dispatchMode: 'AGENCY_PAID',
+        letterstream: {
+          ...(client.serviceConnections?.letterstream || {}),
+          mode: 'AGENCY_PAID',
+          stripeCheckoutSessionId: sessionId,
+          stripePaymentStatus: 'PAID',
+          paidCredits: (client.serviceConnections?.letterstream?.paidCredits || 0) + check.letterCount,
+          lastPaidAt: new Date().toISOString(),
+        },
+      };
+      saveClient(client);
+    }
+    res.json({ success: true, data: { ...check, client: maskClient(client) } });
+  } catch (err: any) {
+    res.status(422).json({ success: false, error: err?.message || 'Stripe verification failed.' });
   }
 });
 

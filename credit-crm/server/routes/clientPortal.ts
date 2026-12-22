@@ -27,6 +27,7 @@ import { isPlaceholderValue } from '../core/envConfig.js';
 import { buildBrandedProgressReport, runOverseerOrchestration } from '../core/orchestrator.js';
 import { parseReport, syncParsedCreditIntoClient } from '../core/reportParser.js';
 import { DEFAULT_WORKSPACE_ID, recordAuditEvent, redactSensitiveText } from '../core/security.js';
+import { createLetterStreamStripeCheckout, verifyLetterStreamStripeCheckout } from '../core/letterstream.js';
 import { extractBatchFromBody } from './documents.js';
 
 export const clientPortalRouter = express.Router();
@@ -149,12 +150,20 @@ clientPortalRouter.post('/register', (req, res) => {
   }
 
   const now = new Date().toISOString();
-  const invoiceAmount = plan === 'A' ? 1000 : 1500;
+  const isPlanA = plan === 'A';
+  const retainerAmount = isPlanA ? 250 : 0;
+  const approvalFeeAmount = isPlanA ? 1000 : 1500;
+  const invoiceAmount = retainerAmount + approvalFeeAmount;
+  const cleanSsn4 = typeof body.ssnLast4 === 'string' && /^\d{4}$/.test(body.ssnLast4.replace(/\D/g, '').slice(-4))
+    ? body.ssnLast4.replace(/\D/g, '').slice(-4)
+    : undefined;
   const created: Client = {
     id: uuidv4(),
     workspaceId: DEFAULT_WORKSPACE_ID,
     firstName,
     lastName,
+    ...(typeof body.dateOfBirth === 'string' && body.dateOfBirth.trim() ? { dateOfBirth: body.dateOfBirth.trim() } : {}),
+    ...(cleanSsn4 ? { ssnLast4: cleanSsn4 } : {}),
     email,
     phone,
     address: String(body.address || ''),
@@ -193,7 +202,12 @@ clientPortalRouter.post('/register', (req, res) => {
       id: uuidv4(),
       clientId: '',
       amount: invoiceAmount,
-      lineItem: 'Commercial Underwriting & Business Credit Consulting Services',
+      retainerAmount,
+      retainerStatus: isPlanA ? 'PENDING' : 'WAIVED',
+      approvalFeeAmount,
+      lineItem: isPlanA
+        ? 'Tier A — $250 Initial Retainer + $1,000 Upon Approval'
+        : 'Tier B — $0 Upfront + $1,500 Deferred Performance Fee',
       status: 'PENDING',
       issuedAt: '',
       dueAt: '',
@@ -318,6 +332,11 @@ clientPortalRouter.patch('/profile', requireClientPortalAuth, (req, res) => {
   if (typeof body.firstName === 'string') client.firstName = body.firstName.trim();
   if (typeof body.lastName === 'string') client.lastName = body.lastName.trim();
   if (typeof body.dateOfBirth === 'string') client.dateOfBirth = body.dateOfBirth.trim();
+  if (typeof body.ssnLast4 === 'string') {
+    const cleanSsn4 = body.ssnLast4.replace(/\D/g, '').slice(-4);
+    if (!body.ssnLast4.trim()) client.ssnLast4 = undefined;
+    else if (cleanSsn4.length === 4) client.ssnLast4 = cleanSsn4;
+  }
   if (typeof body.phone === 'string') client.phone = body.phone.trim();
   if (typeof body.address === 'string') client.address = body.address.trim();
   if (typeof body.city === 'string') client.city = body.city.trim();
@@ -325,6 +344,23 @@ clientPortalRouter.patch('/profile', requireClientPortalAuth, (req, res) => {
   if (typeof body.zip === 'string') client.zip = body.zip.trim();
   if (typeof body.companyName === 'string') client.companyName = body.companyName.trim();
   if (typeof body.businessType === 'string') client.businessType = body.businessType.trim() as any;
+  if (body.serviceConnections && typeof body.serviceConnections === 'object') {
+    const existingSc: any = client.serviceConnections || {};
+    const inc: any = body.serviceConnections;
+    const mergedSc: any = { ...existingSc };
+    if (inc.dispatchMode) mergedSc.dispatchMode = inc.dispatchMode;
+    for (const k of ['monitoring', 'mailjet', 'letterstream']) {
+      if (inc[k] && typeof inc[k] === 'object') {
+        mergedSc[k] = { ...(existingSc[k] || {}) };
+        for (const [f, v] of Object.entries(inc[k])) {
+          if (v === '***masked***') continue;
+          if (k === 'letterstream' && f === 'stripePaymentStatus') continue;
+          mergedSc[k][f] = v;
+        }
+      }
+    }
+    client.serviceConnections = mergedSc;
+  }
   if (typeof body.hasCompany === 'boolean') {
     client.hasCompany = body.hasCompany;
     if (!body.hasCompany && !body.companyName) {
@@ -451,7 +487,7 @@ clientPortalRouter.post('/documents/extract', requireClientPortalAuth, async (re
 // POST /api/portal/documents/apply — Apply extracted fields & persist uploaded docs onto client's own portal
 clientPortalRouter.post('/documents/apply', requireClientPortalAuth, (req, res) => {
   const client = getPortalClientFromReq(req);
-  const { extraction, selectedAreas, files } = req.body || {};
+  const { extraction, selectedAreas, files, selectedFieldKeys } = req.body || {};
   if (!extraction || typeof extraction !== 'object') {
     return res.status(400).json({ success: false, error: 'Missing extracted document payload.' });
   }
@@ -472,7 +508,10 @@ clientPortalRouter.post('/documents/apply', requireClientPortalAuth, (req, res) 
       extraction,
       areas,
       Array.isArray(files) ? files : [],
-      { extraSeedEins: seedEins }
+      {
+        extraSeedEins: seedEins,
+        selectedFieldKeys: Array.isArray(selectedFieldKeys) ? selectedFieldKeys : undefined,
+      }
     );
     if (
       (Array.isArray(files) && files.some((f: any) => ['IRS_EIN_LETTER', 'BUSINESS_FORMATION', 'BANK_STATEMENT'].includes(String(f?.category || '').toUpperCase()))) ||
@@ -720,4 +759,60 @@ clientPortalRouter.delete('/documents/:docId', requireClientPortalAuth, (req, re
       portal: buildClientPortalBundle(client),
     },
   });
+});
+
+// POST /api/portal/billing/letterstream-checkout — Start Stripe Checkout so agency mails certified letters for the client
+clientPortalRouter.post('/billing/letterstream-checkout', requireClientPortalAuth, async (req, res) => {
+  const client = getPortalClientFromReq(req);
+  try {
+    const letterCount = Number(req.body?.letterCount) || Math.max(1, client.disputes?.length || 3);
+    const origin = `${req.protocol}://${req.get('host')}`;
+    const successUrl = String(req.body?.successUrl || `${origin}/client-login?ls_paid=1&session_id={CHECKOUT_SESSION_ID}`);
+    const cancelUrl = String(req.body?.cancelUrl || `${origin}/client-login?ls_cancel=1`);
+    const session = await createLetterStreamStripeCheckout({ client, letterCount, successUrl, cancelUrl });
+    client.serviceConnections = {
+      ...(client.serviceConnections || {}),
+      dispatchMode: 'AGENCY_PAID',
+      letterstream: {
+        ...(client.serviceConnections?.letterstream || {}),
+        mode: 'AGENCY_PAID',
+        stripeCheckoutSessionId: session.sessionId,
+        stripePaymentStatus: 'PENDING',
+      },
+    };
+    saveClient(client);
+    res.json({ success: true, data: session });
+  } catch (err: any) {
+    res.status(422).json({ success: false, error: err?.message || 'Unable to create Stripe Checkout session.' });
+  }
+});
+
+// GET /api/portal/billing/letterstream-verify?session_id=...
+clientPortalRouter.get('/billing/letterstream-verify', requireClientPortalAuth, async (req, res) => {
+  const client = getPortalClientFromReq(req);
+  const sessionId = String(req.query.session_id || client.serviceConnections?.letterstream?.stripeCheckoutSessionId || '').trim();
+  if (!sessionId) {
+    return res.status(400).json({ success: false, error: 'Missing Stripe Checkout session_id.' });
+  }
+  try {
+    const check = await verifyLetterStreamStripeCheckout(sessionId);
+    if (check.paid) {
+      client.serviceConnections = {
+        ...(client.serviceConnections || {}),
+        dispatchMode: 'AGENCY_PAID',
+        letterstream: {
+          ...(client.serviceConnections?.letterstream || {}),
+          mode: 'AGENCY_PAID',
+          stripeCheckoutSessionId: sessionId,
+          stripePaymentStatus: 'PAID',
+          paidCredits: (client.serviceConnections?.letterstream?.paidCredits || 0) + check.letterCount,
+          lastPaidAt: new Date().toISOString(),
+        },
+      };
+      saveClient(client);
+    }
+    res.json({ success: true, data: { ...check, portal: buildClientPortalBundle(client) } });
+  } catch (err: any) {
+    res.status(422).json({ success: false, error: err?.message || 'Stripe verification failed.' });
+  }
 });

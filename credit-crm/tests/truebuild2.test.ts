@@ -499,4 +499,150 @@ describe('TrueBuild 2.0 platform security, intelligence, approval gate & portal'
     assert.equal(replayWebhook.status, 200);
     assert.equal((await replayWebhook.json()).idempotentReplay, true);
   });
+
+  it('supports EIN editing, SSN Last 4, Tier A $250+$1000 fee split, duplicate check, archive/delete, 3-bureau waiver gate, and doc deletion', async () => {
+    setupIsolatedTestEnv();
+    const { baseUrl } = await startTestServer();
+
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'admin@truebuild2-test.local',
+        password: 'TrueBuild2-Admin-Password-99!',
+      }),
+    });
+    assert.equal(loginRes.status, 200);
+    const adminCookie = (loginRes.headers.get('set-cookie') || '').split(';')[0];
+    const headers = { 'Content-Type': 'application/json', Cookie: adminCookie };
+
+    // 1. Create Tier A client with TransUnion score only (1/3 bureaus), SSN Last 4, initial wrong EIN
+    const createRes = await fetch(`${baseUrl}/api/clients`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        firstName: 'Darwin',
+        lastName: 'Hayle',
+        ssnLast4: '1486',
+        email: 'darwin.hayle@example.com',
+        phone: '555-0101',
+        hasCompany: true,
+        companyName: 'Hayle Capital LLC',
+        ein: '84-1234486',
+        plan: 'A',
+        creditProfile: {
+          currentScores: { transunion: 648 },
+          targetScore: 750,
+          reportText: 'TransUnion score 648 sample file.',
+        },
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()).data;
+    assert.equal(created.ssnLast4, '1486');
+    assert.equal(created.invoice.amount, 1250);
+    assert.equal(created.invoice.retainerAmount, 250);
+    assert.equal(created.invoice.retainerStatus, 'PENDING');
+    assert.equal(created.invoice.approvalFeeAmount, 1000);
+
+    // 2. Duplicate detection before commit catches email / legal name / EIN
+    const dupRes = await fetch(`${baseUrl}/api/clients/check-duplicate`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        email: 'darwin.hayle@example.com',
+        firstName: 'Darwin',
+        lastName: 'Hayle',
+        ein: '84-1234486',
+      }),
+    });
+    assert.equal(dupRes.status, 200);
+    const dupJson = await dupRes.json();
+    assert.ok(dupJson.data.matches.length >= 1);
+    assert.ok(dupJson.data.matches[0].reasons.includes('Email'));
+    assert.ok(dupJson.data.matches[0].reasons.includes('Federal EIN'));
+
+    // 3. Edit EIN & SSN Last 4 post-commit + allow clearing EIN
+    const patchEin = await fetch(`${baseUrl}/api/clients/${created.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ ein: '84-1231486', ssnLast4: '9988' }),
+    });
+    assert.equal(patchEin.status, 200);
+    const patchedClient = (await patchEin.json()).data;
+    assert.equal(patchedClient.ein, '**-***1486');
+    assert.equal(patchedClient.ssnLast4, '9988');
+
+    const clearEin = await fetch(`${baseUrl}/api/clients/${created.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ ein: '' }),
+    });
+    assert.equal(clearEin.status, 200);
+    assert.ok(!(await clearEin.json()).data.ein);
+
+    // 4. Split Fee Invoice Status: mark $250 retainer PAID independently
+    const invRes = await fetch(`${baseUrl}/api/clients/${created.id}/invoice`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ retainerStatus: 'PAID' }),
+    });
+    assert.equal(invRes.status, 200);
+    const invClient = (await invRes.json()).data;
+    assert.equal(invClient.invoice.retainerStatus, 'PAID');
+    assert.equal(invClient.invoice.status, 'PENDING');
+
+    // 5. Stage Advance NEW -> DOCS_VERIFIED blocks 1/3 bureaus unless explicitly waived
+    const blockedAdv = await fetch(`${baseUrl}/api/clients/${created.id}/advance`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(blockedAdv.status, 400);
+    const blockedJson = await blockedAdv.json();
+    assert.equal(blockedJson.code, 'INCOMPLETE_BUREAUS');
+    assert.ok(blockedJson.missingBureaus.includes('Equifax'));
+    assert.ok(blockedJson.missingBureaus.includes('Experian'));
+
+    const waivedAdv = await fetch(`${baseUrl}/api/clients/${created.id}/advance`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        waiveIncompleteBureaus: true,
+        waiverReason: 'Client authorized TransUnion-only initial dispute round',
+      }),
+    });
+    assert.equal(waivedAdv.status, 200);
+    const waivedClient = (await waivedAdv.json()).data;
+    assert.equal(waivedClient.stage, 'DOCS_VERIFIED');
+    assert.equal(waivedClient.bureauWaiver?.waived, true);
+
+    // 6. Archive hides client from default list unless ?includeArchived=true, then restore & delete
+    const archRes = await fetch(`${baseUrl}/api/clients/${created.id}/archive`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ archived: true }),
+    });
+    assert.equal(archRes.status, 200);
+
+    const activeList = (await (await fetch(`${baseUrl}/api/clients`, { headers })).json()).data;
+    assert.ok(!activeList.some((c: any) => c.id === created.id));
+
+    const allList = (await (await fetch(`${baseUrl}/api/clients?includeArchived=true`, { headers })).json()).data;
+    assert.ok(allList.some((c: any) => c.id === created.id && c.archived === true));
+
+    // 7. Stripe Hosted Checkout guard when STRIPE_SECRET_KEY is absent
+    const stripeGuard = await fetch(`${baseUrl}/api/clients/${created.id}/billing/letterstream-checkout`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ letterCount: 2 }),
+    });
+    assert.equal(stripeGuard.status, 422);
+
+    // 8. Delete client
+    const delRes = await fetch(`${baseUrl}/api/clients/${created.id}`, { method: 'DELETE', headers });
+    assert.equal(delRes.status, 200);
+    const getAfterDel = await fetch(`${baseUrl}/api/clients/${created.id}`, { headers });
+    assert.equal(getAfterDel.status, 404);
+  });
 });

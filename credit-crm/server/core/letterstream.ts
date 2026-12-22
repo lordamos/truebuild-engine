@@ -84,6 +84,107 @@ export function prepareLetterStreamAddresses(client: Client, bureau: 'Equifax' |
   return { bureauInfo, returnAddress, recipientAddress };
 }
 
+export function resolveLetterStreamCredentials(client: Client): {
+  apiKey: string;
+  apiSecret?: string;
+  source: 'CLIENT' | 'AGENCY_PAID';
+} | null {
+  const conn = client.serviceConnections?.letterstream;
+  if (conn?.apiKey && conn.apiKey.trim().length > 5 && !isPlaceholderValue(conn.apiKey)) {
+    return {
+      apiKey: conn.apiKey.trim(),
+      apiSecret: conn.apiSecret?.trim(),
+      source: 'CLIENT',
+    };
+  }
+  if (conn?.mode === 'AGENCY_PAID' && conn?.stripePaymentStatus === 'PAID') {
+    const agencyKey = (process.env.AGENCY_LETTERSTREAM_API_KEY || '').trim();
+    const agencySecret = (process.env.AGENCY_LETTERSTREAM_API_SECRET || '').trim();
+    if (agencyKey && agencyKey.length > 5 && !isPlaceholderValue(agencyKey)) {
+      return { apiKey: agencyKey, apiSecret: agencySecret || undefined, source: 'AGENCY_PAID' };
+    }
+  }
+  return null;
+}
+
+export async function createLetterStreamStripeCheckout(params: {
+  client: Client;
+  letterCount: number;
+  successUrl: string;
+  cancelUrl: string;
+}): Promise<{ checkoutUrl: string; sessionId: string; unitPriceCents: number; totalCents: number }> {
+  const stripeKey = (process.env.STRIPE_SECRET_KEY || '').trim();
+  if (!stripeKey || isPlaceholderValue(stripeKey)) {
+    throw new Error('STRIPE_SECRET_KEY is not configured on the server. Connect client LetterStream API keys or configure Stripe on the server.');
+  }
+  const agencyKey = (process.env.AGENCY_LETTERSTREAM_API_KEY || '').trim();
+  if (!agencyKey || isPlaceholderValue(agencyKey)) {
+    throw new Error('AGENCY_LETTERSTREAM_API_KEY is not configured on the server for agency-managed mailing.');
+  }
+
+  const count = Math.max(1, Math.min(25, Math.round(params.letterCount || 1)));
+  const unitPriceCents = Number(process.env.LETTERSTREAM_CERTIFIED_PRICE_CENTS) || 995;
+  const form = new URLSearchParams();
+  form.set('mode', 'payment');
+  form.set('success_url', params.successUrl);
+  form.set('cancel_url', params.cancelUrl);
+  form.set('line_items[0][price_data][currency]', 'usd');
+  form.set('line_items[0][price_data][unit_amount]', String(unitPriceCents));
+  form.set('line_items[0][price_data][product_data][name]', `Certified USPS Dispute Mailing (${count} letter${count === 1 ? '' : 's'})`);
+  form.set('line_items[0][price_data][product_data][description]', 'Agency LetterStream certified mail fulfillment & USPS tracking');
+  form.set('line_items[0][quantity]', String(count));
+  if (params.client.email) form.set('customer_email', params.client.email);
+  form.set('metadata[clientId]', params.client.id);
+  form.set('metadata[service]', 'LETTERSTREAM_CERTIFIED_MAIL');
+  form.set('metadata[letterCount]', String(count));
+
+  const res = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${stripeKey}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: form.toString(),
+    signal: AbortSignal.timeout(15000),
+  });
+  const json = (await res.json()) as any;
+  if (!res.ok || !json?.url || !json?.id) {
+    throw new Error(json?.error?.message || `Stripe Checkout failed (HTTP ${res.status})`);
+  }
+  return {
+    checkoutUrl: json.url,
+    sessionId: json.id,
+    unitPriceCents,
+    totalCents: unitPriceCents * count,
+  };
+}
+
+export async function verifyLetterStreamStripeCheckout(sessionId: string): Promise<{
+  paid: boolean;
+  status: string;
+  letterCount: number;
+  clientId?: string;
+}> {
+  const stripeKey = (process.env.STRIPE_SECRET_KEY || '').trim();
+  if (!stripeKey || isPlaceholderValue(stripeKey)) {
+    throw new Error('STRIPE_SECRET_KEY is not configured on the server.');
+  }
+  const res = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, {
+    headers: { Authorization: `Bearer ${stripeKey}` },
+    signal: AbortSignal.timeout(12000),
+  });
+  const json = (await res.json()) as any;
+  if (!res.ok) {
+    throw new Error(json?.error?.message || `Stripe verification failed (HTTP ${res.status})`);
+  }
+  return {
+    paid: json.payment_status === 'paid',
+    status: String(json.payment_status || 'unpaid'),
+    letterCount: Number(json.metadata?.letterCount || 1),
+    clientId: json.metadata?.clientId,
+  };
+}
+
 /**
  * Live LetterStream dispatch only (no silent simulated fallback).
  */
@@ -94,15 +195,17 @@ export async function sendLetterThroughLetterStream(
   if (!client.seeded && client.ein && isGeneratedSeedEin(client.ein)) {
     throw new Error('Generated test/seed EIN cannot be present on a live client record during production correspondence dispatch.');
   }
-  const conn = client.serviceConnections?.letterstream;
   const { bureauInfo, returnAddress, recipientAddress } = prepareLetterStreamAddresses(client, bureau);
 
-  const hasLiveApiKey = Boolean(
-    conn?.apiKey &&
-      conn?.apiKey.trim().length > 5 &&
-      !isPlaceholderValue(conn?.apiKey)
-  );
-  if (!hasLiveApiKey) {
+  const creds = resolveLetterStreamCredentials(client);
+  if (!creds) {
+    if (client.serviceConnections?.letterstream?.mode === 'AGENCY_PAID') {
+      throw new Error(
+        client.serviceConnections.letterstream.stripePaymentStatus === 'PAID'
+          ? 'AGENCY_LETTERSTREAM_API_KEY is not configured on the server.'
+          : 'Complete Stripe postage payment first before sending via agency LetterStream.'
+      );
+    }
     throw new Error(
       missingServiceMessage(client, 'LetterStream')
     );
@@ -112,8 +215,8 @@ export async function sendLetterThroughLetterStream(
 
   const payload = {
     auth: {
-      api_key: conn?.apiKey,
-      api_secret: conn?.apiSecret,
+      api_key: creds.apiKey,
+      api_secret: creds.apiSecret,
     },
     job: {
       type: deliveryType === 'FIRST_CLASS' ? 'first_class' : 'certified_err',
@@ -145,7 +248,7 @@ export async function sendLetterThroughLetterStream(
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${conn?.apiKey}`,
+      Authorization: `Bearer ${creds.apiKey}`,
     },
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(15000),
@@ -181,8 +284,8 @@ export async function testLetterStreamConnection(client?: Client): Promise<{
   message: string;
   accountStatus: string;
 }> {
-  const conn = client?.serviceConnections?.letterstream;
-  if (!conn?.apiKey || isPlaceholderValue(conn?.apiKey)) {
+  const creds = client ? resolveLetterStreamCredentials(client) : null;
+  if (!creds) {
     return {
       success: false,
       message: client ? missingServiceMessage(client, 'LetterStream') : 'LetterStream is connected per client. The client must sign up for LetterStream themselves and connect their own account on their client record.',
@@ -193,7 +296,7 @@ export async function testLetterStreamConnection(client?: Client): Promise<{
   try {
     const res = await fetch('https://api.letterstream.com/v1/account', {
       headers: {
-        Authorization: `Bearer ${conn?.apiKey}`,
+        Authorization: `Bearer ${creds.apiKey}`,
       },
       signal: AbortSignal.timeout(10000),
     });

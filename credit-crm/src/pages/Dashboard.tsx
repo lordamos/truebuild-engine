@@ -33,7 +33,11 @@ import {
   List,
   Activity,
   ShieldCheck,
+  Archive,
+  Trash2,
+  RotateCcw,
 } from 'lucide-react';
+import { getClientPlanFeeSummary } from '../../shared/clientReadiness';
 
 const API = '/api';
 
@@ -94,6 +98,8 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
   const [commandFilter, setCommandFilter] = useState<{ label: string; clientIds: string[]; targetTab?: string } | null>(null);
   const [syncingMonitoring, setSyncingMonitoring] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
+  const [rowBusyId, setRowBusyId] = useState<string | null>(null);
 
   const loadMonitoringStatus = async () => {
     try {
@@ -134,10 +140,14 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
   const load = async () => {
     setLoading(true);
     setApiError(null);
+    const params = new URLSearchParams();
+    if (workspaceId && workspaceId !== 'ALL') params.set('workspaceId', workspaceId);
+    if (showArchived) params.set('includeArchived', 'true');
+    const qs = params.toString() ? `?${params.toString()}` : '';
     const wsQuery = workspaceId && workspaceId !== 'ALL' ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
     try {
       const [res, cmdRes] = await Promise.all([
-        fetch(`${API}/clients${wsQuery}`),
+        fetch(`${API}/clients${qs}`),
         fetch(`${API}/monitoring/command-center${wsQuery}`).catch(() => null),
       ]);
       const text = await res.text();
@@ -168,7 +178,47 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
 
   useEffect(() => {
     load();
-  }, [workspaceId]);
+  }, [workspaceId, showArchived]);
+
+  const handleArchiveToggle = async (e: React.MouseEvent, c: Client) => {
+    e.stopPropagation();
+    const nextArchived = !c.archived;
+    const promptText = nextArchived
+      ? `Archive ${c.firstName} ${c.lastName}? You can restore anytime using "Show Archived".`
+      : `Restore ${c.firstName} ${c.lastName} back to the active board?`;
+    if (!window.confirm(promptText)) return;
+    setRowBusyId(c.id);
+    try {
+      const res = await fetch(`${API}/clients/${c.id}/archive`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ archived: nextArchived }),
+      });
+      if (res.ok) await load();
+    } finally {
+      setRowBusyId(null);
+    }
+  };
+
+  const handleDeleteClient = async (e: React.MouseEvent, c: Client) => {
+    e.stopPropagation();
+    if (
+      !window.confirm(
+        `Permanently delete ${c.firstName} ${c.lastName}${
+          c.companyName ? ` (${c.companyName})` : ''
+        }? This cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    setRowBusyId(c.id);
+    try {
+      const res = await fetch(`${API}/clients/${c.id}`, { method: 'DELETE' });
+      if (res.ok) await load();
+    } finally {
+      setRowBusyId(null);
+    }
+  };
 
   const handleCommandMetricClick = (
     label: string,
@@ -831,6 +881,19 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
             </select>
           </div>
 
+          <button
+            type="button"
+            onClick={() => setShowArchived((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+              showArchived
+                ? 'border-[#D4AF6A]/60 bg-[#D4AF6A]/15 text-[#E4C484]'
+                : 'border-white/[0.08] bg-canvas-base text-slate-300 hover:border-white/[0.2]'
+            }`}
+          >
+            <Archive className="w-3.5 h-3.5" />
+            <span>{showArchived ? 'Showing Archived' : 'Show Archived'}</span>
+          </button>
+
           <div className="inline-flex rounded-lg border border-white/[0.08] bg-canvas-base p-0.5">
             <button
               type="button"
@@ -907,20 +970,56 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
                           <p className="text-slate-500 text-[11px]">No dossiers</p>
                         </div>
                       )}
-                      {stageClients.map((c) => (
-                        <button
+                      {stageClients.map((c) => {
+                        const feeSummary = getClientPlanFeeSummary(c);
+                        return (
+                        <div
                           key={c.id}
+                          role="button"
+                          tabIndex={0}
                           onClick={() => navigate({ name: 'client', id: c.id })}
-                          className="w-full text-left rounded-lg p-3.5 bg-surface-elevated/80 hover:bg-surface-overlay border border-white/[0.07] hover:border-[#D4AF6A]/45 transition-all group"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') navigate({ name: 'client', id: c.id });
+                          }}
+                          className={`cursor-pointer w-full text-left rounded-lg p-3.5 bg-surface-elevated/80 hover:bg-surface-overlay border transition-all group ${
+                            c.archived
+                              ? 'border-amber-500/35 opacity-75'
+                              : 'border-white/[0.07] hover:border-[#D4AF6A]/45'
+                          }`}
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="font-semibold text-xs text-white group-hover:text-[#E4C484] transition-colors truncate">
                               {c.firstName} {c.lastName}
                             </div>
-                            <ArrowUpRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-[#D4AF6A] shrink-0" />
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={rowBusyId === c.id}
+                                onClick={(e) => void handleArchiveToggle(e, c)}
+                                title={c.archived ? 'Restore archived client' : 'Archive client'}
+                                className="rounded p-1 text-slate-400 hover:text-amber-300 hover:bg-amber-500/15"
+                              >
+                                {c.archived ? <RotateCcw className="w-3 h-3" /> : <Archive className="w-3 h-3" />}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={rowBusyId === c.id}
+                                onClick={(e) => void handleDeleteClient(e, c)}
+                                title="Delete client dossier"
+                                className="rounded p-1 text-slate-400 hover:text-rose-300 hover:bg-rose-500/15"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                              <ArrowUpRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-[#D4AF6A]" />
+                            </div>
                           </div>
-                          <div className="text-[11px] text-lux-secondary truncate mt-0.5">
-                            {c.companyName || 'Private Asset'}
+                          <div className="text-[11px] text-lux-secondary truncate mt-0.5 flex items-center gap-1.5">
+                            <span className="truncate">{c.companyName || 'Private Asset'}</span>
+                            {c.archived && (
+                              <span className="text-[9px] font-mono px-1 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                ARCHIVED
+                              </span>
+                            )}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
@@ -970,7 +1069,7 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
 
                           <div className="flex items-center justify-between mt-3 pt-2 border-t border-white/[0.06]">
                             <span className="font-mono text-[10px] text-[#D4AF6A]">
-                              Plan {c.plan}
+                              Plan {c.plan}{c.plan === 'A' ? ' ($250+$1k)' : ''}
                             </span>
                             <span
                               className={`font-mono text-xs font-semibold tabular-nums ${
@@ -981,11 +1080,12 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
                                   : 'text-amber-300'
                               }`}
                             >
-                              ${(c.invoice?.amount ?? 0).toLocaleString()}
+                              ${feeSummary.totalAgreementAmount.toLocaleString()}
                             </span>
                           </div>
-                        </button>
-                      ))}
+                        </div>
+                        );
+                      })}
                     </div>
                   </div>
                 );
@@ -1011,11 +1111,21 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
           )}
           {filtered.map((c) => {
             const meta = PIPELINE_STAGES[c.stage];
+            const feeSummary = getClientPlanFeeSummary(c);
             return (
-              <button
+              <div
                 key={c.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => navigate({ name: 'client', id: c.id })}
-                className="w-full text-left rounded-xl p-4 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 group bg-surface-subtle hover:bg-surface-elevated border border-white/[0.07] hover:border-[#D4AF6A]/45"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') navigate({ name: 'client', id: c.id });
+                }}
+                className={`cursor-pointer w-full text-left rounded-xl p-4 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 group bg-surface-subtle hover:bg-surface-elevated border ${
+                  c.archived
+                    ? 'border-amber-500/35 opacity-75'
+                    : 'border-white/[0.07] hover:border-[#D4AF6A]/45'
+                }`}
               >
                 <div className="flex-1 min-w-0 w-full break-words">
                   <div className="font-semibold text-sm text-white group-hover:text-[#E4C484] transition-colors flex flex-wrap items-center gap-2">
@@ -1023,6 +1133,11 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
                     <span className="text-lux-secondary font-normal text-xs">
                       · {c.companyName || 'Private Asset'}
                     </span>
+                    {c.archived && (
+                      <span className="text-[9px] font-mono font-semibold text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded border border-amber-500/35">
+                        ARCHIVED
+                      </span>
+                    )}
                     {c.selfRegistered && (
                       <span className="text-[9px] font-mono font-semibold text-sky-300 bg-sky-500/10 px-1.5 py-0.5 rounded border border-sky-500/25">
                         CLIENT PORTAL
@@ -1052,12 +1167,34 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
                   >
                     {meta.label}
                   </span>
-                  <span className="font-mono text-xs font-semibold text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-lg border border-emerald-500/20 tabular-nums">
-                    ${(c.invoice?.amount ?? 0).toLocaleString()}
+                  <span
+                    title={feeSummary.summaryLabel}
+                    className="font-mono text-xs font-semibold text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-lg border border-emerald-500/20 tabular-nums"
+                  >
+                    ${feeSummary.totalAgreementAmount.toLocaleString()}
+                    {c.plan === 'A' ? ` (${feeSummary.retainerStatus})` : ''}
                   </span>
+                  <button
+                    type="button"
+                    disabled={rowBusyId === c.id}
+                    onClick={(e) => void handleArchiveToggle(e, c)}
+                    title={c.archived ? 'Restore client' : 'Archive client'}
+                    className="rounded-md border border-white/[0.08] bg-canvas-base p-1.5 text-slate-400 hover:text-amber-300 hover:border-amber-500/40"
+                  >
+                    {c.archived ? <RotateCcw className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={rowBusyId === c.id}
+                    onClick={(e) => void handleDeleteClient(e, c)}
+                    title="Delete client dossier"
+                    className="rounded-md border border-rose-500/20 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
                   <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-[#D4AF6A] transition-colors" />
                 </div>
-              </button>
+              </div>
             );
           })}
         </motion.div>
@@ -1183,15 +1320,35 @@ export function Dashboard({ navigate, apiStatus = 'checking', demoEnabled = fals
                           ${(c.invoice?.amount ?? 0).toLocaleString()}
                         </td>
                         <td className="py-3 text-right">
-                          <button
-                            onClick={() => {
-                              setShowLedger(false);
-                              navigate({ name: 'client', id: c.id });
-                            }}
-                            className="px-3 py-1 rounded-md border border-[#D4AF6A]/40 bg-[#D4AF6A]/10 text-[#E4C484] hover:bg-[#D4AF6A] hover:text-[#08090C] text-[11px] font-semibold transition-colors"
-                          >
-                            Inspect Docket
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={rowBusyId === c.id}
+                              onClick={(e) => void handleArchiveToggle(e, c)}
+                              title={c.archived ? 'Restore client' : 'Archive client'}
+                              className="rounded-md border border-white/[0.1] bg-canvas-base p-1.5 text-slate-400 hover:text-amber-300"
+                            >
+                              {c.archived ? <RotateCcw className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={rowBusyId === c.id}
+                              onClick={(e) => void handleDeleteClient(e, c)}
+                              title="Delete client dossier"
+                              className="rounded-md border border-rose-500/25 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => {
+                                setShowLedger(false);
+                                navigate({ name: 'client', id: c.id });
+                              }}
+                              className="px-3 py-1 rounded-md border border-[#D4AF6A]/40 bg-[#D4AF6A]/10 text-[#E4C484] hover:bg-[#D4AF6A] hover:text-[#08090C] text-[11px] font-semibold transition-colors"
+                            >
+                              Inspect Docket
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}

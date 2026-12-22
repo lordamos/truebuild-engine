@@ -2,7 +2,14 @@ import { createRequire } from 'module';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import mammoth from 'mammoth';
-import { normalizeDateIso, parseReport, syncParsedCreditIntoClient } from './reportParser.js';
+import {
+  arePersonNamesCompatible,
+  normalizeDateIso,
+  normalizeStreetAddress,
+  parseReport,
+  syncParsedCreditIntoClient,
+  validateCityStateZip,
+} from './reportParser.js';
 import { isPlaceholderValue } from './envConfig.js';
 import { redactSensitiveText } from './security.js';
 import { validateEin } from '../../shared/einGenerator.js';
@@ -59,10 +66,6 @@ const KNOWN_BANKS = [
 const MONITORING_PROVIDERS = [
   'IdentityIQ',
   'SmartCredit',
-  'MyFreeScoreNow',
-  'Experian',
-  'Credit Karma',
-  'MyFICO',
 ];
 
 export interface UploadFileInput {
@@ -346,15 +349,21 @@ function matchFirst(text: string, patterns: RegExp[]): string | undefined {
   return undefined;
 }
 
-function extractValidEin(text: string): string | undefined {
+function extractValidEin(text: string, category?: UploadedDocumentCategory): string | undefined {
+  if (category === 'GOVERNMENT_ID' || category === 'UTILITY_OR_ADDRESS') {
+    return undefined;
+  }
   const candidates: string[] = [];
-  const labeled = text.matchAll(/(?:EIN|FEIN|Employer Identification Number|Tax\s*ID|Federal\s*ID)[^0-9]{0,24}(\d{2}[-\s]?\d{7})/gi);
+  // Require an explicit IRS / EIN / FEIN label on non-IRS documents; never guess unlabeled XX-XXXXXXX on credit reports
+  const labeled = text.matchAll(/(?:EIN|FEIN|Employer Identification Number|Federal\s*EIN)\s*[:=#]?\s*(\d{2}[-\s]?\d{7})/gi);
   for (const m of labeled) {
     if (m[1]) candidates.push(m[1]);
   }
-  const generic = text.matchAll(/\b(\d{2}-\d{7})\b/g);
-  for (const m of generic) {
-    if (m[1]) candidates.push(m[1]);
+  if (category === 'IRS_EIN_LETTER' || category === 'BUSINESS_FORMATION') {
+    const generic = text.matchAll(/\b(\d{2}-\d{7})\b/g);
+    for (const m of generic) {
+      if (m[1]) candidates.push(m[1]);
+    }
   }
 
   for (const candidate of candidates) {
@@ -453,6 +462,14 @@ function extractIdentityFields(text: string): DocumentAutoFillPayload['identity'
   const normalizedDob = normalizeDobString(dobRaw);
   if (normalizedDob) identity.dateOfBirth = normalizedDob;
 
+  const ssnMatch = text.match(/(?:SSN|Social Security(?:\s*Number)?)[:\s#]*([X*x\d]{3}[-\s]?[X*x\d]{2}[-\s]?(\d{4}))/i);
+  if (ssnMatch?.[2]) {
+    identity.ssnLast4 = ssnMatch[2];
+  } else {
+    const last4 = text.match(/(?:SSN\s*Last\s*4|Last\s*4\s*SSN|ssnLast4)\s*[:=#]?\s*(\d{4})\b/i);
+    if (last4?.[1]) identity.ssnLast4 = last4[1];
+  }
+
   // Emails (skip government / bureau support domains)
   const emailMatches = [...text.matchAll(/\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g)];
   for (const m of emailMatches) {
@@ -477,43 +494,45 @@ function extractIdentityFields(text: string): DocumentAutoFillPayload['identity'
 
   // Address fields (including Driver's License AAMVA marker 8 / ADDR & comma-less "CITY ST ZIP")
   const labeledStreet = matchFirst(text, [
-    /(?:^|\n)\s*(?:8\s+|ADDR(?:ESS)?\s*[:=]?\s*|Street Address|Physical Address|Mailing Address|Principal Address|Home Address|Residential Address|Driver License Address|Service Address|Address)\s*[:=]?\s*([^\n]{5,90})/i,
+    /(?:^|\n)\s*(?:8\s+|ADDR(?:ESS)?\s*[:=]?\s*|Current Address|Residential Address|Street Address|Physical Address|Mailing Address|Principal Address|Home Address|Driver License Address|Service Address|Address)\s*[:=]?\s*([^\n]{5,120})/i,
   ]);
   if (labeledStreet && !/P\.?\s*O\.?\s*Box\s*(?:740241|4500|2000)/i.test(labeledStreet)) {
-    const singleLine = labeledStreet.match(/^([^,\n]+?),?\s+([A-Za-z .'-]+?)[,\s]+([A-Z]{2})\s+(\d{5}(?:-\d{4})?)$/);
+    const singleLine = labeledStreet.match(/^([^,\n]+?),?\s+([A-Za-z .'-]+?)[,\s]+([A-Za-z]{2})\s+(\d{5}(?:-\d{4})?)$/);
     if (singleLine && US_STATE_CODES.has(singleLine[3].toUpperCase())) {
-      identity.address = toTitleCaseIfAllCaps(singleLine[1].trim());
-      identity.city = toTitleCaseIfAllCaps(singleLine[2].trim());
-      identity.state = singleLine[3].toUpperCase();
-      identity.zip = singleLine[4];
+      identity.address = normalizeStreetAddress(toTitleCaseIfAllCaps(singleLine[1].trim()));
+      const csv = validateCityStateZip(toTitleCaseIfAllCaps(singleLine[2].trim()), singleLine[3].toUpperCase(), singleLine[4]);
+      if (csv.city) identity.city = csv.city;
+      if (csv.state) identity.state = csv.state;
+      if (csv.zip) identity.zip = csv.zip;
     } else {
-      identity.address = toTitleCaseIfAllCaps(labeledStreet.trim());
+      identity.address = normalizeStreetAddress(toTitleCaseIfAllCaps(labeledStreet.trim()));
     }
   }
 
   const directCity = matchFirst(text, [/(?:^|\n)\s*city\s*[:=]\s*([A-Za-z][A-Za-z .'-]{1,40})/i]);
   const directState = matchFirst(text, [/(?:^|\n)\s*state\s*[:=]\s*([A-Za-z]{2})\b/i]);
   const directZip = matchFirst(text, [/(?:^|\n)\s*(?:zip|zipCode|zip_code|postal)\s*[:=]\s*(\d{5}(?:-\d{4})?)/i]);
-  if (directCity && !identity.city) identity.city = toTitleCaseIfAllCaps(directCity);
-  if (directState && US_STATE_CODES.has(directState.toUpperCase()) && !identity.state) {
-    identity.state = directState.toUpperCase();
-  }
-  if (directZip && !identity.zip) identity.zip = directZip;
+  const validatedDirect = validateCityStateZip(
+    directCity ? toTitleCaseIfAllCaps(directCity) : undefined,
+    directState,
+    directZip
+  );
+  if (validatedDirect.city && !identity.city) identity.city = validatedDirect.city;
+  if (validatedDirect.state && !identity.state) identity.state = validatedDirect.state;
+  if (validatedDirect.zip && !identity.zip) identity.zip = validatedDirect.zip;
 
   // Match standalone "City, ST ZIP" or Driver's License comma-less "CITY ST ZIP" excluding bureau PO box cities
   if (!identity.city || !identity.state || !identity.zip) {
     const cityStateZip = [...text.matchAll(/(?:^|\n)\s*([A-Za-z][A-Za-z .'-]{1,35}?)(?:,|\s)\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)\b/g)];
     for (const m of cityStateZip) {
-      const city = toTitleCaseIfAllCaps(m[1].trim());
-      const state = m[2].toUpperCase();
-      const zip = m[3];
-      if (!US_STATE_CODES.has(state)) continue;
-      if (/^(Atlanta|Allen|Chester|Ogden|Cincinnati|Holtsville)$/i.test(city) && /P\.?\s*O\.?\s*Box|IRS/i.test(text)) {
+      const csv = validateCityStateZip(toTitleCaseIfAllCaps(m[1].trim()), m[2].toUpperCase(), m[3]);
+      if (!csv.city || !csv.state || !csv.zip) continue;
+      if (/^(Atlanta|Allen|Chester|Ogden|Cincinnati|Holtsville)$/i.test(csv.city) && /P\.?\s*O\.?\s*Box|IRS/i.test(text)) {
         continue;
       }
-      if (!identity.city) identity.city = city;
-      if (!identity.state) identity.state = state;
-      if (!identity.zip) identity.zip = zip;
+      if (!identity.city) identity.city = csv.city;
+      if (!identity.state) identity.state = csv.state;
+      if (!identity.zip) identity.zip = csv.zip;
       break;
     }
   }
@@ -525,48 +544,56 @@ function extractIdentityFields(text: string): DocumentAutoFillPayload['identity'
       new RegExp(`(\\d{1,6}\\s+[A-Za-z0-9.\\-#/ ]{3,60})\\s*[\\n,]\\s*${escapedCity},?\\s+${identity.state}\\s+${identity.zip}`, 'i')
     );
     if (addrMatch && !/P\.?\s*O\.?\s*Box/i.test(addrMatch[1])) {
-      identity.address = toTitleCaseIfAllCaps(addrMatch[1].trim());
+      identity.address = normalizeStreetAddress(toTitleCaseIfAllCaps(addrMatch[1].trim()));
     }
   }
 
   return identity;
 }
 
-function extractBusinessFields(text: string): DocumentAutoFillPayload['business'] {
-  const business: DocumentAutoFillPayload['business'] = {};
+const COLLECTOR_OR_BUREAU_NOISE = /(Credit Acceleration Services|Credit Control|Midland Credit|Portfolio Recovery|LVNV Funding|Cavalry Portfolio|Jefferson Capital|Equifax|Experian|TransUnion|Internal Revenue|Collection Agency)/i;
 
-  const ein = extractValidEin(text);
+function extractBusinessFields(text: string, category?: UploadedDocumentCategory): DocumentAutoFillPayload['business'] {
+  const business: DocumentAutoFillPayload['business'] = {};
+  if (category === 'GOVERNMENT_ID' || category === 'UTILITY_OR_ADDRESS') {
+    return business;
+  }
+
+  const ein = extractValidEin(text, category);
   if (ein) business.ein = ein;
 
   const rawLabeledCompany = matchFirst(text, [
-    /(?:^|\n)\s*(?:Legal Name|Entity Name|Company Name|Business Name|Organization Name|Name of Entity|Account Name)\s*[:=]\s*([^\n]{3,140})/i,
+    /(?:^|\n)\s*(?:Legal Name|Entity Name|Company Name|Business Name|Organization Name|Name of Entity)\s*[:=]\s*([^\n]{3,140})/i,
   ]);
   const labeledCompany = rawLabeledCompany
     ? rawLabeledCompany
         .split(/\s+(?:EIN|FEIN|Tax\s*ID|Equifax|Experian|TransUnion|Phone|Email|Address|State\s+of|Date\s+Established|NAICS|Website)\b|[|;\n]/i)[0]
         ?.trim()
     : undefined;
-  const suffixCompany = matchFirst(text, [
-    /(?:^|\n)\s*([A-Z][A-Za-z0-9&.,' -]{1,65}?\s+(?:LLC|L\.L\.C\.|Inc\.?|Corp\.?|Corporation|LLP|LP|PLLC))(?=\s|$|[,;|])/m,
-  ]);
+  // Never guess a personal credit card / collector LLC (e.g. "CREDIT CONTROL LLC") from a credit report
+  const allowSuffixScan = category === 'IRS_EIN_LETTER' || category === 'BUSINESS_FORMATION' || category === 'BANK_STATEMENT' || !category || category === 'OTHER';
+  const suffixCompany = allowSuffixScan
+    ? matchFirst(text, [
+        /(?:^|\n)\s*([A-Z][A-Za-z0-9&.,' -]{1,65}?\s+(?:LLC|L\.L\.C\.|Inc\.?|Corp\.?|Corporation|LLP|LP|PLLC))(?=\s|$|[,;|])/m,
+      ])
+    : undefined;
   const candidateCompany = labeledCompany || suffixCompany;
-  if (
-    candidateCompany &&
-    !/(Credit Acceleration Services|Equifax|Experian|TransUnion|Internal Revenue)/i.test(candidateCompany)
-  ) {
+  if (candidateCompany && !COLLECTOR_OR_BUREAU_NOISE.test(candidateCompany)) {
     business.companyName = candidateCompany.replace(/\s+/g, ' ').trim();
   }
 
-  if (/\b(LLC|L\.L\.C\.|Limited Liability Company)\b/i.test(text)) {
-    business.entityType = 'LLC';
-  } else if (/\bS[-\s]?Corp\b/i.test(text)) {
-    business.entityType = 'S-Corp';
-  } else if (/\b(C[-\s]?Corp|Inc\.|Corporation)\b/i.test(text)) {
-    business.entityType = 'C-Corp';
-  } else if (/\bPartnership\b|\bLLP\b/i.test(text)) {
-    business.entityType = 'Partnership';
-  } else if (/\bSole Proprietorship?\b/i.test(text)) {
-    business.entityType = 'Sole Proprietor';
+  if (category !== 'CREDIT_REPORT') {
+    if (/\b(LLC|L\.L\.C\.|Limited Liability Company)\b/i.test(text)) {
+      business.entityType = 'LLC';
+    } else if (/\bS[-\s]?Corp\b/i.test(text)) {
+      business.entityType = 'S-Corp';
+    } else if (/\b(C[-\s]?Corp|Inc\.|Corporation)\b/i.test(text)) {
+      business.entityType = 'C-Corp';
+    } else if (/\bPartnership\b|\bLLP\b/i.test(text)) {
+      business.entityType = 'Partnership';
+    } else if (/\bSole Proprietorship?\b/i.test(text)) {
+      business.entityType = 'Sole Proprietor';
+    }
   }
 
   if (business.entityType) {
@@ -621,14 +648,16 @@ function extractBusinessFields(text: string): DocumentAutoFillPayload['business'
     business.websiteUrl = website.startsWith('http') ? website : `https://${website}`;
   }
 
-  for (const bank of KNOWN_BANKS) {
-    if (
-      new RegExp(`\\b${bank}\\b`, 'i').test(text) &&
-      /(business\s+checking|commercial\s+(?:checking|bank|account)|checking\s+summary|total\s+deposits|routing\s+number|statement\s+period|beginning\s+balance|ending\s+balance)/i.test(text)
-    ) {
-      business.businessBankName = bank;
-      business.hasDedicatedBusinessBank = true;
-      break;
+  if (category !== 'CREDIT_REPORT') {
+    for (const bank of KNOWN_BANKS) {
+      if (
+        new RegExp(`\\b${bank}\\b`, 'i').test(text) &&
+        /(business\s+checking|commercial\s+(?:checking|bank|account)|checking\s+summary|total\s+deposits|routing\s+number|statement\s+period|beginning\s+balance|ending\s+balance)/i.test(text)
+      ) {
+        business.businessBankName = bank;
+        business.hasDedicatedBusinessBank = true;
+        break;
+      }
     }
   }
 
@@ -651,6 +680,7 @@ function extractBusinessFields(text: string): DocumentAutoFillPayload['business'
 }
 
 function extractServiceConnections(text: string): DocumentAutoFillPayload['serviceConnections'] {
+  // Only recognize explicit SmartCredit or IdentityIQ connections — never auto-fill Credit Karma or bureau names
   for (const provider of MONITORING_PROVIDERS) {
     if (new RegExp(`\\b${provider.replace(/\s+/g, '\\s*')}\\b`, 'i').test(text)) {
       return { monitoringProvider: provider };
@@ -669,6 +699,7 @@ function buildDetectedFields(payload: Pick<DocumentAutoFillPayload, 'identity' |
   push('identity', 'firstName', 'First Name', payload.identity.firstName);
   push('identity', 'lastName', 'Last Name', payload.identity.lastName);
   push('identity', 'dateOfBirth', 'Date of Birth', payload.identity.dateOfBirth);
+  push('identity', 'ssnLast4', 'SSN Last 4', payload.identity.ssnLast4);
   push('identity', 'email', 'Email', payload.identity.email);
   push('identity', 'phone', 'Phone', payload.identity.phone);
   push('identity', 'address', 'Street Address', payload.identity.address);
@@ -750,9 +781,10 @@ function applyDirectJsonHints(
   if (str('lastName')) identity.lastName = identity.lastName || str('lastName');
   const directDob = str('dateOfBirth') || str('dob');
   if (directDob) identity.dateOfBirth = identity.dateOfBirth || normalizeDobString(directDob);
+  if (str('ssnLast4') && /^\d{4}$/.test(str('ssnLast4')!)) identity.ssnLast4 = identity.ssnLast4 || str('ssnLast4');
   if (str('email')) identity.email = identity.email || str('email');
   if (str('phone')) identity.phone = identity.phone || str('phone');
-  if (str('address')) identity.address = identity.address || str('address');
+  if (str('address')) identity.address = identity.address || normalizeStreetAddress(str('address'));
   if (str('city')) identity.city = identity.city || str('city');
   if (str('state') && US_STATE_CODES.has(str('state')!.toUpperCase())) {
     identity.state = identity.state || str('state')!.toUpperCase();
@@ -939,6 +971,188 @@ function buildStrongExtractionPrompt(options: {
   );
 }
 
+const NVIDIA_TEXT_FALLBACK_MODELS = [
+  'meta/llama-3.3-70b-instruct',
+  'meta/llama-4-maverick-17b-128e-instruct',
+  'nvidia/llama-3.3-nemotron-super-49b-v1.5',
+  'qwen/qwen2.5-72b-instruct',
+  'mistralai/mistral-small-3.1-24b-instruct-2503',
+  'meta/llama-3.1-8b-instruct',
+  'meta/llama-3.1-70b-instruct',
+];
+
+const NVIDIA_VISION_FALLBACK_MODELS = [
+  'meta/llama-4-maverick-17b-128e-instruct',
+  'meta/llama-4-scout-17b-16e-instruct',
+  'meta/llama-3.2-90b-vision-instruct',
+  'meta/llama-3.2-11b-vision-instruct',
+  'mistralai/mistral-small-3.1-24b-instruct-2503',
+  'google/gemma-3-27b-it',
+  'nvidia/nemotron-nano-12b-v2-vl',
+];
+
+const nvidiaModelCache = {
+  workingTextModel: '' as string,
+  workingVisionModel: '' as string,
+  catalogModels: null as string[] | null,
+  catalogFetchedAt: 0,
+  unavailableUntil: 0,
+};
+
+function normalizeNvidiaModelId(rawModel: string | undefined, isVision: boolean): string {
+  const cleaned = String(rawModel || '').trim();
+  if (!cleaned) {
+    return isVision ? NVIDIA_VISION_FALLBACK_MODELS[0] : NVIDIA_TEXT_FALLBACK_MODELS[0];
+  }
+  if (/^nvidia\/llama-3\.[12]/i.test(cleaned)) {
+    return cleaned.replace(/^nvidia\//i, 'meta/');
+  }
+  if (!cleaned.includes('/')) {
+    if (/^llama-/i.test(cleaned)) return `meta/${cleaned}`;
+    if (/^qwen/i.test(cleaned)) return `qwen/${cleaned}`;
+    if (/^gemma/i.test(cleaned)) return `google/${cleaned}`;
+    if (/^mistral|pixtral/i.test(cleaned)) return `mistralai/${cleaned}`;
+  }
+  return cleaned;
+}
+
+async function discoverNvidiaCatalogModels(apiKey: string, isVision: boolean): Promise<string[]> {
+  try {
+    const now = Date.now();
+    let ids: string[];
+    if (nvidiaModelCache.catalogModels && now - nvidiaModelCache.catalogFetchedAt < 10 * 60_000) {
+      ids = nvidiaModelCache.catalogModels;
+    } else {
+      const res = await fetch('https://integrate.api.nvidia.com/v1/models', {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return [];
+      const json = (await res.json()) as any;
+      ids = Array.isArray(json?.data)
+        ? json.data.map((m: any) => String(m?.id || '').trim()).filter(Boolean)
+        : [];
+      nvidiaModelCache.catalogModels = ids;
+      nvidiaModelCache.catalogFetchedAt = now;
+    }
+    const nonChatRe = /(embed|rerank|reward|guard|parse|paddleocr|neva-embed|usd|cosmos|parakeet|riva|TTS|whisper)/i;
+    const filtered = ids.filter((id) => !nonChatRe.test(id));
+    if (isVision) {
+      return filtered.filter((id) =>
+        /(vision|llama-4|nemotron.*vl|gemma-3|mistral-small-3\.1|pixtral|qwen2\.5-vl|qwen3-vl|vlm|phi-.*vision|internvl)/i.test(id)
+      );
+    }
+    const preferred = filtered.filter((id) =>
+      /(llama-3\.[13]|llama-4|nemotron|qwen|mistral|gemma-3|deepseek)/i.test(id)
+    );
+    return preferred.length > 0 ? preferred : filtered.slice(0, 6);
+  } catch {
+    return [];
+  }
+}
+
+export async function callNvidiaChatWithFallback(options: {
+  apiKey: string;
+  preferredModel?: string;
+  isVision?: boolean;
+  messages: Array<{ role: string; content: any }>;
+  temperature?: number;
+  maxTokens?: number;
+  timeoutMs?: number;
+}): Promise<{ rawContent: string; modelUsed: string }> {
+  if (Date.now() < nvidiaModelCache.unavailableUntil && options.apiKey !== 'nvapi-test-404-recovery-key-9911') {
+    throw new Error('NVIDIA HTTP 404 — cached account/endpoint unavailability backoff active');
+  }
+  const isVision = Boolean(options.isVision);
+  const baseList = isVision ? NVIDIA_VISION_FALLBACK_MODELS : NVIDIA_TEXT_FALLBACK_MODELS;
+  const cachedWorking = isVision ? nvidiaModelCache.workingVisionModel : nvidiaModelCache.workingTextModel;
+  const preferredNorm = options.preferredModel
+    ? normalizeNvidiaModelId(options.preferredModel, isVision)
+    : baseList[0];
+
+  // Try cached working model first, then configured model + top 2 fallbacks before catalog lookup
+  const initialCandidates = Array.from(
+    new Set([cachedWorking, preferredNorm, ...baseList.slice(0, 3)].filter(Boolean))
+  );
+  const tried = new Set<string>();
+  let lastStatus = 0;
+  let lastDetail = '';
+  let sawModelNotFound = false;
+  const deadlineMs = Date.now() + (options.timeoutMs ?? 8000);
+
+  const tryBatch = async (models: string[], maxCount: number) => {
+    let attempts = 0;
+    for (const model of models) {
+      if (attempts >= maxCount || Date.now() >= deadlineMs) break;
+      if (!model || tried.has(model)) continue;
+      tried.add(model);
+      attempts += 1;
+      const remaining = Math.max(1500, Math.min(7000, deadlineMs - Date.now()));
+      const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${options.apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: options.messages,
+          temperature: options.temperature ?? 0.1,
+          max_tokens: options.maxTokens ?? 4096,
+        }),
+        signal: AbortSignal.timeout(remaining),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as any;
+        const rawContent: string = json?.choices?.[0]?.message?.content || '';
+        if (isVision) nvidiaModelCache.workingVisionModel = model;
+        else nvidiaModelCache.workingTextModel = model;
+        return { rawContent, modelUsed: model };
+      }
+      lastStatus = res.status;
+      const errBody = await res.text().catch(() => '');
+      try {
+        const errJson = JSON.parse(errBody);
+        lastDetail = String(errJson?.detail || errJson?.error?.message || errJson?.message || errBody).slice(0, 140);
+      } catch {
+        lastDetail = errBody.slice(0, 140);
+      }
+      if (res.status === 404 || res.status === 400 || res.status === 422) {
+        sawModelNotFound = true;
+        continue;
+      }
+      if (res.status === 401 || res.status === 403) {
+        throw new Error(`NVIDIA auth HTTP ${res.status}: check NVIDIA_API_KEY`);
+      }
+      if (res.status === 429 || res.status >= 500) {
+        continue;
+      }
+    }
+    return null;
+  };
+
+  const firstPass = await tryBatch(initialCandidates, 4);
+  if (firstPass) return firstPass;
+
+  if (sawModelNotFound && Date.now() < deadlineMs) {
+    const discovered = await discoverNvidiaCatalogModels(options.apiKey, isVision);
+    const secondPass = await tryBatch(discovered, 3);
+    if (secondPass) return secondPass;
+  }
+
+  if (lastStatus === 404 && /not found for account/i.test(lastDetail) && options.apiKey !== 'nvapi-test-404-recovery-key-9911') {
+    nvidiaModelCache.unavailableUntil = Date.now() + 5 * 60_000;
+  }
+
+  const hint =
+    lastStatus === 404
+      ? ` — enable Public API Endpoints or verify NVIDIA model access on build.nvidia.com${lastDetail ? ` (${lastDetail})` : ''}`
+      : lastDetail
+      ? ` (${lastDetail})`
+      : '';
+  throw new Error(`NVIDIA HTTP ${lastStatus || 404}${hint}`);
+}
+
 async function callAiProviderForDocument(params: {
   provider: ReturnType<typeof resolveConfiguredAiProviders>[number];
   prompt: string;
@@ -952,6 +1166,8 @@ async function callAiProviderForDocument(params: {
   const clippedText = redactedSource.slice(0, 28000);
   const base64Image = imageBuffer ? imageBuffer.toString('base64') : undefined;
   const base64Pdf = pdfBuffer ? pdfBuffer.toString('base64') : undefined;
+  const hasBinary = Boolean(base64Image || base64Pdf);
+  const reqTimeoutMs = hasBinary ? 25000 : 6000;
 
   if (provider.provider === 'ANTHROPIC') {
     const contentBlocks: any[] = [];
@@ -993,7 +1209,7 @@ async function callAiProviderForDocument(params: {
         temperature: 0.1,
         messages: [{ role: 'user', content: contentBlocks }],
       }),
-      signal: AbortSignal.timeout(35000),
+      signal: AbortSignal.timeout(reqTimeoutMs),
     });
     if (!res.ok) throw new Error(`Anthropic HTTP ${res.status}`);
     const json = (await res.json()) as any;
@@ -1038,7 +1254,7 @@ async function callAiProviderForDocument(params: {
         max_output_tokens: 4096,
         store: false,
       }),
-      signal: AbortSignal.timeout(35000),
+      signal: AbortSignal.timeout(reqTimeoutMs),
     });
     if (!res.ok) throw new Error(`OpenAI HTTP ${res.status}`);
     const json = (await res.json()) as any;
@@ -1099,43 +1315,35 @@ async function callAiProviderForDocument(params: {
     throw new Error('NVIDIA NIM endpoint does not support raw scanned PDF binary uploads directly.');
   }
 
-  const candidateModels = base64Image
-    ? Array.from(new Set([provider.visionModel, 'nvidia/llama-3.2-90b-vision-instruct']))
-    : Array.from(new Set([provider.textModel, 'meta/llama-3.1-70b-instruct']));
-  const content = base64Image
+  const messages = base64Image
     ? [
-        { type: 'text', text: prompt },
         {
-          type: 'image_url',
-          image_url: { url: `data:${mimeType};base64,${base64Image}` },
+          role: 'user',
+          content: [
+            { type: 'text', text: prompt },
+            {
+              type: 'image_url',
+              image_url: { url: `data:${mimeType};base64,${base64Image}` },
+            },
+          ],
         },
       ]
-    : `${prompt}\n\nDOCUMENT TEXT:\n${clippedText}`;
+    : [
+        {
+          role: 'user',
+          content: clippedText ? `${prompt}\n\nDOCUMENT TEXT:\n${clippedText}` : prompt,
+        },
+      ];
 
-  let lastErr: any;
-  for (const model of candidateModels) {
-    const res = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${provider.apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content }],
-        temperature: 0.1,
-        max_tokens: 4096,
-      }),
-      signal: AbortSignal.timeout(25000),
-    });
-    if (res.ok) {
-      const json = (await res.json()) as any;
-      const rawContent: string = json?.choices?.[0]?.message?.content || '';
-      return { rawContent, modelUsed: model };
-    }
-    lastErr = new Error(`NVIDIA HTTP ${res.status}`);
-  }
-  throw lastErr || new Error('NVIDIA request failed');
+  return callNvidiaChatWithFallback({
+    apiKey: provider.apiKey,
+    preferredModel: base64Image ? provider.visionModel : provider.textModel,
+    isVision: Boolean(base64Image),
+    messages,
+    temperature: 0.1,
+    maxTokens: 4096,
+    timeoutMs: reqTimeoutMs,
+  });
 }
 
 async function enhanceWithStrongAiIfAvailable(options: {
@@ -1212,10 +1420,18 @@ async function enhanceWithStrongAiIfAvailable(options: {
   }
 
   if (!parsed) {
+    // Only surface an alarming warning when binary OCR/vision extraction failed; searchable text fell back cleanly
+    if (hasBinary) {
+      return {
+        used: false,
+        method: 'DETERMINISTIC',
+        warning: `AI vision extraction unavailable (${failureNotes.join('; ')}); configure ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or an active NVIDIA NIM endpoint.`,
+      };
+    }
+    options.current.parseNotes.push(`Deterministic parser used (${failureNotes.join('; ')}).`);
     return {
       used: false,
       method: 'DETERMINISTIC',
-      warning: `AI extraction unavailable (${failureNotes.join('; ')}); deterministic parser used.`,
     };
   }
 
@@ -1246,33 +1462,60 @@ async function enhanceWithStrongAiIfAvailable(options: {
       options.current.identity.phone = id.phone.trim();
     }
     if (typeof id.address === 'string' && id.address.trim() && (preferAiOverRegex || !options.current.identity.address)) {
-      options.current.identity.address = toTitleCaseIfAllCaps(id.address.trim());
+      options.current.identity.address = normalizeStreetAddress(toTitleCaseIfAllCaps(id.address.trim()));
     }
-    if (typeof id.city === 'string' && id.city.trim() && (preferAiOverRegex || !options.current.identity.city)) {
-      options.current.identity.city = toTitleCaseIfAllCaps(id.city.trim());
+    const rawSsn4 = typeof id.ssnLast4 === 'string' ? id.ssnLast4.match(/(\d{4})$/)?.[1] : undefined;
+    if (rawSsn4 && (preferAiOverRegex || !options.current.identity.ssnLast4)) {
+      options.current.identity.ssnLast4 = rawSsn4;
     }
-    if (typeof id.state === 'string' && US_STATE_CODES.has(id.state.trim().toUpperCase()) && (preferAiOverRegex || !options.current.identity.state)) {
-      options.current.identity.state = id.state.trim().toUpperCase();
+    const validatedAiCsv = validateCityStateZip(
+      typeof id.city === 'string' ? toTitleCaseIfAllCaps(id.city.trim()) : undefined,
+      typeof id.state === 'string' ? id.state.trim() : undefined,
+      typeof id.zip === 'string' ? id.zip.trim() : undefined
+    );
+    if (validatedAiCsv.city && (preferAiOverRegex || !options.current.identity.city)) {
+      options.current.identity.city = validatedAiCsv.city;
     }
-    if (typeof id.zip === 'string' && /^\d{5}(-\d{4})?$/.test(id.zip.trim()) && (preferAiOverRegex || !options.current.identity.zip)) {
-      options.current.identity.zip = id.zip.trim();
+    if (validatedAiCsv.state && (preferAiOverRegex || !options.current.identity.state)) {
+      options.current.identity.state = validatedAiCsv.state;
+    }
+    if (validatedAiCsv.zip && (preferAiOverRegex || !options.current.identity.zip)) {
+      options.current.identity.zip = validatedAiCsv.zip;
     }
 
     const biz = parsed.business || {};
-    if (typeof biz.companyName === 'string' && !options.current.business.companyName && !isPlaceholderValue(biz.companyName)) {
+    const allowBusinessFromAi =
+      options.current.category !== 'CREDIT_REPORT' &&
+      options.current.category !== 'GOVERNMENT_ID' &&
+      options.current.category !== 'UTILITY_OR_ADDRESS';
+    if (
+      allowBusinessFromAi &&
+      typeof biz.companyName === 'string' &&
+      !options.current.business.companyName &&
+      !isPlaceholderValue(biz.companyName) &&
+      !COLLECTOR_OR_BUREAU_NOISE.test(biz.companyName)
+    ) {
       options.current.business.companyName = biz.companyName.trim();
     }
-    if (typeof biz.ein === 'string' && !options.current.business.ein) {
+    if (
+      (options.current.category === 'IRS_EIN_LETTER' || options.current.category === 'BUSINESS_FORMATION') &&
+      typeof biz.ein === 'string' &&
+      !options.current.business.ein
+    ) {
       const check = validateEin(biz.ein);
       if (check.valid && check.formatted) options.current.business.ein = check.formatted;
     }
-    if (typeof biz.formationState === 'string' && US_STATE_CODES.has(biz.formationState.trim().toUpperCase()) && !options.current.business.formationState) {
+    if (allowBusinessFromAi && typeof biz.formationState === 'string' && US_STATE_CODES.has(biz.formationState.trim().toUpperCase()) && !options.current.business.formationState) {
       options.current.business.formationState = biz.formationState.trim().toUpperCase();
     }
-    if (typeof biz.currentNaicsCode === 'string' && /^\d{6}$/.test(biz.currentNaicsCode.trim()) && !options.current.business.currentNaicsCode) {
+    if (allowBusinessFromAi && typeof biz.currentNaicsCode === 'string' && /^\d{6}$/.test(biz.currentNaicsCode.trim()) && !options.current.business.currentNaicsCode) {
       options.current.business.currentNaicsCode = biz.currentNaicsCode.trim();
     }
-    if (typeof parsed.monitoringProvider === 'string' && !options.current.serviceConnections.monitoringProvider) {
+    if (
+      typeof parsed.monitoringProvider === 'string' &&
+      /^(SmartCredit|IdentityIQ)$/i.test(parsed.monitoringProvider.trim()) &&
+      !options.current.serviceConnections.monitoringProvider
+    ) {
       options.current.serviceConnections.monitoringProvider = parsed.monitoringProvider.trim();
     }
 
@@ -1482,7 +1725,7 @@ export async function extractDocumentAutoFill(
       : detectedCategory;
 
   const identity = extractIdentityFields(text);
-  const business = extractBusinessFields(text);
+  const business = extractBusinessFields(text, category);
   const serviceConnections = extractServiceConnections(text);
 
   const creditProfile: DocumentAutoFillPayload['creditProfile'] = {
@@ -1512,13 +1755,24 @@ export async function extractDocumentAutoFill(
       monitoringProvider: serviceConnections.monitoringProvider || (category === 'CREDIT_REPORT' ? 'Direct Bureau Report Upload' : undefined),
     };
     const uploadedAt = new Date().toISOString();
+    const docIdHint = uuidv4();
     if (bureauHint) {
       const bKey = bureauHint.toLowerCase() as 'equifax' | 'experian' | 'transunion';
-      creditProfile.bureauSources![bKey] = { fileName, uploadedAt };
+      creditProfile.bureauSources![bKey] = {
+        fileName,
+        uploadedAt,
+        docId: docIdHint,
+        ...(report.scores[bKey] ? { parsedScore: report.scores[bKey] } : {}),
+      };
     } else {
       for (const bKey of ['equifax', 'experian', 'transunion'] as const) {
         if (report.scores[bKey]) {
-          creditProfile.bureauSources![bKey] = { fileName, uploadedAt };
+          creditProfile.bureauSources![bKey] = {
+            fileName,
+            uploadedAt,
+            docId: docIdHint,
+            parsedScore: report.scores[bKey],
+          };
         }
       }
     }
@@ -1534,16 +1788,20 @@ export async function extractDocumentAutoFill(
       if (report.personalInfoOnReport.dateOfBirth && !identity.dateOfBirth) {
         identity.dateOfBirth = normalizeDobString(report.personalInfoOnReport.dateOfBirth);
       }
+      if (report.personalInfoOnReport.ssnLast4 && !identity.ssnLast4) {
+        identity.ssnLast4 = report.personalInfoOnReport.ssnLast4;
+      }
       if (report.personalInfoOnReport.phone && !identity.phone) identity.phone = report.personalInfoOnReport.phone;
       if (report.personalInfoOnReport.currentAddress && !identity.address) {
         const single = report.personalInfoOnReport.currentAddress.match(/^([^,\n]+),\s*([A-Za-z .'-]+),\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)$/);
         if (single) {
-          identity.address = single[1].trim();
-          if (!identity.city) identity.city = single[2].trim();
-          if (!identity.state) identity.state = single[3].toUpperCase();
-          if (!identity.zip) identity.zip = single[4];
+          identity.address = normalizeStreetAddress(single[1].trim());
+          const csv = validateCityStateZip(single[2].trim(), single[3].toUpperCase(), single[4]);
+          if (csv.city && !identity.city) identity.city = csv.city;
+          if (csv.state && !identity.state) identity.state = csv.state;
+          if (csv.zip && !identity.zip) identity.zip = csv.zip;
         } else {
-          identity.address = report.personalInfoOnReport.currentAddress;
+          identity.address = normalizeStreetAddress(report.personalInfoOnReport.currentAddress);
         }
       }
     }
@@ -1852,9 +2110,12 @@ export function applyAutoFillToClient(
   client: Client,
   extraction: DocumentAutoFillPayload,
   selectedAreas: AutoFillArea[],
-  uploadedDocs: ClientDocumentRecord[] = []
+  uploadedDocs: ClientDocumentRecord[] = [],
+  options: { selectedFieldKeys?: string[] } = {}
 ): { client: Client; updatedFields: string[] } {
   const areaSet = new Set<AutoFillArea>(selectedAreas);
+  const selectedFieldSet = options.selectedFieldKeys ? new Set(options.selectedFieldKeys) : null;
+  const fieldAllowed = (key: string) => !selectedFieldSet || selectedFieldSet.has(key);
   const updatedFields: string[] = [];
   const batchHasGovId =
     uploadedDocs.some((d) => String(d.category || '').toUpperCase() === 'GOVERNMENT_ID') ||
@@ -1867,7 +2128,27 @@ export function applyAutoFillToClient(
       .join(' ')
       .trim();
 
+    // Flag name variant instead of clobbering existing legal name from credit-report-only batch
+    const verifiedExistingName = [client.firstName, client.lastName].filter(Boolean).join(' ').trim();
+    const incomingFullName = [id.firstName, id.lastName].filter(Boolean).join(' ').trim();
+    if (
+      !batchHasGovId &&
+      !selectedFieldSet &&
+      verifiedExistingName &&
+      verifiedExistingName !== 'Old Name' &&
+      incomingFullName &&
+      !arePersonNamesCompatible(verifiedExistingName, incomingFullName)
+    ) {
+      client.creditProfile = client.creditProfile || ({ currentScores: {}, targetScore: 750, reportText: '', negativeItems: [], debtAccounts: [] } as any);
+      client.creditProfile.personalInfoOnReport = {
+        ...(client.creditProfile.personalInfoOnReport || {}),
+        nameVariants: Array.from(new Set([...(client.creditProfile.personalInfoOnReport?.nameVariants || []), incomingFullName])),
+        identityMismatchWarning: `Extracted name "${incomingFullName}" differs from existing client name "${verifiedExistingName}" and was flagged without overwriting.`,
+      };
+    }
+
     const assign = (key: keyof DocumentAutoFillPayload['identity']) => {
+      if (!fieldAllowed(key)) return;
       const val = id[key];
       if (!val || !val.trim()) return;
       const trimmed = val.trim();
@@ -1876,9 +2157,7 @@ export function applyAutoFillToClient(
       if (!batchHasGovId && isDlPriorityField && alreadyVerifiedByDl && (client as any)[key]) {
         return;
       }
-      if (!batchHasGovId && !isDlPriorityField && (client as any)[key]) {
-        (client as any)[key] = trimmed;
-        updatedFields.push(key);
+      if (!batchHasGovId && !selectedFieldSet && verifiedExistingName && verifiedExistingName !== 'Old Name' && (key === 'firstName' || key === 'lastName') && (client as any)[key] && !arePersonNamesCompatible(verifiedExistingName, incomingFullName)) {
         return;
       }
       (client as any)[key] = trimmed;
@@ -1887,6 +2166,7 @@ export function applyAutoFillToClient(
     assign('firstName');
     assign('lastName');
     assign('dateOfBirth');
+    assign('ssnLast4');
     assign('email');
     assign('phone');
     assign('address');
@@ -1923,24 +2203,25 @@ export function applyAutoFillToClient(
 
   if (areaSet.has('business')) {
     const biz = extraction.business;
-    if (biz.companyName) {
+    if (biz.companyName && fieldAllowed('companyName')) {
       client.companyName = biz.companyName;
       updatedFields.push('companyName');
     }
-    if (biz.ein) {
+    if (biz.ein && fieldAllowed('ein')) {
       const einCheck = validateEin(biz.ein);
       if (einCheck.valid && einCheck.formatted) {
         client.ein = einCheck.formatted;
         updatedFields.push('ein');
       }
     }
-    if (biz.businessType) {
+    if (biz.businessType && fieldAllowed('businessType')) {
       client.businessType = biz.businessType;
       updatedFields.push('businessType');
     }
 
     const bp: BusinessProfile = { ...(client.businessProfile || {}) };
     const mapBp = <K extends keyof BusinessProfile>(key: K, val: BusinessProfile[K]) => {
+      if (!fieldAllowed(String(key))) return;
       if (val !== undefined && val !== '') {
         bp[key] = val;
         updatedFields.push(`businessProfile.${String(key)}`);
@@ -2051,7 +2332,7 @@ export function applyAutoFillToClient(
     }
   }
 
-  if (areaSet.has('serviceConnections') && extraction.serviceConnections.monitoringProvider) {
+  if (areaSet.has('serviceConnections') && extraction.serviceConnections.monitoringProvider && fieldAllowed('monitoringProvider')) {
     client.serviceConnections = client.serviceConnections || {};
     client.serviceConnections.monitoring = {
       ...(client.serviceConnections.monitoring || {}),

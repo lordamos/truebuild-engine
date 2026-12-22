@@ -320,8 +320,123 @@ function extractScores(raw: string, bureauHint?: CreditBureauTag): ParsedReport[
   return scores;
 }
 
+export function normalizeStreetAddress(raw?: string | null): string {
+  if (!raw) return '';
+  let s = raw.trim().replace(/\s+/g, ' ');
+  if (!s) return '';
+
+  // Fix common OCR / column-wrapped street glitches such as "2055 WARRIOR SEAVE" -> "2055 WARRIOR AVE SE"
+  s = s.replace(
+    /\b([A-Za-z0-9]+)\s+(SE|SW|NE|NW)(AVE|AV|ST|STR|RD|DR|BLVD|LN|CT|WAY|PL|PKWY|CIR)\b\.?/gi,
+    (_m, street, dir, suffix) => `${street} ${suffix} ${dir}`
+  );
+  s = s.replace(
+    /\b(SE|SW|NE|NW)(AVE|AV|ST|STR|RD|DR|BLVD|LN|CT|WAY|PL|PKWY|CIR)\b\.?/gi,
+    (_m, dir, suffix) => `${suffix} ${dir}`
+  );
+  s = s.replace(
+    /\b(AVE|ST|RD|DR|BLVD|LN|CT|WAY|PL|PKWY|CIR)(SE|SW|NE|NW)\b/gi,
+    (_m, suffix, dir) => `${suffix} ${dir}`
+  );
+
+  const upperTokens = new Set(['N', 'S', 'E', 'W', 'NE', 'NW', 'SE', 'SW', 'PO', 'APT', 'STE', 'UNIT', 'US', 'SR', 'CR']);
+  return s
+    .split(' ')
+    .map((tok, idx) => {
+      const bare = tok.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+      if (upperTokens.has(bare)) return bare;
+      if (/^\d+[A-Z]*$/.test(bare)) return bare;
+      if (/^[A-Za-z]/.test(tok) && (tok === tok.toUpperCase() || idx >= 0)) {
+        const low = tok.toLowerCase();
+        if (low === 'ave' || low === 'av') return 'Ave';
+        if (low === 'blvd') return 'Blvd';
+        if (low === 'pkwy') return 'Pkwy';
+        if (low === 'st' || low === 'str') return 'St';
+        if (low === 'rd') return 'Rd';
+        if (low === 'dr') return 'Dr';
+        if (low === 'ln') return 'Ln';
+        if (low === 'ct') return 'Ct';
+        if (low === 'cir') return 'Cir';
+        if (tok === tok.toUpperCase()) {
+          return low.charAt(0).toUpperCase() + low.slice(1);
+        }
+      }
+      return tok;
+    })
+    .join(' ');
+}
+
+const VALID_US_STATES = new Set([
+  'AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'FL', 'GA',
+  'HI', 'ID', 'IL', 'IN', 'IA', 'KS', 'KY', 'LA', 'ME', 'MD',
+  'MA', 'MI', 'MN', 'MS', 'MO', 'MT', 'NE', 'NV', 'NH', 'NJ',
+  'NM', 'NY', 'NC', 'ND', 'OH', 'OK', 'OR', 'PA', 'RI', 'SC',
+  'SD', 'TN', 'TX', 'UT', 'VT', 'VA', 'WA', 'WV', 'WI', 'WY', 'DC',
+]);
+
+export function validateCityStateZip(city?: string, state?: string, zip?: string): {
+  city?: string;
+  state?: string;
+  zip?: string;
+} {
+  const cleanCity = city ? city.trim().replace(/\s+/g, ' ') : undefined;
+  const cleanState = state ? state.trim().toUpperCase() : undefined;
+  const cleanZip = zip ? zip.trim() : undefined;
+  return {
+    ...(cleanCity && /^[A-Za-z][A-Za-z .'-]{1,40}$/.test(cleanCity) && !/\b(score|bureau|report|credit|account|balance)\b/i.test(cleanCity)
+      ? { city: cleanCity }
+      : {}),
+    ...(cleanState && VALID_US_STATES.has(cleanState) ? { state: cleanState } : {}),
+    ...(cleanZip && /^\d{5}(-\d{4})?$/.test(cleanZip) ? { zip: cleanZip } : {}),
+  };
+}
+
+export function arePersonNamesCompatible(a?: string, b?: string): boolean {
+  const norm = (v?: string) =>
+    String(v || '')
+      .toLowerCase()
+      .replace(/[^a-z\s]/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 2);
+  const ta = norm(a);
+  const tb = norm(b);
+  if (ta.length === 0 || tb.length === 0) return true;
+  const setA = new Set(ta);
+  const setB = new Set(tb);
+  const firstMatches = ta[0] === tb[0] || setB.has(ta[0]);
+  const lastMatches = ta[ta.length - 1] === tb[tb.length - 1] || setA.has(tb[tb.length - 1]);
+  return firstMatches && lastMatches;
+}
+
+export function splitAndNormalizeUsAddress(raw: string): {
+  street: string;
+  city?: string;
+  state?: string;
+  zip?: string;
+  formatted: string;
+} {
+  const cleaned = String(raw || '').trim();
+  const fullMatch = cleaned.match(
+    /^([^,\n]+),\s*([A-Za-z .'-]+?)[,\s]+([A-Za-z]{2})\s+(\d{5}(?:-\d{4})?)$/
+  );
+  if (fullMatch) {
+    const street = normalizeStreetAddress(fullMatch[1].trim());
+    const csv = validateCityStateZip(
+      fullMatch[2].trim(),
+      fullMatch[3].toUpperCase(),
+      fullMatch[4]
+    );
+    const tail = [csv.state, csv.zip].filter(Boolean).join(' ');
+    const formatted = [street, csv.city, tail].filter(Boolean).join(', ');
+    return { street, city: csv.city, state: csv.state, zip: csv.zip, formatted };
+  }
+  const streetOnly = normalizeStreetAddress(cleaned);
+  return { street: streetOnly, formatted: streetOnly };
+}
+
 export function extractReportPersonalInfo(raw: string): CreditReportPersonalInfo | undefined {
   const info: CreditReportPersonalInfo = {};
+  const variants = new Set<string>();
 
   const name = extractFieldAfterLabels(raw, [
     'Consumer Name',
@@ -333,7 +448,30 @@ export function extractReportPersonalInfo(raw: string): CreditReportPersonalInfo
     'Name',
   ]);
   if (name && name.length >= 3 && !KNOWN_BUREAU_NOISE.test(name) && !/\d/.test(name)) {
-    info.fullName = name;
+    const pieces = name
+      .split(/\s*(?:\/|\||;)\s*/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 3 && !KNOWN_BUREAU_NOISE.test(s));
+    if (pieces.length > 1) {
+      info.fullName = pieces[0];
+      for (const p of pieces) variants.add(p);
+    } else {
+      info.fullName = name;
+      variants.add(name);
+    }
+  }
+
+  for (const label of ['Also Known As', 'AKA', 'Name Variations', 'Previous Name', 'Former Name']) {
+    const alt = extractFieldAfterLabels(raw, [label]);
+    if (alt && !KNOWN_BUREAU_NOISE.test(alt) && !/\d/.test(alt)) {
+      for (const piece of alt.split(/\s*[;|/]\s*/)) {
+        const clean = piece.trim();
+        if (clean.length >= 3 && clean.length <= 70) variants.add(clean);
+      }
+    }
+  }
+  if (variants.size > 1) {
+    info.nameVariants = Array.from(variants);
   }
 
   const dobRaw = extractFieldAfterLabels(raw, ['Date of Birth', 'Birth Date', 'DOB']);
@@ -365,14 +503,14 @@ export function extractReportPersonalInfo(raw: string): CreditReportPersonalInfo
     'Address',
   ]);
   if (curAddr && !/P\.?\s*O\.?\s*Box\s*(?:740256|740241|4500|2000)/i.test(curAddr)) {
-    info.currentAddress = curAddr;
+    info.currentAddress = splitAndNormalizeUsAddress(curAddr).formatted;
   }
 
   const prevAddr = extractFieldAfterLabels(raw, ['Previous Address', 'Former Address', 'Previous Addresses']);
   if (prevAddr) {
     info.previousAddresses = prevAddr
       .split(/\s*;\s*|\s*\|\s*/)
-      .map((s) => s.trim())
+      .map((s) => splitAndNormalizeUsAddress(s).formatted)
       .filter((s) => s.length >= 5)
       .slice(0, 5);
   }
@@ -1252,12 +1390,30 @@ export function syncParsedCreditIntoClient(
       prevAddresses.add(incoming.personalInfoOnReport.currentAddress.trim());
     }
 
+    const nextVariants = new Set<string>([
+      ...(cp.personalInfoOnReport?.nameVariants || []),
+      ...(incoming.personalInfoOnReport.nameVariants || []),
+    ]);
+    const verifiedClientFullName = [client.firstName, client.lastName].filter(Boolean).join(' ').trim();
+    const reportFullName = incoming.personalInfoOnReport.fullName?.trim();
+    let mismatchWarning = cp.personalInfoOnReport?.identityMismatchWarning;
+    if (
+      verifiedClientFullName &&
+      reportFullName &&
+      !arePersonNamesCompatible(verifiedClientFullName, reportFullName)
+    ) {
+      nextVariants.add(reportFullName);
+      mismatchWarning = `Report lists name "${reportFullName}", which differs from verified client legal name "${verifiedClientFullName}". Legal name was preserved; review possible name variant / mixed file.`;
+    }
+
     cp.personalInfoOnReport = {
       ...(cp.personalInfoOnReport || {}),
       ...incoming.personalInfoOnReport,
       ...(verifiedDlName ? { fullName: verifiedDlName } : {}),
       ...(verifiedDlDob ? { dateOfBirth: verifiedDlDob } : {}),
       ...(verifiedDlAddress ? { currentAddress: verifiedDlAddress } : {}),
+      ...(nextVariants.size > 0 ? { nameVariants: Array.from(nextVariants) } : {}),
+      ...(mismatchWarning ? { identityMismatchWarning: mismatchWarning } : {}),
       previousAddresses: Array.from(prevAddresses),
       employers: Array.from(
         new Set([
@@ -1268,16 +1424,21 @@ export function syncParsedCreditIntoClient(
     };
     updatedFields.push('creditProfile.personalInfoOnReport');
 
+    if (incoming.personalInfoOnReport.ssnLast4 && /^\d{4}$/.test(incoming.personalInfoOnReport.ssnLast4) && !client.ssnLast4) {
+      client.ssnLast4 = incoming.personalInfoOnReport.ssnLast4;
+      updatedFields.push('ssnLast4');
+    }
+
     if (options.fillIdentityFromReport) {
       const pi = incoming.personalInfoOnReport;
-      if (pi.fullName && (!client.firstName || !client.lastName)) {
+      if (pi.fullName && !client.firstName && !client.lastName) {
         const parts = pi.fullName.trim().split(/\s+/);
         if (parts.length >= 2) {
-          if (!client.firstName && !isGovProtected('firstName')) {
+          if (!isGovProtected('firstName')) {
             client.firstName = parts[0];
             updatedFields.push('firstName');
           }
-          if (!client.lastName && !isGovProtected('lastName')) {
+          if (!isGovProtected('lastName')) {
             client.lastName = parts[parts.length - 1];
             updatedFields.push('lastName');
           }
@@ -1292,15 +1453,11 @@ export function syncParsedCreditIntoClient(
         updatedFields.push('phone');
       }
       if (pi.currentAddress && !client.address && !isGovProtected('address')) {
-        const m = pi.currentAddress.match(/^([^,\n]+),\s*([A-Za-z .'-]+),\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)$/);
-        if (m) {
-          client.address = m[1].trim();
-          if (!client.city && !isGovProtected('city')) client.city = m[2].trim();
-          if (!client.state && !isGovProtected('state')) client.state = m[3].toUpperCase();
-          if (!client.zip && !isGovProtected('zip')) client.zip = m[4];
-        } else {
-          client.address = pi.currentAddress;
-        }
+        const parsedAddr = splitAndNormalizeUsAddress(pi.currentAddress);
+        client.address = parsedAddr.street;
+        if (parsedAddr.city && !client.city && !isGovProtected('city')) client.city = parsedAddr.city;
+        if (parsedAddr.state && !client.state && !isGovProtected('state')) client.state = parsedAddr.state;
+        if (parsedAddr.zip && !client.zip && !isGovProtected('zip')) client.zip = parsedAddr.zip;
         updatedFields.push('address');
       }
     }

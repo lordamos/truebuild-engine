@@ -265,6 +265,10 @@ export interface Invoice {
   id: string;
   clientId: string;
   amount: number;
+  retainerAmount?: number;
+  retainerStatus?: 'PENDING' | 'PAID' | 'WAIVED';
+  retainerPaidAt?: string;
+  approvalFeeAmount?: number;
   lineItem: string;
   status: 'PENDING' | 'PAID' | 'OVERDUE';
   issuedAt: string;
@@ -305,6 +309,8 @@ export interface DebtAccount {
 
 export interface CreditReportPersonalInfo {
   fullName?: string;
+  nameVariants?: string[];
+  identityMismatchWarning?: string;
   dateOfBirth?: string;
   yearOfBirth?: string;
   ssnLast4?: string;
@@ -340,7 +346,7 @@ export interface CreditProfile {
   reportText: string;
   negativeItems: NegativeItem[];
   debtAccounts: DebtAccount[];
-  bureauSources?: Partial<Record<'equifax' | 'experian' | 'transunion', { fileName: string; uploadedAt: string }>>;
+  bureauSources?: Partial<Record<'equifax' | 'experian' | 'transunion', { fileName: string; uploadedAt: string; docId?: string; parsedScore?: number }>>;
   currentUtilization?: number;
   totalAvailableCredit?: number;
   totalDebt?: number;
@@ -461,6 +467,7 @@ export interface ClientDocumentRecord {
   sizeBytes: number;
   category: UploadedDocumentCategory;
   bureauHint?: CreditBureauTag;
+  parsedScore?: number;
   uploadedAt: string;
   extractionMethod: 'DETERMINISTIC' | 'DETERMINISTIC+AI' | 'AI_VISION';
   detectedFieldsCount: number;
@@ -481,6 +488,7 @@ export interface DocumentAutoFillPayload {
     firstName?: string;
     lastName?: string;
     dateOfBirth?: string;
+    ssnLast4?: string;
     email?: string;
     phone?: string;
     address?: string;
@@ -520,7 +528,7 @@ export interface DocumentAutoFillPayload {
     personalInfoOnReport?: CreditReportPersonalInfo;
     reportSummary?: CreditReportSummaryMetrics;
     reportText?: string;
-    bureauSources?: Partial<Record<'equifax' | 'experian' | 'transunion', { fileName: string; uploadedAt: string }>>;
+    bureauSources?: Partial<Record<'equifax' | 'experian' | 'transunion', { fileName: string; uploadedAt: string; docId?: string; parsedScore?: number }>>;
   };
   serviceConnections: {
     monitoringProvider?: string;
@@ -534,10 +542,19 @@ export interface DocumentAutoFillPayload {
 }
 
 export interface ClientServiceConnections {
-  // Each service is signed up for and connected by the client themselves.
+  // Each service is signed up for and connected by the client themselves, OR client chooses Agency Full-Service paid via Stripe Checkout.
+  dispatchMode?: 'CLIENT_SELF' | 'AGENCY_PAID' | 'PRINT_YOURSELF';
   monitoring?: { provider?: string; apiKey?: string; apiSecret?: string; syncUrl?: string; lastSyncAt?: string };
-  mailjet?: { apiKey?: string; secretKey?: string; fromEmail?: string; fromName?: string };
-  letterstream?: { apiKey?: string; apiSecret?: string };
+  mailjet?: { apiKey?: string; secretKey?: string; fromEmail?: string; fromName?: string; mode?: 'CLIENT_SELF' | 'AGENCY_MANAGED' };
+  letterstream?: {
+    apiKey?: string;
+    apiSecret?: string;
+    mode?: 'CLIENT_SELF' | 'AGENCY_PAID' | 'PRINT_YOURSELF';
+    stripeCheckoutSessionId?: string;
+    stripePaymentStatus?: 'UNPAID' | 'PENDING' | 'PAID';
+    paidCredits?: number;
+    lastPaidAt?: string;
+  };
 }
 
 export interface Client {
@@ -548,6 +565,7 @@ export interface Client {
   firstName: string;
   lastName: string;
   dateOfBirth?: string;
+  ssnLast4?: string;
   email: string;
   phone: string;
   address: string;
@@ -1367,6 +1385,15 @@ export interface Client {
   selfRegistered?: boolean;
   portalLastLoginAt?: string;
   hasCompany?: boolean;
+  archived?: boolean;
+  archivedAt?: string;
+  bureauWaiver?: {
+    waived: boolean;
+    missingBureaus: CreditBureauTag[];
+    reason: string;
+    waivedBy?: string;
+    waivedAt?: string;
+  };
   fieldSources?: Record<string, FieldSourceAttribution>;
   portalMessages?: ClientPortalMessage[];
   appointments?: ClientAppointment[];

@@ -665,4 +665,158 @@ describe('documentExtractor', () => {
     assert.equal(seqClientB.creditProfile.personalInfoOnReport?.currentAddress, '742 Harbor View Ave, Palm Bay, FL 32905');
     assert.ok(seqClientB.creditProfile.personalInfoOnReport?.previousAddresses?.some((a: string) => a.includes('111 Wrong Street')));
   });
+
+  it('normalizes SEAVE addresses, blocks collector LLC/EIN/Credit Karma scraping, flags name variants, and honors selective field diffs', async () => {
+    const { normalizeStreetAddress } = await import('../server/core/reportParser.js');
+    const { mergeDocumentAutoFills } = await import('../server/core/documentExtractor.js');
+    const { enrichAutoFillBatch } = await import('../server/core/documentIntelligence.js');
+
+    assert.equal(normalizeStreetAddress('2055 WARRIOR SEAVE'), '2055 Warrior Ave SE');
+
+    const dirtyReportText = [
+      'TRANSUNION CONSUMER CREDIT REPORT - VIA CREDIT KARMA',
+      'Name: HAYOE NICHOLAS / HAYLE NICHOLAS',
+      'Current Address: 2055 WARRIOR SEAVE, BESSEMER, AL 35020',
+      'TransUnion Score: 642',
+      'Collection Account: CREDIT CONTROL LLC | Tax ID 12-3454486 | Balance: $920 | Status: Open Collection',
+    ].join('\n');
+
+    const res = await extractDocumentAutoFill(
+      {
+        fileName: 'transunion_ck_report.txt',
+        rawText: dirtyReportText,
+        categoryHint: 'CREDIT_REPORT',
+        bureauHint: 'TransUnion',
+      },
+      { useAi: false }
+    );
+
+    // 1. Address normalized cleanly
+    assert.equal(res.extracted.identity.address, '2055 Warrior Ave SE');
+    // 2. Credit Karma is NEVER auto-filled as monitoringProvider
+    assert.ok(!res.extracted.serviceConnections?.monitoringProvider);
+    // 3. Collection Agency LLC and random report EIN are NEVER extracted as client business
+    assert.ok(!res.extracted.business?.companyName);
+    assert.ok(!res.extracted.business?.ein);
+    // 4. Slash-delimited name variants extracted cleanly from report
+    assert.ok((res.extracted.creditProfile.personalInfoOnReport?.nameVariants?.length ?? 0) >= 2);
+
+    const existingClient: any = makeBlankClient();
+    existingClient.firstName = 'Darwin';
+    existingClient.lastName = 'Hayle';
+    existingClient.email = 'darwin@example.com';
+
+    const enriched = enrichAutoFillBatch(
+      [res],
+      mergeDocumentAutoFills([res]),
+      [{ fileName: 'transunion_ck_report.txt', rawText: dirtyReportText }],
+      existingClient
+    );
+    assert.ok(enriched.conflicts.some((c) => c.field === 'fullName' && c.severity === 'HIGH'));
+
+    // 5. Selective diff application applies ONLY chosen keys, flags mismatch vs legal name, and keeps verified fields
+    const updated = applyAutoFillToClient(
+      existingClient,
+      res.extracted,
+      ['identity', 'creditProfile'],
+      [res.fileRecord],
+      ['address', 'city', 'state', 'zip']
+    );
+    assert.ok(updated.updatedFields.includes('address'));
+    assert.equal(existingClient.firstName, 'Darwin');
+    assert.equal(existingClient.lastName, 'Hayle');
+    assert.equal(existingClient.address, '2055 Warrior Ave SE');
+    assert.equal(existingClient.creditProfile.currentScores.transunion, 642);
+    assert.ok(existingClient.creditProfile.personalInfoOnReport?.identityMismatchWarning);
+  });
+
+  it('recovers from NVIDIA HTTP 404 by trying fallback models and discovering live /v1/models without noisy text-PDF warnings', async () => {
+    const { extractDocumentAutoFill } = await import('../server/core/documentExtractor.js');
+
+    const prevAnthropic = process.env.ANTHROPIC_API_KEY;
+    const prevOpenai = process.env.OPENAI_API_KEY;
+    const prevGemini = process.env.GEMINI_API_KEY;
+    const prevNvidia = process.env.NVIDIA_API_KEY;
+    const prevNvidiaModel = process.env.NVIDIA_TEXT_MODEL;
+    const prevFetch = globalThis.fetch;
+
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    process.env.NVIDIA_API_KEY = 'nvapi-test-404-recovery-key-9911';
+    process.env.NVIDIA_TEXT_MODEL = 'deprecated/old-model-404';
+
+    const triedModels: string[] = [];
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const url = String(input);
+      if (url === 'https://integrate.api.nvidia.com/v1/models') {
+        return new Response(
+          JSON.stringify({ data: [{ id: 'nvidia/llama-3.1-nemotron-ultra-253b-v1' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url === 'https://integrate.api.nvidia.com/v1/chat/completions') {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        triedModels.push(body.model);
+        if (body.model === 'nvidia/llama-3.1-nemotron-ultra-253b-v1') {
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      documentCategory: 'CREDIT_REPORT',
+                      scores: { transunion: 699 },
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ detail: `Function '${body.model}': Not found` }), { status: 404 });
+      }
+      return new Response('unexpected', { status: 500 });
+    }) as typeof fetch;
+
+    try {
+      const res = await extractDocumentAutoFill(
+        {
+          fileName: 'transunion_text.txt',
+          rawText: 'TransUnion Consumer Report\nConsumer Name: Alex Rivera\nTransUnion Score: 699\nAccount: Chase Sapphire\nBalance: $200',
+        },
+        { useAi: true }
+      );
+      assert.equal(res.extracted.extractionMethod, 'DETERMINISTIC+AI');
+      assert.equal(res.extracted.creditProfile.scores?.transunion, 699);
+      assert.ok(triedModels.includes('deprecated/old-model-404'));
+      assert.ok(triedModels.includes('nvidia/llama-3.1-nemotron-ultra-253b-v1'));
+
+      // Even if ALL models return 404 on a searchable text report, deterministic parse succeeds cleanly without scary warning banner
+      globalThis.fetch = (async () => new Response(JSON.stringify({ detail: 'Function not found for account' }), { status: 404 })) as typeof fetch;
+      const fallbackRes = await extractDocumentAutoFill(
+        {
+          fileName: 'equifax_text.txt',
+          rawText: 'Equifax Consumer Report\nConsumer Name: Alex Rivera\nEquifax Score: 688\nAccount: Discover It\nBalance: $100',
+        },
+        { useAi: true }
+      );
+      assert.equal(fallbackRes.extracted.extractionMethod, 'DETERMINISTIC');
+      assert.equal(fallbackRes.extracted.creditProfile.scores?.equifax, 688);
+      assert.equal(fallbackRes.extracted.warnings.some((w) => w.includes('AI extraction unavailable')), false);
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
+      else process.env.ANTHROPIC_API_KEY = prevAnthropic;
+      if (prevOpenai === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevOpenai;
+      if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevGemini;
+      if (prevNvidia === undefined) delete process.env.NVIDIA_API_KEY;
+      else process.env.NVIDIA_API_KEY = prevNvidia;
+      if (prevNvidiaModel === undefined) delete process.env.NVIDIA_TEXT_MODEL;
+      else process.env.NVIDIA_TEXT_MODEL = prevNvidiaModel;
+    }
+  });
 });

@@ -19,6 +19,8 @@ import {
   Lock,
   Archive,
   CheckSquare,
+  Trash2,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   AutoFillArea,
@@ -69,13 +71,58 @@ export interface DocumentAutoFillPanelProps {
   existingDocuments?: ClientDocumentRecord[];
   fieldSources?: Record<string, FieldSourceAttribution>;
   missingChecklist?: MissingDocumentChecklistItem[];
+  currentValues?: Record<string, string>;
+  existingScores?: { equifax?: number; experian?: number; transunion?: number };
   compact?: boolean;
+  onRemoveDocument?: (docId: string) => void | Promise<void>;
   onApplyExtraction?: (
     extraction: DocumentAutoFillPayload,
     selectedAreas: AutoFillArea[],
-    files: ClientDocumentRecord[]
+    files: ClientDocumentRecord[],
+    selectedFieldKeys?: string[]
   ) => void | Promise<void>;
   onClientUpdated?: (updatedClient: any) => void;
+}
+
+function normDiffVal(v?: string | null): string {
+  return String(v ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function deriveDefaultSelectedFields(
+  payload: DocumentAutoFillPayload,
+  currentValues?: Record<string, string>,
+  conflicts?: DocumentConflict[],
+  docs?: ClientDocumentRecord[]
+): Record<string, boolean> {
+  const result: Record<string, boolean> = {};
+  const hasGovId = (docs || []).some(
+    (d) => String(d.category || '').toUpperCase() === 'GOVERNMENT_ID'
+  );
+  const mismatchWarning = Boolean(
+    payload.creditProfile?.personalInfoOnReport?.identityMismatchWarning
+  );
+
+  for (const field of payload.detectedFields || []) {
+    const cur = (currentValues?.[field.field] || '').trim();
+    const differs = cur !== '' && normDiffVal(cur) !== normDiffVal(field.value);
+    const hasHighConflict = (conflicts || []).some(
+      (c) => c.field === field.field && c.severity === 'HIGH'
+    );
+    const nameMismatchBlocked =
+      mismatchWarning &&
+      (field.field === 'fullName' ||
+        field.field === 'firstName' ||
+        field.field === 'lastName') &&
+      !hasGovId;
+
+    // Never silently overwrite an existing differing value or unverified report name variant
+    result[field.field] =
+      !differs && !nameMismatchBlocked && (!hasHighConflict || hasGovId);
+  }
+  return result;
 }
 
 function readFileAsBase64(file: File): Promise<{
@@ -109,7 +156,10 @@ export function DocumentAutoFillPanel({
   existingDocuments = [],
   fieldSources = {},
   missingChecklist = [],
+  currentValues = {},
+  existingScores,
   compact = false,
+  onRemoveDocument,
   onApplyExtraction,
   onClientUpdated,
 }: DocumentAutoFillPanelProps) {
@@ -134,6 +184,7 @@ export function DocumentAutoFillPanel({
     creditProfile: true,
     serviceConnections: true,
   });
+  const [selectedFields, setSelectedFields] = useState<Record<string, boolean>>({});
 
   const handleFiles = async (fileList: FileList | File[], bureauHint?: CreditBureauTag) => {
     if (busyRef.current) return;
@@ -297,7 +348,19 @@ export function DocumentAutoFillPanel({
             currentUtilization: nextCp.currentUtilization ?? prevCp.currentUtilization,
             oldestAccountAge: Math.max(prevCp.oldestAccountAge ?? 0, nextCp.oldestAccountAge ?? 0) || undefined,
             numberOfInquiries: Math.max(prevCp.numberOfInquiries ?? 0, nextCp.numberOfInquiries ?? 0) || undefined,
-            personalInfoOnReport: { ...(prevCp.personalInfoOnReport || {}), ...(nextCp.personalInfoOnReport || {}) },
+            personalInfoOnReport: {
+              ...(prevCp.personalInfoOnReport || {}),
+              ...(nextCp.personalInfoOnReport || {}),
+              identityMismatchWarning:
+                nextCp.personalInfoOnReport?.identityMismatchWarning ||
+                prevCp.personalInfoOnReport?.identityMismatchWarning,
+              nameVariants: Array.from(
+                new Set([
+                  ...(prevCp.personalInfoOnReport?.nameVariants || []),
+                  ...(nextCp.personalInfoOnReport?.nameVariants || []),
+                ])
+              ),
+            },
             reportSummary: nextCp.reportSummary || prevCp.reportSummary,
             reportText: [prevCp.reportText, nextCp.reportText].filter(Boolean).join('\n\n---\n\n'),
           },
@@ -307,10 +370,22 @@ export function DocumentAutoFillPanel({
         };
       }
 
+      const mergedConflicts =
+        json.data.conflicts || combinedDocs.flatMap((d) => d.conflicts || []);
+      const defaultFields = deriveDefaultSelectedFields(
+        combinedMerged,
+        currentValues,
+        mergedConflicts,
+        combinedDocs
+      );
+
       setExtraction(combinedMerged);
       setUploadedFiles(combinedDocs);
-      setBatchConflicts(json.data.conflicts || combinedDocs.flatMap((d) => d.conflicts || []));
-      setDuplicatesCount(Number(json.data.duplicatesCount || combinedDocs.filter((d) => d.isDuplicate).length));
+      setBatchConflicts(mergedConflicts);
+      setDuplicatesCount(
+        Number(json.data.duplicatesCount || combinedDocs.filter((d) => d.isDuplicate).length)
+      );
+      setSelectedFields(defaultFields);
 
       // Enable areas that have detected data by default
       const areasWithData = new Set(combinedMerged.detectedFields.map((f) => f.area));
@@ -323,15 +398,31 @@ export function DocumentAutoFillPanel({
       };
       setSelectedAreas(nextAreas);
 
-      // In onboarding mode, immediately populate the New Client form once so user never types extracted info again
+      // In onboarding mode, populate ONLY safe/blank fields immediately; leave conflicting diffs for explicit apply
       if (mode === 'onboarding' && onApplyExtraction) {
-        const enabledAreas = (Object.keys(nextAreas) as AutoFillArea[]).filter((a) => nextAreas[a]);
-        if (enabledAreas.length > 0) {
-          await onApplyExtraction(combinedMerged, enabledAreas, combinedDocs);
-          setSuccessMsg(
-            `Read ${combinedDocs.length} document(s) and auto-filled ${combinedMerged.detectedFields.length} field(s) directly into the client form below (review or re-apply anytime).`
+        const safeFieldKeys = Object.entries(defaultFields)
+          .filter(([, checked]) => checked)
+          .map(([k]) => k);
+        const safeAreas = (Object.keys(nextAreas) as AutoFillArea[]).filter((a) => {
+          if (!nextAreas[a]) return false;
+          if (a === 'creditProfile' && combinedMerged.creditProfile.reportText) return true;
+          return combinedMerged.detectedFields.some(
+            (f) => f.area === a && safeFieldKeys.includes(f.field)
           );
+        });
+        const heldDiffCount = combinedMerged.detectedFields.filter(
+          (f) => !defaultFields[f.field]
+        ).length;
+        if (safeAreas.length > 0 || safeFieldKeys.length > 0) {
+          await onApplyExtraction(combinedMerged, safeAreas, combinedDocs, safeFieldKeys);
         }
+        setSuccessMsg(
+          `Read ${combinedDocs.length} document(s) and auto-filled ${safeFieldKeys.length} blank/verified field(s) directly into the client form below.${
+            heldDiffCount > 0
+              ? ` ${heldDiffCount} differing or mismatched field(s) are held unchecked in the Diff Preview for your manual review.`
+              : ''
+          }`
+        );
       }
     } catch (err: any) {
       setError(err?.message || 'Failed to read uploaded documents.');
@@ -345,9 +436,33 @@ export function DocumentAutoFillPanel({
     setSelectedAreas((prev) => ({ ...prev, [area]: !prev[area] }));
   };
 
+  const toggleField = (fieldKey: string, area: AutoFillArea) => {
+    setSelectedFields((prev) => {
+      const nextVal = !prev[fieldKey];
+      if (nextVal) {
+        setSelectedAreas((a) => ({ ...a, [area]: true }));
+      }
+      return { ...prev, [fieldKey]: nextVal };
+    });
+  };
+
+  const handleRemoveDoc = async (docId: string) => {
+    setUploadedFiles((prev) => prev.filter((d) => d.id !== docId));
+    if (onRemoveDocument) {
+      try {
+        await onRemoveDocument(docId);
+      } catch (err: any) {
+        setError(err?.message || 'Failed to remove document.');
+      }
+    }
+  };
+
   const applySelected = async (runAiAnalysis = false) => {
     if (!extraction || busyRef.current) return;
     const chosen = (Object.keys(selectedAreas) as AutoFillArea[]).filter((a) => selectedAreas[a]);
+    const chosenFieldKeys = extraction.detectedFields
+      .filter((f) => chosen.includes(f.area) && selectedFields[f.field])
+      .map((f) => f.field);
     if (chosen.length === 0) {
       setError('Select at least one area to auto-fill.');
       return;
@@ -365,6 +480,7 @@ export function DocumentAutoFillPanel({
           body: JSON.stringify({
             extraction,
             selectedAreas: chosen,
+            selectedFieldKeys: chosenFieldKeys,
             files: uploadedFiles,
             runAiAnalysis,
           }),
@@ -392,6 +508,7 @@ export function DocumentAutoFillPanel({
           body: JSON.stringify({
             extraction,
             selectedAreas: chosen,
+            selectedFieldKeys: chosenFieldKeys,
             files: uploadedFiles,
           }),
         });
@@ -409,13 +526,15 @@ export function DocumentAutoFillPanel({
         );
         if (json.data?.portal) onClientUpdated?.(json.data.portal);
       } else {
-        await onApplyExtraction?.(extraction, chosen, uploadedFiles);
+        await onApplyExtraction?.(extraction, chosen, uploadedFiles, chosenFieldKeys);
         setSuccessMsg(
-          `Auto-filled ${extraction.detectedFields.filter((f) => chosen.includes(f.area)).length} detected field(s) into form.`
+          `Applied ${chosenFieldKeys.length} selected field(s) into form.`
         );
       }
       setExtraction(null);
-      setUploadedFiles([]);
+      if (mode === 'client' || mode === 'portal') {
+        setUploadedFiles([]);
+      }
     } catch (err: any) {
       setError(err?.message || 'Failed to apply auto-fill.');
     } finally {
@@ -548,15 +667,28 @@ export function DocumentAutoFillPanel({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => inputRef.current?.click()}
-            disabled={extracting || applying}
-            className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#D4AF6A] hover:bg-[#E4C484] disabled:opacity-50 text-[#08090C] font-semibold px-4 py-2.5 text-xs shrink-0 transition-colors"
-          >
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span>{extracting ? 'Extracting…' : 'Choose Files'}</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {(uploadedFiles.length > 0 || existingDocuments.length > 0) && (
+              <span className="text-[10px] font-mono px-2 py-1 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">
+                {uploadedFiles.length + existingDocuments.filter((d) => !uploadedFiles.some((u) => u.id === d.id)).length} Attached
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => inputRef.current?.click()}
+              disabled={extracting || applying}
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#D4AF6A] hover:bg-[#E4C484] disabled:opacity-50 text-[#08090C] font-semibold px-4 py-2.5 text-xs shrink-0 transition-colors"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>
+                {extracting
+                  ? 'Extracting…'
+                  : uploadedFiles.length > 0 || existingDocuments.length > 0
+                  ? 'Add / Replace Files'
+                  : 'Choose Files'}
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* Dedicated 3-Bureau Report Uploaders (Skip SmartCredit) */}
@@ -576,50 +708,127 @@ export function DocumentAutoFillPanel({
                 existingDocuments.find((d) => d.bureauHint === bureau);
               const scoreVal =
                 bureau === 'Equifax'
-                  ? extraction?.creditProfile?.scores?.equifax
+                  ? extraction?.creditProfile?.scores?.equifax ??
+                    matchedDoc?.parsedScore ??
+                    existingScores?.equifax
                   : bureau === 'Experian'
-                  ? extraction?.creditProfile?.scores?.experian
-                  : extraction?.creditProfile?.scores?.transunion;
+                  ? extraction?.creditProfile?.scores?.experian ??
+                    matchedDoc?.parsedScore ??
+                    existingScores?.experian
+                  : extraction?.creditProfile?.scores?.transunion ??
+                    matchedDoc?.parsedScore ??
+                    existingScores?.transunion;
+              const uploadInputId = `doc-upload-${bureau.toLowerCase()}-${mode}`;
               return (
-                <label
+                <div
                   key={bureau}
-                  className={`cursor-pointer rounded-lg border px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
+                  className={`rounded-lg border px-3 py-2.5 flex items-center justify-between gap-2 text-xs transition-colors ${
                     matchedDoc
                       ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
                       : 'border-white/[0.1] bg-surface-subtle hover:border-[#D4AF6A]/45 text-slate-200'
                   }`}
                 >
-                  <div className="min-w-0">
+                  <label htmlFor={uploadInputId} className="min-w-0 flex-1 cursor-pointer">
                     <div className="font-semibold flex items-center gap-1.5">
                       <span>{bureau}</span>
-                      {scoreVal && (
-                        <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-black/30 text-[#E4C484]">
+                      {scoreVal !== undefined && scoreVal !== null && scoreVal > 0 && (
+                        <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-black/35 text-[#E4C484]">
                           {scoreVal}
                         </span>
                       )}
                     </div>
-                    <div className="text-[10px] text-slate-400 truncate">
+                    <div className="text-[10px] text-slate-300 truncate">
                       {matchedDoc ? matchedDoc.fileName : `Upload ${bureau} report`}
                     </div>
+                    {matchedDoc && (
+                      <div className="text-[9px] font-mono text-slate-400">
+                        Parsed {new Date(matchedDoc.uploadedAt).toLocaleDateString()}
+                      </div>
+                    )}
+                  </label>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <label
+                      htmlFor={uploadInputId}
+                      title={matchedDoc ? `Replace ${bureau} report` : `Upload ${bureau} report`}
+                      className="cursor-pointer rounded px-2 py-1 text-[10px] font-mono bg-white/[0.06] hover:bg-white/[0.12] text-[#D4AF6A] inline-flex items-center gap-1"
+                    >
+                      {matchedDoc ? (
+                        <>
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Replace</span>
+                        </>
+                      ) : (
+                        <Upload className="w-3.5 h-3.5 text-[#D4AF6A]" />
+                      )}
+                      <input
+                        id={uploadInputId}
+                        type="file"
+                        className="sr-only"
+                        disabled={extracting || applying}
+                        accept=".pdf,.docx,.txt,.csv,.tsv,.html,.htm,.png,.jpg,.jpeg,.webp"
+                        onChange={(e) => {
+                          if (e.target.files?.length) {
+                            void handleFiles(e.target.files, bureau);
+                            e.target.value = '';
+                          }
+                        }}
+                      />
+                    </label>
+                    {matchedDoc && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveDoc(matchedDoc.id)}
+                        title={`Remove ${bureau} document`}
+                        className="rounded p-1 text-slate-400 hover:text-rose-300 hover:bg-rose-500/15"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
-                  <Upload className="w-3.5 h-3.5 shrink-0 text-[#D4AF6A]" />
-                  <input
-                    id={`doc-upload-${bureau.toLowerCase()}-${mode}`}
-                    type="file"
-                    className="sr-only"
-                    disabled={extracting || applying}
-                    accept=".pdf,.docx,.txt,.csv,.tsv,.html,.htm,.png,.jpg,.jpeg,.webp"
-                    onChange={(e) => {
-                      if (e.target.files?.length) {
-                        void handleFiles(e.target.files, bureau);
-                        e.target.value = '';
-                      }
-                    }}
-                  />
-                </label>
+                </div>
               );
             })}
           </div>
+          {(() => {
+            const visibleReceipts =
+              uploadedFiles.length > 0
+                ? [
+                    ...uploadedFiles,
+                    ...existingDocuments.filter((d) => !uploadedFiles.some((u) => u.id === d.id)),
+                  ]
+                : existingDocuments;
+            if (visibleReceipts.length === 0) return null;
+            return (
+              <div className="mt-3 pt-3 border-t border-white/[0.06] space-y-1.5">
+                <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                  Uploaded File Receipts ({visibleReceipts.length})
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {visibleReceipts.map((doc) => (
+                    <div
+                      key={doc.id}
+                      className="inline-flex items-center gap-2 rounded-md border border-emerald-500/30 bg-black/30 px-2.5 py-1 text-[11px] font-mono text-slate-200"
+                    >
+                      <FileText className="w-3 h-3 text-emerald-400 shrink-0" />
+                      <span className="max-w-[180px] truncate">{doc.fileName}</span>
+                      <span className="text-slate-400">
+                        {doc.bureauHint || doc.category} · {new Date(doc.uploadedAt).toLocaleDateString()}
+                        {doc.parsedScore ? ` · ${doc.parsedScore}` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveDoc(doc.id)}
+                        className="text-slate-400 hover:text-rose-300"
+                        title={`Remove ${doc.fileName}`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
 
@@ -728,9 +937,24 @@ export function DocumentAutoFillPanel({
             </div>
           )}
 
-          {/* Conflicting Information Alerts */}
-          {(batchConflicts.length > 0 || duplicatesCount > 0) && (
+          {/* Identity Name Variant & Conflicting Information Alerts */}
+          {(batchConflicts.length > 0 ||
+            duplicatesCount > 0 ||
+            Boolean(extraction.creditProfile.personalInfoOnReport?.identityMismatchWarning)) && (
             <div className="rounded-lg bg-amber-500/10 border border-amber-500/35 p-3.5 space-y-2 text-xs">
+              {extraction.creditProfile.personalInfoOnReport?.identityMismatchWarning && (
+                <div className="flex items-start gap-2 rounded bg-rose-500/15 border border-rose-500/35 px-3 py-2 text-rose-200">
+                  <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-semibold text-rose-100">
+                      Identity Mismatch / Report Name Variant Detected — Verified Client Name Protected
+                    </div>
+                    <div className="mt-0.5 text-[11px]">
+                      {extraction.creditProfile.personalInfoOnReport.identityMismatchWarning}
+                    </div>
+                  </div>
+                </div>
+              )}
               {duplicatesCount > 0 && (
                 <div className="flex items-center gap-2 text-amber-200 font-medium">
                   <CopyCheck className="w-4 h-4 text-[#F59E0B] shrink-0" />
@@ -852,34 +1076,71 @@ export function DocumentAutoFillPanel({
                   </label>
 
                   {items.length > 0 ? (
-                    <div className="mt-2.5 pt-2.5 border-t border-white/[0.07] space-y-1.5">
+                    <div className="mt-2.5 pt-2.5 border-t border-white/[0.07] space-y-2">
                       {items.map((item, idx) => {
                         const conf = lookupConfidenceForField(item.field);
+                        const curVal = (currentValues?.[item.field] || '').trim();
+                        const hasDiff =
+                          curVal !== '' && normDiffVal(curVal) !== normDiffVal(item.value);
+                        const isChecked = Boolean(selectedFields[item.field]);
                         return (
                           <div
                             key={`${item.field}-${idx}`}
-                            className="flex items-center justify-between gap-2 text-[11px]"
+                            className={`rounded-md border px-2.5 py-2 text-[11px] space-y-1 ${
+                              hasDiff
+                                ? 'border-amber-500/35 bg-amber-500/5'
+                                : 'border-white/[0.05] bg-white/[0.02]'
+                            }`}
                           >
-                            <div className="min-w-0">
-                              <span className="text-slate-400">{item.label}</span>
-                              {conf && (
-                                <div className="flex items-center gap-1.5 text-[9px] font-mono text-slate-500">
-                                  <span
-                                    className={
-                                      conf.tier === 'HIGH'
-                                        ? 'text-[#10B981]'
-                                        : 'text-[#F59E0B]'
-                                    }
-                                  >
-                                    {conf.confidence}% {conf.tier}
-                                  </span>
-                                  <span>· src: {conf.sourceFileName}</span>
+                            <label className="flex items-start justify-between gap-2 cursor-pointer">
+                              <div className="flex items-start gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  disabled={applying || extracting}
+                                  onChange={() => toggleField(item.field, area)}
+                                  className="mt-0.5 rounded border-white/25 bg-surface-elevated text-[#D4AF6A] focus:ring-[#D4AF6A]"
+                                />
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-slate-300 font-medium">{item.label}</span>
+                                    {hasDiff && (
+                                      <span className="px-1.5 py-0.2 rounded text-[9px] font-mono bg-amber-500/20 text-amber-300 border border-amber-500/35">
+                                        {isChecked ? 'Will Overwrite' : 'Diff Kept Current'}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {conf && (
+                                    <div className="flex items-center gap-1.5 text-[9px] font-mono text-slate-500">
+                                      <span
+                                        className={
+                                          conf.tier === 'HIGH'
+                                            ? 'text-[#10B981]'
+                                            : 'text-[#F59E0B]'
+                                        }
+                                      >
+                                        {conf.confidence}% {conf.tier}
+                                      </span>
+                                      <span>· src: {conf.sourceFileName}</span>
+                                    </div>
+                                  )}
                                 </div>
-                              )}
+                              </div>
+                            </label>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-6 text-[10px] font-mono">
+                              <div className="text-slate-400 truncate">
+                                Current:{' '}
+                                <span className={curVal ? 'text-slate-200' : 'text-slate-600'}>
+                                  {curVal || '(empty)'}
+                                </span>
+                              </div>
+                              <div className="text-slate-400 sm:text-right break-all">
+                                Incoming:{' '}
+                                <span className={hasDiff ? 'text-amber-300' : 'text-[#10B981]'}>
+                                  {item.value}
+                                </span>
+                              </div>
                             </div>
-                            <span className="font-mono text-[#10B981] break-all text-right max-w-[55%]">
-                              {item.value}
-                            </span>
                           </div>
                         );
                       })}
@@ -986,7 +1247,15 @@ export function DocumentAutoFillPanel({
                           {doc.fileName}
                         </span>
                         <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface-elevated text-slate-300 border border-white/[0.08]">
-                          {doc.category}
+                          {doc.bureauHint || doc.category}
+                        </span>
+                        {doc.parsedScore !== undefined && doc.parsedScore > 0 && (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#D4AF67]/15 text-[#E4C484] border border-[#D4AF67]/30">
+                            Score: {doc.parsedScore}
+                          </span>
+                        )}
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {new Date(doc.uploadedAt).toLocaleDateString()}
                         </span>
                         <span
                           className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
@@ -1047,6 +1316,16 @@ export function DocumentAutoFillPanel({
                           title="Archive document per retention policy"
                         >
                           <Archive className="w-3 h-3" />
+                        </button>
+                      )}
+                      {onRemoveDocument && (
+                        <button
+                          type="button"
+                          onClick={() => void onRemoveDocument(doc.id)}
+                          className="text-[10px] font-mono px-2 py-1 rounded bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 border border-rose-500/25"
+                          title="Remove document from vault"
+                        >
+                          <Trash2 className="w-3 h-3" />
                         </button>
                       )}
                     </div>

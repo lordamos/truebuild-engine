@@ -100,6 +100,10 @@ export function detectEnvPlaceholders(): string[] {
     'GEMINI_API_KEY',
     'GOOGLE_API_KEY',
     'NVIDIA_API_KEY',
+    'STRIPE_SECRET_KEY',
+    'AGENCY_LETTERSTREAM_API_KEY',
+    'AGENCY_MAILJET_API_KEY',
+    'AGENCY_MAILJET_SECRET_KEY',
   ];
 
   const flagged: string[] = [];

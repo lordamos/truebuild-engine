@@ -12,6 +12,7 @@ import {
 } from './documentIntelligence.js';
 import { redactSensitiveText } from './security.js';
 import { isPlaceholderValue } from './envConfig.js';
+import { callNvidiaChatWithFallback } from './documentExtractor.js';
 
 function buildDeterministicAnalysis(client: Client, question: string): CopilotAnswer {
   const qLow = question.toLowerCase();
@@ -231,41 +232,33 @@ export async function answerClientCopilotQuestion(client: Client, question: stri
   if (nvidiaApiKey && !isPlaceholderValue(nvidiaApiKey)) {
     try {
       const redactedContext = redactSensitiveText(base.answer).redacted;
-      const resp = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${nvidiaApiKey}`,
-        },
-        body: JSON.stringify({
-          model: 'meta/llama-3.1-70b-instruct',
-          messages: [
-            {
-              role: 'system',
-              content:
-                'You are the TrueBuild 2.0 AI Credit Operations Copilot. Answer strictly using the verified redacted dossier summary provided. Be concise, cite exact bureau/document facts, never invent data, and note that actions require human approval.',
-            },
-            {
-              role: 'user',
-              content: `Question: ${redactSensitiveText(cleanQ).redacted}\n\nVerified Redacted Dossier Context:\n${redactedContext}`,
-            },
-          ],
-          temperature: 0.2,
-          max_tokens: 450,
-        }),
-        signal: AbortSignal.timeout(8000),
+      const { rawContent, modelUsed } = await callNvidiaChatWithFallback({
+        apiKey: nvidiaApiKey,
+        preferredModel: process.env.NVIDIA_TEXT_MODEL || 'meta/llama-3.3-70b-instruct',
+        isVision: false,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You are the TrueBuild 2.0 AI Credit Operations Copilot. Answer strictly using the verified redacted dossier summary provided. Be concise, cite exact bureau/document facts, never invent data, and note that actions require human approval.',
+          },
+          {
+            role: 'user',
+            content: `Question: ${redactSensitiveText(cleanQ).redacted}\n\nVerified Redacted Dossier Context:\n${redactedContext}`,
+          },
+        ],
+        temperature: 0.2,
+        maxTokens: 450,
+        timeoutMs: 10000,
       });
-      if (resp.ok) {
-        const json = (await resp.json()) as any;
-        const aiText = json?.choices?.[0]?.message?.content?.trim();
-        if (aiText) {
-          return {
-            ...base,
-            answer: aiText,
-            model: 'nvidia-llama-3.1-70b-instruct',
-            redactedForExternalLlm: true,
-          };
-        }
+      const aiText = rawContent.trim();
+      if (aiText) {
+        return {
+          ...base,
+          answer: aiText,
+          model: `nvidia-${modelUsed.replace(/\//g, '-')}`,
+          redactedForExternalLlm: true,
+        };
       }
     } catch {
       // Deterministic grounded response always succeeds cleanly as fallback

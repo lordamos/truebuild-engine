@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { Page } from '../App';
 import {
   ArrowLeft,
@@ -11,6 +11,10 @@ import {
   ShieldAlert,
   Loader2,
   ChevronRight,
+  CopyCheck,
+  ExternalLink,
+  Mail,
+  Printer,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { DocumentAutoFillPanel } from '../components/DocumentAutoFillPanel';
@@ -53,11 +57,28 @@ export function NewClient({ navigate }: Props) {
   const [extractedBusinessProfile, setExtractedBusinessProfile] = useState<BusinessProfile | undefined>(undefined);
   const [extractedFieldSources, setExtractedFieldSources] = useState<Record<string, FieldSourceAttribution>>({});
   const [uploadedDocuments, setUploadedDocuments] = useState<ClientDocumentRecord[]>([]);
+  const [duplicateMatches, setDuplicateMatches] = useState<
+    Array<{
+      id: string;
+      fullName: string;
+      email: string;
+      companyName?: string;
+      einMasked?: string;
+      stage: string;
+      reasons: string[];
+    }>
+  >([]);
+  const [confirmDuplicate, setConfirmDuplicate] = useState(false);
+  const [dispatchSetupPanelOpen, setDispatchSetupPanelOpen] = useState<
+    'mailjet' | 'letterstream' | null
+  >(null);
+  const [dispatchSetupNotice, setDispatchSetupNotice] = useState('');
 
   const [form, setForm] = useState({
     firstName: '',
     lastName: '',
     dateOfBirth: '',
+    ssnLast4: '',
     email: '',
     phone: '',
     address: '',
@@ -68,6 +89,7 @@ export function NewClient({ navigate }: Props) {
     ein: '',
     monitoringProvider: '',
     monitoringApiKey: '',
+    dispatchMode: 'PRINT_YOURSELF' as 'CLIENT_SELF' | 'AGENCY_PAID' | 'PRINT_YOURSELF',
     mailjetApiKey: '',
     mailjetSecretKey: '',
     mailjetFromEmail: '',
@@ -78,22 +100,65 @@ export function NewClient({ navigate }: Props) {
     equifax: '',
     experian: '',
     transunion: '',
+    manualNegativeItemsCount: '',
     targetScore: '750',
     reportText: '',
     notes: '',
   });
+
+  useEffect(() => {
+    if (step !== 3) return;
+    const ctrl = new AbortController();
+    fetch(`${API}/clients/check-duplicate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: form.email,
+        firstName: form.firstName,
+        lastName: form.lastName,
+        companyName: hasCompany ? form.companyName : '',
+        ein: hasCompany ? form.ein : '',
+      }),
+      signal: ctrl.signal,
+    })
+      .then((r) => r.json())
+      .then((json) => {
+        if (json?.success && Array.isArray(json.data?.matches)) {
+          setDuplicateMatches(json.data.matches);
+        }
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [step, form.email, form.firstName, form.lastName, form.companyName, form.ein, hasCompany]);
 
   const set =
     (k: string) =>
     (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
       setForm((f) => ({ ...f, [k]: e.target.value }));
 
+  const handleAutoFillDispatchFromProfile = () => {
+    setForm((f) => ({
+      ...f,
+      mailjetFromEmail: f.mailjetFromEmail || f.email || '',
+    }));
+    const fullName = `${form.firstName} ${form.lastName}`.trim() || 'Guarantor';
+    const addr = [form.address, form.city, form.state, form.zip].filter(Boolean).join(', ');
+    setDispatchSetupNotice(
+      `Pre-filled setup sheet from profile: Sender "${fullName}" <${form.email || 'pending'}>${
+        addr ? ` · Return Address "${addr}"` : ''
+      }. Never paste agency/Darwin keys here.`
+    );
+  };
+
   const handleDocumentAutoFill = (
     extraction: DocumentAutoFillPayload,
     selectedAreas: AutoFillArea[],
-    files: ClientDocumentRecord[]
+    files: ClientDocumentRecord[],
+    selectedFieldKeys?: string[]
   ) => {
     const areaSet = new Set(selectedAreas);
+    const keySet = selectedFieldKeys ? new Set(selectedFieldKeys) : null;
+    const allowField = (fieldKey: string) => !keySet || keySet.has(fieldKey);
     const hasGovId =
       files.some((f) => String(f.category || '').toUpperCase() === 'GOVERNMENT_ID') ||
       extraction.category === 'GOVERNMENT_ID';
@@ -106,29 +171,49 @@ export function NewClient({ navigate }: Props) {
         for (const key of dlPriorityKeys) {
           const val = (extraction.identity as any)[key];
           if (!val) continue;
+          if (!allowField(key) && !(hasGovId && (key === 'firstName' || key === 'lastName') && allowField('fullName'))) {
+            continue;
+          }
           const lockedByDl = extractedFieldSources[key]?.category === 'GOVERNMENT_ID';
-          if (hasGovId || (!lockedByDl && !(next as any)[key]) || !lockedByDl) {
+          const currentVal = String((prev as any)[key] || '').trim();
+          // Only overwrite an existing value if explicitly selected in Diff Preview (or DL wins over blank/non-DL)
+          if (selectedFieldKeys ? allowField(key) || (hasGovId && !currentVal) : !currentVal || (hasGovId && !lockedByDl)) {
             (next as any)[key] = val;
           }
         }
-        if (extraction.identity.email) next.email = extraction.identity.email;
-        if (extraction.identity.phone) next.phone = extraction.identity.phone;
+        if (extraction.identity.ssnLast4 && allowField('ssnLast4') && !prev.ssnLast4.trim()) {
+          next.ssnLast4 = extraction.identity.ssnLast4;
+        } else if (extraction.identity.ssnLast4 && selectedFieldKeys && allowField('ssnLast4')) {
+          next.ssnLast4 = extraction.identity.ssnLast4;
+        }
+        if (extraction.identity.email && allowField('email') && (!prev.email.trim() || selectedFieldKeys)) {
+          next.email = extraction.identity.email;
+        }
+        if (extraction.identity.phone && allowField('phone') && (!prev.phone.trim() || selectedFieldKeys)) {
+          next.phone = extraction.identity.phone;
+        }
       }
       if (areaSet.has('business')) {
-        if (extraction.business.companyName) next.companyName = extraction.business.companyName;
-        if (extraction.business.ein) next.ein = extraction.business.ein;
-        if (extraction.business.businessType) next.businessType = extraction.business.businessType;
+        if (extraction.business.companyName && allowField('companyName')) next.companyName = extraction.business.companyName;
+        if (extraction.business.ein && allowField('ein')) next.ein = extraction.business.ein;
+        if (extraction.business.businessType && allowField('businessType')) next.businessType = extraction.business.businessType;
       }
       if (areaSet.has('creditProfile')) {
         const s = extraction.creditProfile.scores;
         if (s?.equifax) next.equifax = String(s.equifax);
         if (s?.experian) next.experian = String(s.experian);
         if (s?.transunion) next.transunion = String(s.transunion);
+        if (
+          !prev.manualNegativeItemsCount.trim() &&
+          typeof extraction.creditProfile.negativeItems?.length === 'number'
+        ) {
+          next.manualNegativeItemsCount = String(extraction.creditProfile.negativeItems.length);
+        }
         if (extraction.creditProfile.reportText) {
           next.reportText = extraction.creditProfile.reportText;
         }
       }
-      if (areaSet.has('serviceConnections') && extraction.serviceConnections.monitoringProvider) {
+      if (areaSet.has('serviceConnections') && extraction.serviceConnections.monitoringProvider && allowField('monitoringProvider')) {
         next.monitoringProvider = extraction.serviceConnections.monitoringProvider;
       }
       return next;
@@ -170,7 +255,9 @@ export function NewClient({ navigate }: Props) {
       }
       if (extraction.business.monthsInBusiness) bp.monthsInBusiness = extraction.business.monthsInBusiness;
       setExtractedBusinessProfile(bp);
-      if (extraction.business.companyName || extraction.business.ein || extraction.business.entityType) {
+      const businessAllowed =
+        !keySet || keySet.has('companyName') || keySet.has('ein') || keySet.has('businessType');
+      if (businessAllowed && (extraction.business.companyName || extraction.business.ein || extraction.business.entityType)) {
         setHasCompany(true);
       }
     }
@@ -192,7 +279,12 @@ export function NewClient({ navigate }: Props) {
       }
     }
     if (files.length > 0) {
-      setUploadedDocuments(files.map((f) => ({ ...f, appliedAreas: selectedAreas })));
+      setUploadedDocuments((prev) => {
+        const byId = new Map<string, ClientDocumentRecord>();
+        for (const doc of prev) byId.set(doc.id, doc);
+        for (const doc of files) byId.set(doc.id, { ...doc, appliedAreas: selectedAreas });
+        return Array.from(byId.values());
+      });
     }
   };
 
@@ -206,15 +298,36 @@ export function NewClient({ navigate }: Props) {
     setLoading(true);
     setError('');
     try {
+      if (duplicateMatches.length > 0 && !confirmDuplicate) {
+        throw new Error('Duplicate client warning detected — inspect the existing dossier below or check the confirmation box to proceed.');
+      }
+      if (form.ssnLast4.trim()) {
+        if (!/^\d{4}$/.test(form.ssnLast4.trim())) {
+          throw new Error('SSN Last 4 must be exactly 4 numeric digits (or leave blank).');
+        }
+      }
       if (hasCompany && form.ein && form.ein.trim() !== '') {
         const cleaned = form.ein.trim().replace(/-/g, '');
         if (!/^\d{9}$/.test(cleaned) || form.ein.toLowerCase().includes('xx')) {
           throw new Error('Federal EIN must be a valid 9-digit EIN (XX-XXXXXXX).');
         }
       }
-      const { monitoringProvider, monitoringApiKey, mailjetApiKey, mailjetSecretKey, mailjetFromEmail, letterstreamApiKey, letterstreamApiSecret, ...rest } = form;
+      const {
+        monitoringProvider,
+        monitoringApiKey,
+        dispatchMode,
+        mailjetApiKey,
+        mailjetSecretKey,
+        mailjetFromEmail,
+        letterstreamApiKey,
+        letterstreamApiSecret,
+        manualNegativeItemsCount,
+        ...rest
+      } = form;
+      const cleanSsnLast4 = form.ssnLast4.replace(/\D/g, '').slice(0, 4);
       const payload = {
         ...rest,
+        ssnLast4: cleanSsnLast4 || undefined,
         hasCompany,
         companyName: hasCompany ? form.companyName : '',
         ein: hasCompany ? form.ein : '',
@@ -229,9 +342,19 @@ export function NewClient({ navigate }: Props) {
         documents: uploadedDocuments,
         ...(Object.keys(extractedFieldSources).length > 0 ? { fieldSources: extractedFieldSources } : {}),
         serviceConnections: {
+          dispatchMode,
           monitoring: { provider: monitoringProvider, apiKey: monitoringApiKey },
-          mailjet: { apiKey: mailjetApiKey, secretKey: mailjetSecretKey, fromEmail: mailjetFromEmail },
-          letterstream: { apiKey: letterstreamApiKey, apiSecret: letterstreamApiSecret },
+          mailjet: {
+            mode: dispatchMode === 'AGENCY_PAID' ? 'AGENCY_MANAGED' : 'CLIENT_SELF',
+            apiKey: mailjetApiKey,
+            secretKey: mailjetSecretKey,
+            fromEmail: mailjetFromEmail || form.email,
+          },
+          letterstream: {
+            mode: dispatchMode,
+            apiKey: letterstreamApiKey,
+            apiSecret: letterstreamApiSecret,
+          },
         },
         creditProfile: {
           currentScores: {
@@ -241,14 +364,18 @@ export function NewClient({ navigate }: Props) {
           },
           targetScore: parseInt(form.targetScore) || 750,
           reportText: form.reportText,
+          ...(manualNegativeItemsCount.trim() !== ''
+            ? { numberOfNegativeItems: Math.max(0, parseInt(manualNegativeItemsCount, 10) || 0) }
+            : {}),
           negativeItems: extractedNegativeItems,
           debtAccounts: extractedDebtAccounts,
           ...(extractedBureauSources ? { bureauSources: extractedBureauSources } : {}),
-          ...(extractedPersonalInfo || form.dateOfBirth
+          ...(extractedPersonalInfo || form.dateOfBirth || cleanSsnLast4
             ? {
                 personalInfoOnReport: {
                   ...(extractedPersonalInfo || {}),
                   ...(form.dateOfBirth ? { dateOfBirth: form.dateOfBirth } : {}),
+                  ...(cleanSsnLast4 ? { ssnLast4: cleanSsnLast4 } : {}),
                 },
               }
             : {}),
@@ -303,6 +430,32 @@ export function NewClient({ navigate }: Props) {
       <div className="mb-6">
         <DocumentAutoFillPanel
           mode="onboarding"
+          existingDocuments={uploadedDocuments}
+          existingScores={{
+            equifax: form.equifax ? Number(form.equifax) : undefined,
+            experian: form.experian ? Number(form.experian) : undefined,
+            transunion: form.transunion ? Number(form.transunion) : undefined,
+          }}
+          currentValues={{
+            fullName: `${form.firstName} ${form.lastName}`.trim(),
+            firstName: form.firstName,
+            lastName: form.lastName,
+            dateOfBirth: form.dateOfBirth,
+            ssnLast4: form.ssnLast4,
+            email: form.email,
+            phone: form.phone,
+            address: form.address,
+            city: form.city,
+            state: form.state,
+            zip: form.zip,
+            companyName: hasCompany ? form.companyName : '',
+            ein: hasCompany ? form.ein : '',
+            businessType: hasCompany ? form.businessType : '',
+            monitoringProvider: form.monitoringProvider,
+          }}
+          onRemoveDocument={(docId) =>
+            setUploadedDocuments((prev) => prev.filter((d) => d.id !== docId))
+          }
           onApplyExtraction={handleDocumentAutoFill}
         />
       </div>
@@ -409,7 +562,7 @@ export function NewClient({ navigate }: Props) {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
                     <label className={labelCls}>Direct Email Address *</label>
                     <input
@@ -428,6 +581,27 @@ export function NewClient({ navigate }: Props) {
                       value={form.phone}
                       onChange={set('phone')}
                     />
+                  </div>
+                  <div>
+                    <label className={labelCls}>SSN Last 4 (Optional)</label>
+                    <input
+                      name="client-ssn-last4"
+                      autoComplete="off"
+                      maxLength={4}
+                      inputMode="numeric"
+                      className={inputCls}
+                      placeholder="1234"
+                      value={form.ssnLast4}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          ssnLast4: e.target.value.replace(/\D/g, '').slice(0, 4),
+                        }))
+                      }
+                    />
+                    <p className="text-[10px] text-lux-tertiary mt-1">
+                      Optional at intake; helps bureaus match your § 1681i dispute file.
+                    </p>
                   </div>
                 </div>
 
@@ -512,8 +686,12 @@ export function NewClient({ navigate }: Props) {
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
-                        <label className={labelCls}>Client Federal EIN (entered by client)</label>
+                        <label className={labelCls}>
+                          Client Federal EIN (Entered by Client — Never Prefilled)
+                        </label>
                         <input
+                          name="client-federal-ein-input"
+                          autoComplete="off"
                           className={inputCls}
                           placeholder="XX-XXXXXXX"
                           value={form.ein}
@@ -543,33 +721,149 @@ export function NewClient({ navigate }: Props) {
                 )}
 
                 <div className="rounded-xl p-4 space-y-3 border border-white/[0.08] bg-canvas-base">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-white">Optional Report Monitoring &amp; Dispatch Connections</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
+                      Optional Report Monitoring &amp; Dispatch Connections
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleAutoFillDispatchFromProfile}
+                        className="inline-flex items-center gap-1 rounded border border-[#D4AF6A]/45 bg-[#D4AF6A]/10 px-2.5 py-1 text-[10px] font-mono text-[#E4C484] hover:bg-[#D4AF6A]/20"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>Auto-Fill Setup From Client Profile</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDispatchSetupPanelOpen((prev) =>
+                            prev === 'mailjet' ? null : 'mailjet'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-white/[0.14] bg-white/[0.04] px-2.5 py-1 text-[10px] font-mono text-slate-200 hover:border-[#D4AF6A]/40"
+                      >
+                        <Mail className="w-3 h-3 text-[#D4AF6A]" />
+                        <span>Mailjet Guide</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDispatchSetupPanelOpen((prev) =>
+                            prev === 'letterstream' ? null : 'letterstream'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-white/[0.14] bg-white/[0.04] px-2.5 py-1 text-[10px] font-mono text-slate-200 hover:border-[#D4AF6A]/40"
+                      >
+                        <Printer className="w-3 h-3 text-[#D4AF6A]" />
+                        <span>LetterStream Setup</span>
+                      </button>
+                    </div>
+                  </div>
                   <p className="text-xs text-lux-secondary">
-                    <strong className="text-emerald-300">No SmartCredit required:</strong> upload all 3 individual bureau credit reports (Equifax, Experian, TransUnion) directly via the upload box above. If the client prefers automated monitoring or mail dispatch, connect their own accounts below:
+                    <strong className="text-emerald-300">No SmartCredit required:</strong> upload all 3 individual bureau credit reports (Equifax, Experian, TransUnion) directly via the upload box above. Choose how dispute letters should be mailed below:
                   </p>
+                  {dispatchSetupNotice && (
+                    <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200">
+                      {dispatchSetupNotice}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                    {[
+                      {
+                        id: 'PRINT_YOURSELF' as const,
+                        title: 'Print & Mail Yourself',
+                        desc: 'Free · Generate USPS Certified Mail PDFs and mail locally.',
+                      },
+                      {
+                        id: 'CLIENT_SELF' as const,
+                        title: 'Client Enters Own API Keys',
+                        desc: 'Connect client’s own Mailjet + LetterStream keys below.',
+                      },
+                      {
+                        id: 'AGENCY_PAID' as const,
+                        title: 'Have Us Mail Letters For You',
+                        desc: 'Stripe Hosted Checkout postage on dossier launch — no API keys needed.',
+                      },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setForm((f) => ({ ...f, dispatchMode: opt.id }))}
+                        className={`rounded-lg border p-3 text-left transition-colors ${
+                          form.dispatchMode === opt.id
+                            ? 'border-[#D4AF6A] bg-[#D4AF6A]/10 text-white'
+                            : 'border-white/[0.1] bg-surface-subtle text-slate-300 hover:border-white/[0.25]'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold">{opt.title}</div>
+                        <div className="text-[10px] text-lux-tertiary mt-1">{opt.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+                  {dispatchSetupPanelOpen && (
+                    <div className="rounded-lg border border-[#D4AF6A]/35 bg-[#D4AF6A]/5 p-3 text-[11px] text-slate-200 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <strong className="text-[#E4C484]">
+                          {dispatchSetupPanelOpen === 'mailjet'
+                            ? 'Mailjet Per-Client Setup Checklist'
+                            : 'LetterStream Certified Mail Checklist & Postage Option'}
+                        </strong>
+                        <a
+                          href={
+                            dispatchSetupPanelOpen === 'mailjet'
+                              ? 'https://app.mailjet.com/signup'
+                              : 'https://www.letterstream.com/'
+                          }
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-[#D4AF6A] underline"
+                        >
+                          <span>
+                            {dispatchSetupPanelOpen === 'mailjet'
+                              ? 'Open Mailjet Signup'
+                              : 'Open LetterStream Portal'}
+                          </span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                      {dispatchSetupPanelOpen === 'mailjet' ? (
+                        <ol className="list-decimal pl-4 space-y-0.5 text-slate-300">
+                          <li>Create client Mailjet account and verify Sender Domain / From Email ({form.mailjetFromEmail || form.email || 'client email'}).</li>
+                          <li>Copy API Key &amp; Secret Key into this client&apos;s own fields below (agency keys are never embedded).</li>
+                        </ol>
+                      ) : (
+                        <ol className="list-decimal pl-4 space-y-0.5 text-slate-300">
+                          <li>Return Name &amp; Address pre-filled from dossier: {form.firstName || 'First'} {form.lastName || 'Last'}, {form.address || 'Street Address'}.</li>
+                          <li>Pick &ldquo;Client Enters Own API Keys&rdquo; to supply client LetterStream credentials, OR pick &ldquo;Have Us Mail Letters For You&rdquo; to pay postage via Stripe Hosted Checkout once the dossier opens.</li>
+                        </ol>
+                      )}
+                    </div>
+                  )}
                   <p className="text-xs text-lux-secondary">
                     Optional monitoring signup:{' '}
                     <a className="text-[#D4AF6A] underline" href="https://www.smartcredit.com/join/?pid=81764" target="_blank" rel="noreferrer">SmartCredit</a>
-                    {' '}or IdentityIQ directly.
+                    {' '}or{' '}
+                    <a className="text-[#D4AF6A] underline" href="https://www.identityiq.com/" target="_blank" rel="noreferrer">IdentityIQ</a> directly.
                   </p>
                   <p className="text-[11px] text-lux-tertiary">
-                    Affiliate disclosure: the SmartCredit link above is an affiliate link; no paid monitoring subscription is required when uploading your 3 bureau reports directly.
+                    Affiliate disclosure: the SmartCredit link above is an affiliate link; leave Monitoring blank unless the client actively connects SmartCredit or IdentityIQ.
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div><label className={labelCls}>Monitoring Provider (client account)</label>
-                      <input className={inputCls} placeholder="SmartCredit / IdentityIQ" value={form.monitoringProvider} onChange={set('monitoringProvider')} /></div>
+                    <div><label className={labelCls}>Monitoring Provider (SmartCredit / IdentityIQ only)</label>
+                      <input name="client-monitoring-provider" autoComplete="off" className={inputCls} placeholder="Leave blank unless SmartCredit / IdentityIQ" value={form.monitoringProvider} onChange={set('monitoringProvider')} /></div>
                     <div><label className={labelCls}>Monitoring API Key (optional)</label>
-                      <input type="password" className={inputCls} value={form.monitoringApiKey} onChange={set('monitoringApiKey')} /></div>
+                      <input type="password" name="client-monitoring-key" autoComplete="new-password" className={inputCls} value={form.monitoringApiKey} onChange={set('monitoringApiKey')} /></div>
                     <div><label className={labelCls}>Client Mailjet API Key</label>
-                      <input type="password" className={inputCls} value={form.mailjetApiKey} onChange={set('mailjetApiKey')} /></div>
+                      <input type="password" name="client-mailjet-key" autoComplete="new-password" className={inputCls} value={form.mailjetApiKey} onChange={set('mailjetApiKey')} /></div>
                     <div><label className={labelCls}>Client Mailjet Secret Key</label>
-                      <input type="password" className={inputCls} value={form.mailjetSecretKey} onChange={set('mailjetSecretKey')} /></div>
+                      <input type="password" name="client-mailjet-secret" autoComplete="new-password" className={inputCls} value={form.mailjetSecretKey} onChange={set('mailjetSecretKey')} /></div>
                     <div><label className={labelCls}>Client Mailjet From Email</label>
-                      <input type="email" className={inputCls} value={form.mailjetFromEmail} onChange={set('mailjetFromEmail')} /></div>
+                      <input type="email" name="client-mailjet-from" autoComplete="off" className={inputCls} value={form.mailjetFromEmail} onChange={set('mailjetFromEmail')} /></div>
                     <div><label className={labelCls}>Client LetterStream API Key</label>
-                      <input type="password" className={inputCls} value={form.letterstreamApiKey} onChange={set('letterstreamApiKey')} /></div>
+                      <input type="password" name="client-letterstream-key" autoComplete="new-password" className={inputCls} value={form.letterstreamApiKey} onChange={set('letterstreamApiKey')} /></div>
                     <div><label className={labelCls}>Client LetterStream API Secret</label>
-                      <input type="password" className={inputCls} value={form.letterstreamApiSecret} onChange={set('letterstreamApiSecret')} /></div>
+                      <input type="password" name="client-letterstream-secret" autoComplete="new-password" className={inputCls} value={form.letterstreamApiSecret} onChange={set('letterstreamApiSecret')} /></div>
                   </div>
                 </div>
 
@@ -644,7 +938,7 @@ export function NewClient({ navigate }: Props) {
                   </p>
                 </div>
 
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="p-3 rounded-lg bg-canvas-base border border-white/[0.07]">
                     <label className={labelCls}>Equifax (EFX)</label>
                     <input
@@ -673,6 +967,23 @@ export function NewClient({ navigate }: Props) {
                       placeholder="635"
                       value={form.transunion}
                       onChange={set('transunion')}
+                    />
+                  </div>
+                  <div className="p-3 rounded-lg bg-canvas-base border border-white/[0.07]">
+                    <label className={labelCls}>Negative Items</label>
+                    <input
+                      type="number"
+                      min={0}
+                      className={inputCls}
+                      placeholder="0"
+                      value={
+                        form.manualNegativeItemsCount !== ''
+                          ? form.manualNegativeItemsCount
+                          : extractedNegativeItems.length > 0
+                          ? String(extractedNegativeItems.length)
+                          : ''
+                      }
+                      onChange={set('manualNegativeItemsCount')}
                     />
                   </div>
                 </div>
@@ -706,18 +1017,74 @@ export function NewClient({ navigate }: Props) {
                   </p>
                 </div>
 
+                {duplicateMatches.length > 0 && (
+                  <div className="rounded-xl border border-amber-500/45 bg-amber-500/10 p-4 space-y-2.5 text-xs">
+                    <div className="flex items-center gap-2 font-semibold text-amber-200">
+                      <CopyCheck className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span>
+                        Potential Duplicate Dossier Detected ({duplicateMatches.length} matching client
+                        {duplicateMatches.length === 1 ? '' : 's'})
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {duplicateMatches.map((m) => (
+                        <div
+                          key={m.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded bg-black/30 border border-white/[0.08] px-3 py-2"
+                        >
+                          <div className="text-slate-200">
+                            <span className="font-semibold">{m.fullName}</span>
+                            {m.companyName ? ` · ${m.companyName}` : ''}
+                            {m.einMasked ? ` · EIN ${m.einMasked}` : ''}
+                            <span className="ml-2 text-[10px] font-mono text-amber-300">
+                              Matched: {(m.reasons || []).join(', ')} ({m.stage})
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => navigate({ name: 'client', id: m.id })}
+                            className="rounded border border-[#D4AF6A]/45 bg-[#D4AF6A]/15 px-2.5 py-1 text-[11px] font-semibold text-[#E4C484] hover:bg-[#D4AF6A]/25"
+                          >
+                            Open Existing Dossier
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <label className="flex items-center gap-2 text-amber-100 cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={confirmDuplicate}
+                        onChange={(e) => setConfirmDuplicate(e.target.checked)}
+                        className="rounded border-amber-400 bg-black/40 text-[#D4AF6A]"
+                      />
+                      <span>Confirm this is intentionally a separate file and create anyway</span>
+                    </label>
+                  </div>
+                )}
+
                 <div className="p-5 rounded-xl bg-canvas-base border border-[#D4AF6A]/35 space-y-3 text-xs">
                   <div className="flex justify-between py-1.5 border-b border-white/[0.06]">
                     <span className="text-lux-secondary">Guarantor Principal:</span>
                     <span className="font-semibold text-white">
                       {form.firstName} {form.lastName}
                       {form.dateOfBirth ? ` · DOB ${form.dateOfBirth}` : ''}
+                      {form.ssnLast4 ? ` · SSN ***-**-${form.ssnLast4}` : ' · SSN Last 4: Optional'}
                     </span>
                   </div>
                   <div className="flex justify-between py-1.5 border-b border-white/[0.06]">
                     <span className="text-lux-secondary">Corporate Entity:</span>
                     <span className="font-semibold text-[#E4C484]">
-                      {form.companyName || 'Private Asset File'}
+                      {hasCompany ? form.companyName || 'Pending Entity Name' : 'Private Asset File'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-1.5 border-b border-white/[0.06]">
+                    <span className="text-lux-secondary">Federal EIN:</span>
+                    <span className="font-mono text-white">
+                      {!hasCompany
+                        ? 'N/A (Personal Credit Only)'
+                        : form.ein.replace(/\D/g, '').length === 9
+                        ? `**-***${form.ein.replace(/\D/g, '').slice(-4)}`
+                        : 'Pending Client Entry'}
                     </span>
                   </div>
                   <div className="flex justify-between py-1.5 border-b border-white/[0.06]">
@@ -729,16 +1096,25 @@ export function NewClient({ navigate }: Props) {
                     <span className="font-semibold text-[#E4C484]">
                       Tier {form.plan} (
                       {form.plan === 'A'
-                        ? '$1,250 Retainer Accord'
-                        : '$1,500 Performance Accord'}
+                        ? '$1,250 Total — $250 Initial Retainer + $1,000 Upon Approval'
+                        : '$1,500 Deferred Performance Accord'}
                       )
                     </span>
                   </div>
-                  <div className="flex justify-between py-1.5">
-                    <span className="text-lux-secondary">Bureau Baseline:</span>
+                  <div className="flex justify-between py-1.5 border-b border-white/[0.06]">
+                    <span className="text-lux-secondary">Bureau Baseline &amp; Negatives:</span>
                     <span className="font-mono text-emerald-400 tabular-nums">
                       EQ: {form.equifax || 'Pending'} · EX: {form.experian || 'Pending'} · TU:{' '}
-                      {form.transunion || 'Pending'}
+                      {form.transunion || 'Pending'} · Negatives:{' '}
+                      {form.manualNegativeItemsCount !== ''
+                        ? form.manualNegativeItemsCount
+                        : extractedNegativeItems.length}
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-1.5">
+                    <span className="text-lux-secondary">Monitoring &amp; Mail Mode:</span>
+                    <span className="font-mono text-slate-300">
+                      {form.monitoringProvider || 'Monitoring: Direct Reports'} · {form.dispatchMode}
                     </span>
                   </div>
                 </div>
