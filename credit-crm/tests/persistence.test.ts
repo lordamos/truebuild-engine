@@ -6,6 +6,7 @@ import path from 'node:path';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-persistence-'));
 process.env.CREDIT_CRM_DATA_FILE = path.join(tmp, 'store.json');
 delete process.env.DATABASE_URL;
+process.env.NODE_ENV = 'production';
 
 const { initializeDataStore, getPersistenceStatus, getRawStore, replaceStore, flushDataStore } =
   await import('../server/core/dataStore.js');
@@ -13,6 +14,10 @@ const { initializeDataStore, getPersistenceStatus, getRawStore, replaceStore, fl
 await initializeDataStore();
 assert.equal(getPersistenceStatus().mode, 'file');
 assert.equal(getPersistenceStatus().durable, false);
+// File mode in production is a warning, not a write error: flush must not throw,
+// otherwise every mutating API response 503s in file-backed deployments/CI.
+assert.equal(getPersistenceStatus().error, null);
+assert.match(getPersistenceStatus().warning || '', /DATABASE_URL is not configured/);
 const store = getRawStore();
 store.clients = [{ id: 'test-persistence' } as never];
 replaceStore(store);

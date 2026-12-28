@@ -54,6 +54,7 @@ let pgPool: pg.Pool | null = null;
 let persistenceMode: PersistenceMode = 'file';
 let persistenceReady = false;
 let persistenceError: string | null = null;
+let persistenceWarning: string | null = null;
 let writeQueue: Promise<void> = Promise.resolve();
 let cachedFilePath: string | null = null;
 
@@ -63,8 +64,14 @@ export function getPersistenceStatus() {
     durable: persistenceMode === 'postgres' && persistenceReady && !persistenceError,
     ready: persistenceReady,
     error: persistenceError,
+    warning: persistenceWarning,
     databaseConfigured: Boolean((process.env.DATABASE_URL || '').trim()),
   };
+}
+
+export function resolveStoreId(): string {
+  const raw = (process.env.CREDIT_CRM_STORE_ID || '').trim();
+  return /^[A-Za-z0-9_-]{1,64}$/.test(raw) ? raw : 'main';
 }
 
 export async function initializeDataStore(): Promise<void> {
@@ -74,8 +81,10 @@ export async function initializeDataStore(): Promise<void> {
     cachedStore = readFileStore();
     persistenceReady = true;
     if (process.env.NODE_ENV === 'production') {
-      persistenceError = 'DATABASE_URL is not configured; production data is on ephemeral filesystem and will be lost on deploy/restart.';
-      console.error(`[persistence] ${persistenceError}`);
+      // Warning only: file mode is not durable (productionReady stays false),
+      // but it must not poison flushDataStore() into 503ing every mutation.
+      persistenceWarning = 'DATABASE_URL is not configured; production data is on ephemeral filesystem and will be lost on deploy/restart.';
+      console.error(`[persistence] ${persistenceWarning}`);
     }
     return;
   }
@@ -90,7 +99,7 @@ export async function initializeDataStore(): Promise<void> {
     data JSONB NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`);
-  const existing = await pgPool.query<{ data: DataStore }>('SELECT data FROM crm_store WHERE id = $1', ['main']);
+  const existing = await pgPool.query<{ data: DataStore }>('SELECT data FROM crm_store WHERE id = $1', [resolveStoreId()]);
   if (existing.rows[0]?.data) {
     cachedStore = existing.rows[0].data;
   } else {
@@ -98,13 +107,14 @@ export async function initializeDataStore(): Promise<void> {
     cachedStore = readFileStore();
     await pgPool.query(
       'INSERT INTO crm_store (id, data) VALUES ($1, $2::jsonb) ON CONFLICT (id) DO NOTHING',
-      ['main', JSON.stringify(cachedStore)],
+      [resolveStoreId(), JSON.stringify(cachedStore)],
     );
-    const seeded = await pgPool.query<{ data: DataStore }>('SELECT data FROM crm_store WHERE id = $1', ['main']);
+    const seeded = await pgPool.query<{ data: DataStore }>('SELECT data FROM crm_store WHERE id = $1', [resolveStoreId()]);
     if (seeded.rows[0]?.data) cachedStore = seeded.rows[0].data;
   }
   persistenceReady = true;
   persistenceError = null;
+  persistenceWarning = null;
   console.log('[persistence] Postgres durable store ready');
 }
 
@@ -154,7 +164,7 @@ function writeStore(store: DataStore): void {
       await pgPool!.query(
         `INSERT INTO crm_store (id, data, updated_at) VALUES ($1, $2::jsonb, now())
          ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
-        ['main', snapshot],
+        [resolveStoreId(), snapshot],
       );
       persistenceError = null;
     }).catch((err: Error) => {

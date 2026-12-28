@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -126,6 +127,8 @@ def credit_crm_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     env["NODE_ENV"] = "production"
     env["ALLOW_DEMO_MODE"] = "true"
     env["CREDIT_CRM_DATA_FILE"] = (data_dir / "store.json").as_posix()
+    # Isolate Postgres-backed store per server when CI provides DATABASE_URL.
+    env["CREDIT_CRM_STORE_ID"] = f"smoke-demo-{uuid.uuid4().hex[:16]}"
 
     proc = subprocess.Popen(
         [npm_cmd, "start"],
@@ -170,6 +173,7 @@ def _spawn_auth_crm_server(
     env["CRM_ADMIN_EMAIL"] = "smoke-admin@sumthin3lse-test.local"
     env["CRM_ADMIN_PASSWORD"] = "smoke-pass-9481-verify"
     env["CRM_SESSION_SECRET"] = "smoke-session-secret-9481-verify"
+    env["CREDIT_CRM_STORE_ID"] = f"smoke-{data_dir_name}-{uuid.uuid4().hex[:16]}"
 
     proc = subprocess.Popen(
         [npm_cmd, "start"],
