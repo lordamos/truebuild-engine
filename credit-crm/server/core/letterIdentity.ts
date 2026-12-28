@@ -1,4 +1,4 @@
-import type { Client, CreditProfile, NegativeItem } from '../../shared/types/credit.js';
+import type { Client, CreditProfile, DisputeLetter, NegativeItem } from '../../shared/types/credit.js';
 
 export function letterSsnLast4(client: Client, profile?: CreditProfile): string {
   const candidates = [client.ssnLast4, profile?.personalInfoOnReport?.ssnLast4];
@@ -90,4 +90,30 @@ export function cleanNegativeItems(items: NegativeItem[] = []): NegativeItem[] {
     cleaned.push({ ...item, creditor });
   }
   return cleaned;
+}
+
+// Parser often tags a tradeline "All 3 Bureaus" (or leaves bureau blank)
+// when the block has no explicit bureau marker. Such items belong in every
+// bureau letter; a plain bureau.includes() check silently dropped all real
+// creditors while bureau-tagged garbage lines survived.
+export function itemMatchesBureau(item: NegativeItem, bureau: string): boolean {
+  const raw = String(item.bureau || '').toLowerCase();
+  if (!raw || raw.includes('all 3') || raw.includes('all three')) return true;
+  return raw.includes(bureau.toLowerCase());
+}
+
+// Regeneration replaces stale drafts instead of appending/keeping them:
+// only SENT letters are preserved as history.
+export function replaceRegeneratedDrafts(existing: DisputeLetter[] = [], fresh: DisputeLetter[] = []): DisputeLetter[] {
+  return [...existing.filter((l) => l.status === 'SENT'), ...fresh];
+}
+
+export function isGarbageDraftLetter(letter: DisputeLetter): boolean {
+  if (letter.status === 'SENT') return false;
+  if (letter.creditor && isGarbageCreditorName(letter.creditor)) return true;
+  return /(?:DISPUTED ITEM \d+:|CREDITOR\/FURNISHER:)\s*(?:LAST\s*PAYMENT|OPENED(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)|RECENT|DAYS|KNOW YOUR RIGHTS|ACCOUNT DETAILS|CURRENT|AMOUNT)/i.test(letter.content || '');
+}
+
+export function purgeGarbageDrafts(existing: DisputeLetter[] = []): DisputeLetter[] {
+  return existing.filter((l) => !isGarbageDraftLetter(l));
 }

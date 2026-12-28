@@ -73,6 +73,7 @@ app.get('/api/health', (_req, res) => {
     clientsWithLetterstream: monitoring.clientsWithLetterstream,
     integrityPassed: monitoring.integrity.passed,
     persistence: getPersistenceStatus(),
+    deployCommit: process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT || null,
     productionReady: monitoring.productionReady && isAuthRequired() && !isDemoModeEnabled() && !isSimulatedDispatchAllowed() && getPersistenceStatus().durable,
     blockers: monitoring.blockers,
     timestamp: new Date().toISOString(),

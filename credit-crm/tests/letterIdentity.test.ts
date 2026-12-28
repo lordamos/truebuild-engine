@@ -1,7 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanNegativeItems, isGarbageCreditorName, letterDateOfBirth, letterSsnLast4 } from '../server/core/letterIdentity.js';
+import { cleanNegativeItems, isGarbageCreditorName, itemMatchesBureau, letterDateOfBirth, letterSsnLast4, purgeGarbageDrafts, replaceRegeneratedDrafts } from '../server/core/letterIdentity.js';
 import { generateClientCustomDisputeLetters } from '../server/core/letterCustomizer.js';
+import { parseReport } from '../server/core/reportParser.js';
 
 const item = (creditor: string, balance = 479) => ({
   id: Math.random().toString(), type: 'COLLECTION' as const, bureau: 'Experian', creditor,
@@ -57,5 +58,44 @@ describe('letterIdentity', () => {
     assert.match(letters[0].content, /Date of Birth: 04\/12\/1988/);
     assert.doesNotMatch(letters[0].content, /1d1b|XX\/XX\/19XX|RECENT/);
     assert.equal((letters[0].content.match(/DISPUTED ITEM/g) || []).length, 1);
+  });
+
+  it('exact live garbage x3 dropped, All-3-Bureaus real creditors retained in TU letter', () => {
+    const tu = (creditor: string, balance = 0, bureau = 'TransUnion') => ({ ...item(creditor, balance), bureau });
+    const profile: any = { negativeItems: [
+      tu('Last paymentNo Info'), tu('Last paymentNo Info'), tu('Last paymentNo Info'),
+      tu('OpenedJul 01, 2024'), tu('OpenedOct 01, 2025'),
+      { ...tu('SOME CREDITOR'), accountNumber: 'Open' },
+      tu('CREDIT ACCEPTANCE', 11280, 'All 3 Bureaus'),
+      tu('JEFFERSON CAPITAL SYSTEMS', 1964, 'All 3 Bureaus'),
+      tu('LVNV FUNDING LLC', 432, ''),
+    ]};
+    assert.equal(itemMatchesBureau(profile.negativeItems[6], 'TransUnion'), true);
+    const client: any = { id: 'x1', firstName: 'Test', lastName: 'Client', address: '1 Main St', city: 'Palm Bay', state: 'FL', zip: '32909', phone: '555', email: 't@example.com', documents: [] };
+    const letters = generateClientCustomDisputeLetters(client, profile, { targetBureaus: ['TransUnion'] });
+    assert.equal(letters.length, 1);
+    assert.match(letters[0].content, /CREDIT ACCEPTANCE/);
+    assert.match(letters[0].content, /JEFFERSON CAPITAL/);
+    assert.match(letters[0].content, /LVNV FUNDING/);
+    assert.doesNotMatch(letters[0].content, /Last paymentNo Info|OpenedJul|OpenedOct|Account Identifier: Open/);
+  });
+
+  it('parser source rejects field-label blocks, keeps real negative tradeline', () => {
+    const raw = [
+      'TransUnion Credit Report', 'Score: 590', '',
+      'Last paymentNo Info', 'Status: Collection', 'Balance: $0', '',
+      'OpenedJul 01, 2024', 'Status: Charge Off', 'Balance: $0', '',
+      'CREDIT ACCEPTANCE', 'Status: Repossession Charge Off', 'Balance: $11,280', 'Account #: XXXX9034', 'Opened: 08/14/2025',
+    ].join('\n');
+    const parsed = parseReport(raw, { bureauHint: 'TransUnion' });
+    assert.deepEqual(parsed.negativeItems.map(i => i.creditor), ['CREDIT ACCEPTANCE']);
+  });
+
+  it('regeneration replaces stale garbage drafts, keeps sent history', () => {
+    const stale: any = { id: 'old', status: 'DRAFT', bureau: 'TransUnion', content: 'DISPUTED ITEM 1: LAST PAYMENTNO INFO' };
+    const sent: any = { id: 'sent', status: 'SENT', bureau: 'TransUnion', content: 'sent' };
+    const fresh: any = { id: 'new', status: 'DRAFT', bureau: 'TransUnion', content: 'DISPUTED ITEM 1: CREDIT ACCEPTANCE' };
+    assert.deepEqual(replaceRegeneratedDrafts([stale, sent], [fresh]).map(l => l.id), ['sent', 'new']);
+    assert.deepEqual(purgeGarbageDrafts([stale, sent, fresh]).map(l => l.id), ['sent', 'new']);
   });
 });

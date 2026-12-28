@@ -17,6 +17,7 @@ import { isGeneratedSeedEin, validateProductionEin } from '../../shared/einGener
 import { groupTradelinesByBureau, negativeItemsToBureauRows } from '../../shared/threeBureauComparator.js';
 import { computeMissingDocumentChecklist } from './documentIntelligence.js';
 import { generateClientCustomDisputeLetters } from './letterCustomizer.js';
+import { replaceRegeneratedDrafts } from './letterIdentity.js';
 import { getAllClients, getRawStore, getSettings, saveClient } from './dataStore.js';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -475,8 +476,7 @@ export function executeApprovedWorkflowTask(
       roundNumber: 1,
     });
     if (letters.length > 0) {
-      const existingOther = client.disputes.filter((d) => !letters.some((nl) => nl.bureau === d.bureau));
-      client.disputes = [...existingOther, ...letters];
+      client.disputes = replaceRegeneratedDrafts(client.disputes, letters);
       note = `Staged ${letters.length} pending dispute draft(s) for administrator review.`;
     }
   } else if (task.type === 'APPROVE_DISPUTES') {

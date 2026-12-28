@@ -1,7 +1,7 @@
 import type { Client, AgentId, AgentResult, NegativeItem, DisputeLetter, CreditProfile, ReadinessVerdict } from '../../shared/types/credit.js';
 import { v4 as uuidv4 } from 'uuid';
 import { runFcraStatutoryAudit } from './fcraEngine.js';
-import { cleanNegativeItems, letterDateOfBirth, letterSsnLast4 } from './letterIdentity.js';
+import { cleanNegativeItems, itemMatchesBureau, letterDateOfBirth, letterSsnLast4 } from './letterIdentity.js';
 
 // ── Agent Runner ──────────────────────────────────────────────
 // Each agent takes the client's credit & business profile and generates structured output.
@@ -360,7 +360,7 @@ function runDisputeLetterFactory(client: Client, profile: CreditProfile): AgentR
   // Group by bureau
   const bureaus = ['Equifax', 'Experian', 'TransUnion'] as const;
   for (const bureau of bureaus) {
-    const bureauItems = disputeItems.filter(i => i.bureau.includes(bureau));
+    const bureauItems = disputeItems.filter(i => itemMatchesBureau(i, bureau));
     if (bureauItems.length === 0) continue;
 
     const deadline = new Date();
@@ -450,7 +450,7 @@ Enclosures:
 
 ${letters.length === 0 ? '✅ No items requiring formal FCRA dispute identified.' : `
 ## Letters Generated:
-${letters.map((l, i) => `${i + 1}. **${l.bureau}** - ${disputeItems.filter(i => i.bureau.includes(l.bureau!)).length} item(s) disputed (100% Unique OCR Hash)`).join('\n')}
+${letters.map((l, i) => `${i + 1}. **${l.bureau}** - ${disputeItems.filter(i => itemMatchesBureau(i, l.bureau!)).length} item(s) disputed (100% Unique OCR Hash)`).join('\n')}
 
 ## Critical Mailing Instructions:
 

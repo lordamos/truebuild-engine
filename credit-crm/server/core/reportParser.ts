@@ -18,6 +18,7 @@ import type {
   TrackedCreditAccount,
 } from '../../shared/types/credit.js';
 import { getOrInitFundingReadiness } from '../../shared/fundingReadiness.js';
+import { cleanNegativeItems, isGarbageCreditorName } from './letterIdentity.js';
 
 export interface ParsedReport {
   scores: {
@@ -542,12 +543,12 @@ function cleanCreditorHeader(line: string): string | null {
   s = s.replace(/^[\-\*•\d.)\s]+/, '').replace(/[|:\-–]+$/, '').trim();
 
   if (!s || s.length < 2 || s.length > 65) return null;
-  if (KNOWN_BUREAU_NOISE.test(s)) return null;
+  if (KNOWN_BUREAU_NOISE.test(s) || isGarbageCreditorName(s)) return null;
   if (/^\$?[\d,.\s/%-]+$/.test(s)) return null;
   return s;
 }
 
-const FIELD_LABEL_LINE_RE = /^(?:Status|Account\s*Status|Payment\s*Status|Balance|Current\s*Balance|Past\s*Due|Amount\s*Owed|Credit\s*Limit|Limit|High\s*(?:Balance|Credit)|Original\s*Amount|Opened|Date\s*Opened|DOFD|Date\s*of\s*First\s*Delinquency|APR|Interest\s*Rate|Monthly\s*Payment|Min(?:imum)?\s*Payment|Bureau|Account\s*#|Acct\s*#|Account\s*Number|Notes|Type|Equifax|Experian|Trans\s*Union)\b/i;
+const FIELD_LABEL_LINE_RE = /^(?:Last\s*payment|Payment\s*history|Account\s*details|Know\s*your\s*rights|Status|Account\s*Status|Payment\s*Status|Balance|Current\s*Balance|Past\s*Due|Amount\s*Owed|Credit\s*Limit|Limit|High\s*(?:Balance|Credit)|Original\s*Amount|Opened|Date\s*Opened|DOFD|Date\s*of\s*First\s*Delinquency|APR|Interest\s*Rate|Monthly\s*Payment|Min(?:imum)?\s*Payment|Bureau|Account\s*#|Acct\s*#|Account\s*Number|Notes|Type|Equifax|Experian|Trans\s*Union)\b/i;
 
 function splitAccountBlocks(raw: string): string[] {
   const normalized = raw.replace(/\r\n/g, '\n');
@@ -565,7 +566,7 @@ function splitAccountBlocks(raw: string): string[] {
 
     const isStandaloneHeading =
       curLines.length === 1 &&
-      !KNOWN_BUREAU_NOISE.test(cur) &&
+      !KNOWN_BUREAU_NOISE.test(cur) && !isGarbageCreditorName(cur) &&
       !FIELD_LABEL_LINE_RE.test(cur) &&
       !/[:=$]/.test(cur) &&
       cur.length >= 3 &&
@@ -597,7 +598,7 @@ function splitAccountBlocks(raw: string): string[] {
         (/^(?:equifax|experian|trans\s*union)\b/i.test(line) && /\b\d{3}\b/.test(line) && !/balance|status|limit|opened/i.test(line));
 
       const looksLikeCreditorHeading =
-        !isReportHeaderScoreLine &&
+        !isReportHeaderScoreLine && !isGarbageCreditorName(line) &&
         !FIELD_LABEL_LINE_RE.test(line) &&
         !/[:=$]/.test(line) &&
         line.length >= 3 &&
@@ -703,7 +704,7 @@ function parseInquiries(raw: string, bureauHint?: CreditBureauTag): NegativeItem
 
   const pushInquiry = (creditor: string, bureauRaw?: string, dateRaw?: string, note?: string) => {
     const cleanName = cleanCreditorHeader(creditor) || creditor.trim();
-    if (!cleanName || cleanName.length < 2 || KNOWN_BUREAU_NOISE.test(cleanName)) return;
+    if (!cleanName || cleanName.length < 2 || KNOWN_BUREAU_NOISE.test(cleanName) || isGarbageCreditorName(cleanName)) return;
     if (/^(date|type|inquiry|hard inquiry|soft inquiry|permissible|creditor name)$/i.test(cleanName)) return;
     const normalizedDetected = normalizeBureauName(bureauRaw || 'All 3 Bureaus');
     const bureau = bureauHint && normalizedDetected === 'All 3 Bureaus' ? bureauHint : normalizedDetected;
@@ -832,7 +833,7 @@ export function parseReport(rawText: string, options: { bureauHint?: CreditBurea
 
     const firstLineCreditor = cleanCreditorHeader(lines[0] || '');
     const creditor = explicitCreditor ? (cleanCreditorHeader(explicitCreditor) || explicitCreditor) : firstLineCreditor;
-    if (!creditor || KNOWN_BUREAU_NOISE.test(creditor)) continue;
+    if (!creditor || KNOWN_BUREAU_NOISE.test(creditor) || isGarbageCreditorName(creditor)) continue;
 
     // Require at least one account/credit signal inside the block so prose/headers aren't misread as accounts
     const hasAccountSignal =
@@ -941,7 +942,11 @@ export function parseReport(rawText: string, options: { bureauHint?: CreditBurea
     if (iso) dateOpenedCandidates.push(iso);
   }
 
-  const inquiries = parseInquiries(raw, bureauHint);
+  const inquiries = cleanNegativeItems(parseInquiries(raw, bureauHint));
+  const cleanedNegs = cleanNegativeItems(negativeItems);
+  negativeItems.splice(0, negativeItems.length, ...cleanedNegs);
+  const cleanedDebts = debtAccounts.filter((d) => !isGarbageCreditorName(d.creditor));
+  debtAccounts.splice(0, debtAccounts.length, ...cleanedDebts);
 
   // Explicit report summary numbers (if printed in summary section)
   const explicitTotalLimit = extractMoneyAfterLabels(raw, [
@@ -1270,10 +1275,12 @@ export function syncParsedCreditIntoClient(
     updatedFields.push('creditProfile.reportText');
   }
 
-  const incomingNegs: NegativeItem[] = [
+  cp.negativeItems = cleanNegativeItems(cp.negativeItems || []);
+  cp.debtAccounts = (cp.debtAccounts || []).filter((d) => !isGarbageCreditorName(d.creditor));
+  const incomingNegs: NegativeItem[] = cleanNegativeItems([
     ...(incoming.negativeItems || []),
     ...(incoming.inquiries || []).map((inq) => ({ ...inq, type: 'INQUIRY' as const })),
-  ];
+  ]);
 
   if (incomingNegs.length > 0) {
     const keyOf = (i: NegativeItem) =>
@@ -1298,6 +1305,7 @@ export function syncParsedCreditIntoClient(
     if (added > 0) updatedFields.push(`creditProfile.negativeItems(+${added})`);
   }
 
+  if (incoming.debtAccounts) incoming.debtAccounts = incoming.debtAccounts.filter((d) => !isGarbageCreditorName(d.creditor));
   if (incoming.debtAccounts && incoming.debtAccounts.length > 0) {
     const keyOfDebt = (d: DebtAccount) =>
       `${d.creditor.toLowerCase()}:${(d.accountNumber || d.type).toLowerCase()}`;

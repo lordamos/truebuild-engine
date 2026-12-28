@@ -11,6 +11,7 @@ import {
   validateCityStateZip,
 } from './reportParser.js';
 import { isPlaceholderValue } from './envConfig.js';
+import { cleanNegativeItems, isGarbageCreditorName } from './letterIdentity.js';
 import { redactSensitiveText } from './security.js';
 import { validateEin } from '../../shared/einGenerator.js';
 import type {
@@ -833,8 +834,8 @@ function applyDirectJsonHints(
 
   const rawNegs = (cp?.negativeItems || directJson.negativeItems) as any[] | undefined;
   if (Array.isArray(rawNegs) && rawNegs.length > 0 && (!creditProfile.negativeItems || creditProfile.negativeItems.length === 0)) {
-    creditProfile.negativeItems = rawNegs
-      .filter((n) => n && typeof n.creditor === 'string')
+    creditProfile.negativeItems = cleanNegativeItems(rawNegs
+      .filter((n) => n && typeof n.creditor === 'string' && !isGarbageCreditorName(n.creditor))
       .map((n) => ({
         id: uuidv4(),
         type: (['LATE_PAYMENT', 'COLLECTION', 'CHARGE_OFF', 'INQUIRY', 'BANKRUPTCY', 'JUDGMENT'].includes(String(n.type))
@@ -849,7 +850,7 @@ function applyDirectJsonHints(
         impactScore: (Number(n.impactScore) >= 1 && Number(n.impactScore) <= 5 ? Number(n.impactScore) : 4) as NegativeItem['impactScore'],
         disputeStrategy: 'FORMAL_FCRA',
         notes: n.notes ? String(n.notes) : undefined,
-      }));
+      })) as NegativeItem[]);
   }
 
   const rawInq = (cp?.inquiries || directJson.inquiries) as any[] | undefined;
@@ -1727,14 +1728,14 @@ async function enhanceWithStrongAiIfAvailable(options: {
     }
 
     if (Array.isArray(parsed.negativeItems)) {
-      options.current.creditProfile.negativeItems = options.current.creditProfile.negativeItems || [];
+      options.current.creditProfile.negativeItems = cleanNegativeItems(options.current.creditProfile.negativeItems || []);
       const existingNegKeys = new Set(
         options.current.creditProfile.negativeItems.map(
           (n) => `${n.type}:${n.creditor.toLowerCase()}:${n.bureau.toLowerCase()}`
         )
       );
       for (const n of parsed.negativeItems) {
-        if (!n || typeof n.creditor !== 'string' || !n.creditor.trim()) continue;
+        if (!n || typeof n.creditor !== 'string' || !n.creditor.trim() || isGarbageCreditorName(n.creditor)) continue;
         const negType = (['LATE_PAYMENT', 'COLLECTION', 'CHARGE_OFF', 'INQUIRY', 'BANKRUPTCY', 'JUDGMENT'].includes(String(n.type))
           ? String(n.type)
           : 'COLLECTION') as NegativeItem['type'];
@@ -2094,7 +2095,7 @@ export function mergeDocumentAutoFills(results: FileExtractionResult[]): {
       }
     }
 
-    for (const item of e.creditProfile.negativeItems || []) {
+    for (const item of cleanNegativeItems(e.creditProfile.negativeItems || [])) {
       const key = `${item.type}:${item.creditor.toLowerCase()}:${item.bureau.toLowerCase()}`;
       if (!negSeen.has(key)) {
         negSeen.add(key);

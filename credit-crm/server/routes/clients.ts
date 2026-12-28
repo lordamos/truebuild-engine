@@ -27,6 +27,7 @@ import {
   BUREAU_ADDRESSES
 } from '../core/fcraEngine.js';
 import { generateClientCustomDisputeLetters } from '../core/letterCustomizer.js';
+import { replaceRegeneratedDrafts } from '../core/letterIdentity.js';
 import { dispatchCertifiedMailThroughPipeline } from '../core/dispatchPipeline.js';
 import { isDemoModeEnabled } from '../core/envConfig.js';
 import { validateProductionEin } from '../../shared/einGenerator.js';
@@ -1121,10 +1122,9 @@ clientRouter.post('/:id/generate-custom-disputes', (req, res) => {
     roundNumber
   });
 
-  if (newLetters.length > 0) {
-    // Replace or merge with existing disputes
-    const existingOther = client.disputes.filter(d => !newLetters.some(nl => nl.bureau === d.bureau));
-    client.disputes = [...existingOther, ...newLetters];
+  {
+    // Regeneration replaces stale drafts even when no clean items remain
+    client.disputes = replaceRegeneratedDrafts(client.disputes, newLetters);
 
     // Also sync to agentOutputs['DISPUTE_LETTER']
     if (client.agentOutputs['DISPUTE_LETTER']) {

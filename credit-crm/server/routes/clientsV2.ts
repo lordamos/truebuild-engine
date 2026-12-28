@@ -12,6 +12,7 @@ import { answerClientCopilotQuestion } from '../core/copilot.js';
 import { getClientById, getClientByToken, saveClient } from '../core/dataStore.js';
 import { computeMissingDocumentChecklist } from '../core/documentIntelligence.js';
 import { generateClientCustomDisputeLetters } from '../core/letterCustomizer.js';
+import { replaceRegeneratedDrafts } from '../core/letterIdentity.js';
 import {
   DEFAULT_WORKSPACE_ID,
   decryptPayload,
@@ -294,8 +295,7 @@ clientsV2Router.post('/:id/copilot/stage', requireWriteRole, (req, res) => {
       roundNumber: 1,
     });
     if (letters.length > 0) {
-      const existingOther = client.disputes.filter((d) => !letters.some((nl) => nl.bureau === d.bureau));
-      client.disputes = [...existingOther, ...letters];
+      client.disputes = replaceRegeneratedDrafts(client.disputes, letters);
       saveClient(client);
     }
     recordAuditEvent({

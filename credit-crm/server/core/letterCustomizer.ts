@@ -4,7 +4,7 @@ import { DISPUTE_ANGLE_META } from '../../shared/types/credit.js';
 import { createLifecycleEvent } from '../../shared/disputeLifecycle.js';
 import { findSupportingDocumentsForCreditor } from './documentIntelligence.js';
 import { BUREAU_ADDRESSES, generateCrossBureauDiscrepancies } from './fcraEngine.js';
-import { cleanNegativeItems, letterDateOfBirth, letterSsnLast4 } from './letterIdentity.js';
+import { cleanNegativeItems, itemMatchesBureau, letterDateOfBirth, letterSsnLast4 } from './letterIdentity.js';
 
 // ============================================================================
 // DYNAMIC 100% CLIENT-CUSTOMIZED DISPUTE LETTER ENGINE
@@ -63,7 +63,7 @@ export function generateClientCustomDisputeLetters(
 
   for (const bureau of bureaus) {
     const bureauInfo = BUREAU_ADDRESSES[bureau];
-    const bureauItems = negativeItems.filter(i => i.bureau.includes(bureau));
+    const bureauItems = negativeItems.filter(i => itemMatchesBureau(i, bureau));
     if (bureauItems.length === 0) continue;
 
     // Pick unique personal context based on client ID seed

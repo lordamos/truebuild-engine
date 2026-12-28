@@ -13,6 +13,7 @@ import { groupTradelinesByBureau, negativeItemsToBureauRows } from '../../shared
 import { scheduleDisputeTimers } from '../../shared/disputeTimers.js';
 import { appendLifecycleTransition } from '../../shared/disputeLifecycle.js';
 import { recordAuditEvent, resolveClientWorkspaceId } from './security.js';
+import { cleanNegativeItems, purgeGarbageDrafts } from './letterIdentity.js';
 
 const SECONDARY_AGENCIES = [
   'LexisNexis Risk Solutions',
@@ -178,7 +179,8 @@ export async function runV3ParallelResolution(
   const includeSecondaryFreezes = options.includeSecondaryFreezes !== false;
   const actorEmail = options.actorEmail || 'truebuild-v3-engine';
 
-  const negItems = client.creditProfile?.negativeItems || [];
+  const negItems = cleanNegativeItems(client.creditProfile?.negativeItems || []);
+  client.disputes = purgeGarbageDrafts(client.disputes || []);
   const bankRels = client.fundingReadiness?.bankRelationships || [];
   const today = new Date().toISOString().split('T')[0];
 
