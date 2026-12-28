@@ -43,6 +43,8 @@ export interface ParsedReport {
 
 export interface SyncCreditProfileOptions {
   replaceCollections?: boolean;
+  /** Bureaus whose stored items this sync replaces (re-upload/re-parse). */
+  replaceBureaus?: string[];
   sourceLabel?: string;
   monitoringProvider?: string;
   fillIdentityFromReport?: boolean;
@@ -83,7 +85,7 @@ export function normalizeDateIso(raw?: string): string | undefined {
     return `${my[2]}-${my[1].padStart(2, '0')}-01`;
   }
 
-  const wordDate = s.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2}),?\s+(\d{4})\b/i);
+  const wordDate = s.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2}),?\s+(\d{4})\b/i);
   if (wordDate) {
     const mon = MONTH_MAP[wordDate[1].toLowerCase()];
     if (mon) return `${wordDate[3]}-${mon}-${wordDate[2].padStart(2, '0')}`;
@@ -141,7 +143,7 @@ function sanitizeAccountNumber(raw?: string): string | undefined {
   const trimmed = raw.trim();
   const tail = trimmed.match(/([X*#\d]{2,12}[\d]{2,6}|\*{2,}\d{2,6}|X{2,}\d{2,6}|#\s*\d{3,6})/i)?.[1] || trimmed;
   const digits = tail.replace(/\D/g, '');
-  if (digits.length >= 6) {
+  if (digits.length >= 4 && (/[X*#]/i.test(trimmed) || digits.length >= 6)) {
     return `****${digits.slice(-4)}`;
   }
   return tail.slice(0, 20);
@@ -316,6 +318,12 @@ function extractScores(raw: string, bureauHint?: CreditBureauTag): ParsedReport[
         }
       }
     }
+  }
+
+  // Credit Karma header: "591\nCalculated using VantageScore 3.0\nProvided by Equifax"
+  const ck = raw.match(/^\s*([3-8]\d{2})\s*\nCalculated using[^\n]*\nProvided by (Equifax|TransUnion|Experian)/im);
+  if (ck?.[1] && ck[2]) {
+    trySet(ck[2].toLowerCase() as 'equifax' | 'experian' | 'transunion', Number(ck[1]));
   }
 
   return scores;
@@ -767,8 +775,256 @@ function parseInquiries(raw: string, bureauHint?: CreditBureauTag): NegativeItem
     }
   }
 
+  // Strategy 3: Credit Karma "CREDITOR\nInquiry: Aug. 12, 2025"
+  const ckLines = raw.split('\n').map((l) => l.trim());
+  for (let i = 1; i < ckLines.length; i++) {
+    const m = ckLines[i].match(/^Inquiry:\s*(.+)$/i);
+    if (m && ckLines[i - 1] && !/hard inquiries/i.test(ckLines[i - 1])) {
+      pushInquiry(ckLines[i - 1], bureauHint || detectBureau(raw.slice(0, 2000)), m[1]);
+    }
+  }
+
   return inquiries;
 }
+
+// ------------------------------------------------------------
+// Dedicated layout parsers. Generic block splitting mangles two
+// common PDF text layouts:
+//  * Credit Karma printouts (Equifax/TransUnion): creditor line,
+//    "Reported: ...", then concatenated labels ("OpenedAug. 14,
+//    2025", "Worst Payment StatusCharge-off"). Generic splitting
+//    promoted "Worst" to a creditor and lost every real creditor.
+//  * Experian native reports: heading, optional "Potentially
+//    Negative", "Account Info", concatenated "Account NameX" /
+//    "StatusCollection account. $1,090 past\ndue as of Dec 2026."
+//    Generic splitting promoted status fragments to creditors.
+// ------------------------------------------------------------
+
+interface DedicatedParse {
+  negativeItems: NegativeItem[];
+  debtAccounts: DebtAccount[];
+  dateOpenedCandidates: string[];
+}
+
+function moneyAfterLabelLine(lines: string[], label: string): number | undefined {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.toLowerCase() === label.toLowerCase()) {
+      const next = lines[i + 1] || '';
+      const m = next.match(/\$([\d,]+(?:\.\d{1,2})?)/);
+      if (m) return parseMoney(m[1]);
+      if (/^no info|-$/i.test(next.trim())) return undefined;
+    }
+    const glued = line.match(new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\$([\\d,]+(?:\\.\\d{1,2})?)`, 'i'));
+    if (glued) return parseMoney(glued[1]);
+  }
+  return undefined;
+}
+
+function fieldAfterGluedLabel(lines: string[], label: string): string | undefined {
+  for (const line of lines) {
+    const m = line.match(new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:?\\s*(.+)$`, 'i'));
+    if (m?.[1] && !/^no info$/i.test(m[1].trim())) return m[1].trim();
+  }
+  return undefined;
+}
+
+function negativeFromStatus(statusText: string, isCollection: boolean): {
+  type: NegativeItem['type'];
+  impactScore: NegativeItem['impactScore'];
+  disputeStrategy: NegativeItem['disputeStrategy'];
+} | null {
+  const low = statusText.toLowerCase();
+  if (/bankruptcy|chapter\s*7|chapter\s*13/.test(low)) return { type: 'BANKRUPTCY', impactScore: 5, disputeStrategy: 'FORMAL_FCRA' };
+  if (isCollection || /collection account|in collections|placed for collection/.test(low)) {
+    return { type: 'COLLECTION', impactScore: 5, disputeStrategy: 'DEBT_VALIDATION' };
+  }
+  if (/charge[\s-]*off|charged[\s-]*off|written\s*off|repossession|repossessed|foreclosure|profit and loss/.test(low)) {
+    return { type: 'CHARGE_OFF', impactScore: 5, disputeStrategy: 'FORMAL_FCRA' };
+  }
+  if (/(?:30|60|90|120|150)(?:\s*-\s*\d+)?\s*days?\s*(?:late|past due)|past due|delinquent/.test(low)) {
+    return { type: 'LATE_PAYMENT', impactScore: 4, disputeStrategy: 'FORMAL_FCRA' };
+  }
+  return null;
+}
+
+const CK_CATEGORIES = /^(AUTO LOANS|CREDIT CARDS|OTHER LOANS|STUDENT LOANS|RENT AND UTILITIES|OTHER ACCOUNTS|Collections|Hard Inquiries|Public Records)$/i;
+
+function parseCreditKarmaReport(raw: string, bureau: string): DedicatedParse | null {
+  if (!/creditkarma\.com|Your Credit Health \| Credit Karma/i.test(raw)) return null;
+  const lines = raw.split('\n').map((l) => l.trim());
+  const starts: Array<{ creditor: string; lineIdx: number; category: string }> = [];
+  let category = '';
+  for (let i = 0; i < lines.length; i++) {
+    if (CK_CATEGORIES.test(lines[i])) category = lines[i];
+    if (/^Reported:\s/i.test(lines[i]) && i > 0) {
+      const creditor = lines[i - 1].replace(/\/$/, '').trim();
+      if (creditor && !CK_CATEGORIES.test(creditor) && !isGarbageCreditorName(creditor)) {
+        starts.push({ creditor, lineIdx: i - 1, category });
+      }
+    }
+  }
+  if (starts.length < 3) return null;
+
+  const negativeItems: NegativeItem[] = [];
+  const debtAccounts: DebtAccount[] = [];
+  const dateOpenedCandidates: string[] = [];
+
+  for (let s = 0; s < starts.length; s++) {
+    const start = starts[s];
+    const end = s + 1 < starts.length ? starts[s + 1].lineIdx : lines.length;
+    const blockLines = lines.slice(start.lineIdx, end).filter(Boolean);
+    const block = blockLines.join('\n');
+    // Stop fields at Creditor Information so address/phone never leak in.
+    const infoIdx = blockLines.findIndex((l) => /^Creditor Information$/i.test(l));
+    const fieldLines = infoIdx >= 0 ? blockLines.slice(0, infoIdx) : blockLines;
+
+    const balance = moneyAfterLabelLine(fieldLines, 'Balance') ?? 0;
+    const creditLimit = moneyAfterLabelLine(fieldLines, 'Credit limit');
+    const highBalance = moneyAfterLabelLine(fieldLines, 'Highest Balance');
+    const openedRaw = fieldAfterGluedLabel(fieldLines, 'Opened');
+    const dateOpened = normalizeDateIso(openedRaw);
+    if (dateOpened) dateOpenedCandidates.push(dateOpened);
+    const currentStatus = fieldAfterGluedLabel(fieldLines, 'Current Payment Status') || '';
+    const accountStatus = fieldAfterGluedLabel(fieldLines, 'Account status') || '';
+    const remarks = fieldAfterGluedLabel(fieldLines, 'Remarks') || '';
+    const typeRaw = fieldAfterGluedLabel(fieldLines, 'Type') || '';
+    const originalCreditor = fieldAfterGluedLabel(fieldLines, 'Original Creditor Name');
+    const isCollection = /^collections$/i.test(start.category) || /collection account/i.test(block) ||
+      /left to pay on this collection/i.test(block);
+    const statusText = [currentStatus, accountStatus, remarks].join(' ');
+    const neg = negativeFromStatus(statusText, isCollection);
+    const accountType = classifyAccountType(`${start.category} ${typeRaw} ${start.creditor}`);
+
+    if (neg) {
+      negativeItems.push({
+        id: uuidv4(),
+        type: neg.type,
+        bureau,
+        creditor: start.creditor,
+        balance,
+        dateOpened,
+        impactScore: neg.impactScore,
+        disputeStrategy: neg.disputeStrategy,
+        notes: [currentStatus || accountStatus, originalCreditor ? `Original creditor: ${originalCreditor}` : '']
+          .filter(Boolean).join(' · ') || 'Extracted from credit report',
+      });
+    }
+    if (!isCollection) {
+      debtAccounts.push({
+        id: uuidv4(),
+        creditor: start.creditor,
+        balance,
+        interestRate: accountType === 'CREDIT_CARD' ? 21.99 : accountType === 'AUTO' ? 6.9 : accountType === 'STUDENT' ? 5.5 : 10.99,
+        minimumPayment: balance > 0 ? Math.max(25, Math.round(balance * 0.025)) : 0,
+        creditLimit: creditLimit ?? highBalance,
+        highBalance,
+        dateOpened,
+        status: accountStatus || currentStatus || 'Open',
+        paymentStatus: neg ? currentStatus || 'Derogatory' : 'Current',
+        bureau,
+        type: accountType,
+      });
+    }
+  }
+  return { negativeItems, debtAccounts, dateOpenedCandidates };
+}
+
+function parseExperianNativeReport(raw: string): DedicatedParse | null {
+  if (!/Account Info\nAccount Name/i.test(raw) || !/Potentially Negative|On Record Until/i.test(raw)) return null;
+  const lines = raw.split('\n').map((l) => l.trim());
+  const starts: Array<{ creditor: string; lineIdx: number; potentiallyNegative: boolean }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^Account Info$/i.test(lines[i])) continue;
+    // Heading sits 1-2 lines above (optional "Potentially Negative" between).
+    let j = i - 1;
+    let potentiallyNegative = false;
+    // Skip icon glyphs / blank lines between heading and "Account Info".
+    while (j >= 0 && (!lines[j] || !/[A-Za-z0-9]/.test(lines[j]))) j -= 1;
+    if (j >= 0 && /^Potentially Negative$/i.test(lines[j])) {
+      potentiallyNegative = true;
+      j -= 1;
+      while (j >= 0 && (!lines[j] || !/[A-Za-z0-9]/.test(lines[j]))) j -= 1;
+    }
+    const creditor = (lines[j] || '').trim();
+    if (creditor && !isGarbageCreditorName(creditor) && !KNOWN_BUREAU_NOISE.test(creditor)) {
+      starts.push({ creditor, lineIdx: j, potentiallyNegative });
+    }
+  }
+  if (starts.length < 3) return null;
+
+  const negativeItems: NegativeItem[] = [];
+  const debtAccounts: DebtAccount[] = [];
+  const dateOpenedCandidates: string[] = [];
+
+  for (let s = 0; s < starts.length; s++) {
+    const start = starts[s];
+    const end = s + 1 < starts.length ? starts[s + 1].lineIdx : lines.length;
+    const blockLines = lines.slice(start.lineIdx, end).filter(Boolean);
+    const block = blockLines.join('\n');
+    // Account Info fields only: cut at Payment History / Balance Histories.
+    const cutIdx = blockLines.findIndex((l) => /^(Payment History|Balance Histories|Historical Info|Contact Info)$/i.test(l));
+    const fieldLines = cutIdx >= 0 ? blockLines.slice(0, cutIdx) : blockLines;
+
+    const accountNumber = sanitizeAccountNumber(fieldAfterGluedLabel(fieldLines, 'Account Number'));
+    const accountTypeRaw = fieldAfterGluedLabel(fieldLines, 'Account Type') || '';
+    const dateOpened = normalizeDateIso(fieldAfterGluedLabel(fieldLines, 'Date Opened'));
+    if (dateOpened) dateOpenedCandidates.push(dateOpened);
+    // Status may wrap: "StatusCollection account. $1,090 past" / "due as of Dec 2026."
+    let status = fieldAfterGluedLabel(fieldLines, 'Status') || '';
+    const statusIdx = fieldLines.findIndex((l) => /^Status/i.test(l) && !/^Status Updated/i.test(l));
+    if (statusIdx >= 0 && fieldLines[statusIdx + 1] && /^(due as of|as of)/i.test(fieldLines[statusIdx + 1])) {
+      status = `${status} ${fieldLines[statusIdx + 1]}`;
+    }
+    const balance = moneyAfterLabelLine(fieldLines, 'Balance') ?? 0;
+    const creditLimit = moneyAfterLabelLine(fieldLines, 'Credit Limit');
+    const highBalance = moneyAfterLabelLine(fieldLines, 'Highest Balance') ??
+      moneyAfterLabelLine(fieldLines, 'Original Balance');
+    const originalCreditor = fieldAfterGluedLabel(blockLines, 'Original Creditor');
+    const isCollection = /collection|debt buyer/i.test(accountTypeRaw) || /collection account/i.test(status);
+    const neg = negativeFromStatus(status, isCollection) ||
+      (start.potentiallyNegative && !/never late|paid, closed/i.test(status)
+        ? { type: 'LATE_PAYMENT' as const, impactScore: 4 as const, disputeStrategy: 'FORMAL_FCRA' as const }
+        : null);
+    const accountType = classifyAccountType(`${accountTypeRaw} ${start.creditor}`);
+
+    if (neg) {
+      negativeItems.push({
+        id: uuidv4(),
+        type: neg.type,
+        bureau: 'Experian',
+        creditor: start.creditor,
+        accountNumber,
+        balance,
+        dateOpened,
+        impactScore: neg.impactScore,
+        disputeStrategy: neg.disputeStrategy,
+        notes: [status, originalCreditor ? `Original creditor: ${originalCreditor}` : '']
+          .filter(Boolean).join(' · ') || 'Extracted from Experian report',
+      });
+    }
+    if (!isCollection) {
+      debtAccounts.push({
+        id: uuidv4(),
+        creditor: start.creditor,
+        accountNumber,
+        balance,
+        interestRate: accountType === 'CREDIT_CARD' ? 21.99 : accountType === 'AUTO' ? 6.9 : accountType === 'STUDENT' ? 5.5 : 10.99,
+        minimumPayment: balance > 0 ? Math.max(25, Math.round(balance * 0.025)) : 0,
+        creditLimit: creditLimit ?? highBalance,
+        highBalance,
+        dateOpened,
+        status: status || 'Open',
+        paymentStatus: neg ? status || 'Derogatory' : 'Current',
+        bureau: 'Experian',
+        type: accountType,
+      });
+    }
+    void block;
+  }
+  return { negativeItems, debtAccounts, dateOpenedCandidates };
+}
+
 
 /**
  * Full deterministic credit report parser.
@@ -797,21 +1053,29 @@ export function parseReport(rawText: string, options: { bureauHint?: CreditBurea
   const debtSeen = new Set<string>();
 
   const addNeg = (item: NegativeItem) => {
-    const key = `${item.type}:${item.creditor.toLowerCase()}:${item.bureau.toLowerCase()}:${item.accountNumber || ''}`;
+    const key = `${item.type}:${item.creditor.toLowerCase()}:${item.bureau.toLowerCase()}:${item.accountNumber || ''}:${item.balance ?? ''}:${item.dateOpened || ''}`;
     if (negSeen.has(key)) return;
     negSeen.add(key);
     negativeItems.push(item);
   };
 
   const addDebt = (acct: DebtAccount) => {
-    const key = `${acct.creditor.toLowerCase()}:${acct.accountNumber || acct.type}:${acct.balance}`;
+    const key = `${acct.creditor.toLowerCase()}:${acct.accountNumber || acct.type}:${acct.balance}:${acct.dateOpened || ''}:${(acct.bureau || '').toLowerCase()}`;
     if (debtSeen.has(key)) return;
     debtSeen.add(key);
     debtAccounts.push(acct);
   };
 
-  const blocks = splitAccountBlocks(raw);
-  const dateOpenedCandidates: string[] = [];
+  const dedicated =
+    parseExperianNativeReport(raw) ||
+    parseCreditKarmaReport(raw, bureauHint || normalizeBureauName(detectBureau(raw.slice(0, 3000))));
+  const blocks = dedicated ? [] : splitAccountBlocks(raw);
+  const dateOpenedCandidates: string[] = dedicated ? [...dedicated.dateOpenedCandidates] : [];
+  if (dedicated) {
+    parseNotes.push('Dedicated layout parser used (Credit Karma / Experian native)');
+    for (const item of dedicated.negativeItems) addNeg(item);
+    for (const acct of dedicated.debtAccounts) addDebt(acct);
+  }
 
   for (const block of blocks) {
     // Skip personal info / score header / inquiry section blocks from account parsing
@@ -980,8 +1244,10 @@ export function parseReport(rawText: string, options: { bureauHint?: CreditBurea
   const summedLimits = creditCards.reduce((s, d) => s + (d.creditLimit ?? 0), 0);
   const summedCardBalance = creditCards.reduce((s, d) => s + d.balance, 0);
   const summedDebtAccounts = debtAccounts.reduce((s, d) => s + d.balance, 0);
+  const debtKeys = new Set(debtAccounts.map((d) => `${d.creditor.toLowerCase()}|${d.balance}`));
   const summedDerogDebt = negativeItems
-    .filter((n) => n.type === 'COLLECTION' || n.type === 'CHARGE_OFF')
+    .filter((n) => (n.type === 'COLLECTION' || n.type === 'CHARGE_OFF') &&
+      !debtKeys.has(`${n.creditor.toLowerCase()}|${n.balance ?? 0}`))
     .reduce((s, n) => s + (n.balance ?? 0), 0);
 
   const totalAvailableCredit = summedLimits > 0 ? summedLimits : explicitTotalLimit ?? 0;
@@ -1090,16 +1356,18 @@ export function recomputeCreditProfileMetrics(client: Client): void {
   const summedLimits = cards.reduce((s, d) => s + (d.creditLimit ?? 0), 0);
   const summedCardBalance = cards.reduce((s, d) => s + (d.balance || 0), 0);
   const summedDebt = (cp.debtAccounts || []).reduce((s, d) => s + (d.balance || 0), 0);
+  const representedDebt = new Set((cp.debtAccounts || []).map((d) => `${d.creditor.toLowerCase()}|${d.balance || 0}`));
   const summedDerog = (cp.negativeItems || [])
-    .filter((n) => n.type === 'COLLECTION' || n.type === 'CHARGE_OFF')
+    .filter((n) => (n.type === 'COLLECTION' || n.type === 'CHARGE_OFF') &&
+      !representedDebt.has(`${n.creditor.toLowerCase()}|${n.balance ?? 0}`))
     .reduce((s, n) => s + (n.balance ?? 0), 0);
 
-  if (summedLimits > 0) {
+  if ((cp.debtAccounts || []).length > 0) {
     cp.totalAvailableCredit = summedLimits;
-    cp.currentUtilization = Math.round((summedCardBalance / summedLimits) * 100);
-  }
-  if (summedDebt > 0 || summedDerog > 0) {
-    cp.totalDebt = summedDebt > 0 ? summedDebt + summedDerog : summedDerog;
+    cp.currentUtilization = summedLimits > 0 ? Math.round((summedCardBalance / summedLimits) * 100) : 0;
+    cp.totalDebt = summedDebt + summedDerog;
+  } else if (summedDerog > 0) {
+    cp.totalDebt = summedDerog;
   }
 
   const inquiryItems = (cp.negativeItems || []).filter((n) => n.type === 'INQUIRY');
@@ -1277,6 +1545,24 @@ export function syncParsedCreditIntoClient(
 
   cp.negativeItems = cleanNegativeItems(cp.negativeItems || []);
   cp.debtAccounts = (cp.debtAccounts || []).filter((d) => !isGarbageCreditorName(d.creditor));
+  // Re-uploading a bureau report replaces that bureau's stored items instead
+  // of appending: stale parser garbage and superseded balances must not
+  // accumulate across re-parses (inflated counts/utilization).
+  const replaceBureaus = new Set(
+    [...(options.replaceBureaus || []), ...(options.bureauHint ? [options.bureauHint] : [])]
+      .map((b) => b.toLowerCase())
+  );
+  const incomingHasItems = Boolean(
+    (incoming.negativeItems?.length || incoming.inquiries?.length || incoming.debtAccounts?.length)
+  );
+  if (replaceBureaus.size > 0 && incomingHasItems) {
+    cp.negativeItems = cp.negativeItems.filter(
+      (i) => !replaceBureaus.has(String(i.bureau || '').toLowerCase())
+    );
+    cp.debtAccounts = cp.debtAccounts.filter(
+      (d) => !replaceBureaus.has(String(d.bureau || '').toLowerCase())
+    );
+  }
   const incomingNegs: NegativeItem[] = cleanNegativeItems([
     ...(incoming.negativeItems || []),
     ...(incoming.inquiries || []).map((inq) => ({ ...inq, type: 'INQUIRY' as const })),
@@ -1284,7 +1570,7 @@ export function syncParsedCreditIntoClient(
 
   if (incomingNegs.length > 0) {
     const keyOf = (i: NegativeItem) =>
-      `${i.type}:${i.creditor.toLowerCase()}:${(i.bureau || 'all 3 bureaus').toLowerCase()}`;
+      `${i.type}:${i.creditor.toLowerCase()}:${(i.bureau || 'all 3 bureaus').toLowerCase()}:${i.balance ?? ''}:${String(i.accountNumber || '').replace(/\D/g, '').slice(-4)}:${i.dateOpened || ''}`;
     const existingByKey = new Map(cp.negativeItems.map((i) => [keyOf(i), i]));
     let added = 0;
     for (const item of incomingNegs) {
@@ -1308,7 +1594,7 @@ export function syncParsedCreditIntoClient(
   if (incoming.debtAccounts) incoming.debtAccounts = incoming.debtAccounts.filter((d) => !isGarbageCreditorName(d.creditor));
   if (incoming.debtAccounts && incoming.debtAccounts.length > 0) {
     const keyOfDebt = (d: DebtAccount) =>
-      `${d.creditor.toLowerCase()}:${(d.accountNumber || d.type).toLowerCase()}`;
+      `${d.creditor.toLowerCase()}:${(d.accountNumber || d.type).toLowerCase()}:${d.balance}:${d.dateOpened || ''}`;
     const existingDebt = new Map(cp.debtAccounts.map((d) => [keyOfDebt(d), d]));
     let addedDebt = 0;
     for (const debt of incoming.debtAccounts) {

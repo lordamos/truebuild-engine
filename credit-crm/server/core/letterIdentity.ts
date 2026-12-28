@@ -23,7 +23,12 @@ const GARBAGE_EXACT = new Set([
   'account details', 'amount', 'as of', 'balance', 'closed', 'current', 'date opened', 'days',
   'jfma', 'jfmamjjasond', 'know your rights', 'last payment', 'no info', 'open', 'opened',
   'original creditor', 'payment history', 'payment history guide', 'recent',
-  'status', 'total', 'unknown', 'youve made',
+  'status', 'total', 'unknown', 'youve made', 'worst', 'worst payment status',
+  'names reported', 'addresses reported', 'employment info', 'accounts',
+  'todaycreditcardsloansbanking', 'today credit cards loans banking',
+  'potentially negative', 'account info', 'creditor information',
+  'institution information', 'self reported accounts', 'off', 'on behalf of',
+  'datebalance', 'date balance', 'interest type', 'payments begin',
 ]);
 
 // Report field labels the PDF parser glues to their values with no space,
@@ -48,6 +53,13 @@ export function isGarbageCreditorName(raw?: string): boolean {
     if (compact.startsWith(label.replace(/ /g, ''))) return true;
   }
   if (/^(address\d*|days|recent)\b/.test(normalized)) return true;
+  // Experian/Credit Karma header fragments glued to field values, e.g.
+  // "due as of Dec 2026.", "AddressPO BOX 105082", "Dec 2026.", "off."
+  if (/^(due as of|past due as of|on behalf of|record until|payments begin|phone number|responsibility|interest type|worst payment|current payment|amount past due|original creditor|datebalance|balance histories|payment history guide)\b/.test(normalized)) return true;
+  if (/^address(po|\d)/.test(compact)) return true;
+  if (compact.startsWith('datebalance')) return true;
+  if (/^(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]* \d{4}$/.test(normalized)) return true;
+  if (/^(off|on|as of|due|until|begin|guide)$/.test(normalized)) return true;
   if (/\b(payments? on time|of payments|know your rights|payment history|account details|no info)\b/.test(normalized)) return true;
   // Bare date / month-year fragments left over from a field value.
   if (/^(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]* \d{1,2} \d{4}$/.test(normalized)) return true;
@@ -111,7 +123,7 @@ export function replaceRegeneratedDrafts(existing: DisputeLetter[] = [], fresh: 
 export function isGarbageDraftLetter(letter: DisputeLetter): boolean {
   if (letter.status === 'SENT') return false;
   if (letter.creditor && isGarbageCreditorName(letter.creditor)) return true;
-  return /(?:DISPUTED ITEM \d+:|CREDITOR\/FURNISHER:)\s*(?:LAST\s*PAYMENT|OPENED(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)|RECENT|DAYS|KNOW YOUR RIGHTS|ACCOUNT DETAILS|CURRENT|AMOUNT)/i.test(letter.content || '');
+  return /(?:DISPUTED ITEM \d+:|CREDITOR\/FURNISHER:)\s*(?:WORST|LAST\s*PAYMENT|OPENED(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)|RECENT|DAYS|KNOW YOUR RIGHTS|ACCOUNT DETAILS|CURRENT|AMOUNT|DUE AS OF|DATEBALANCE|ADDRESSPO|ON BEHALF OF|OFF\b|(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC) \d{4})/i.test(letter.content || '');
 }
 
 export function purgeGarbageDrafts(existing: DisputeLetter[] = []): DisputeLetter[] {

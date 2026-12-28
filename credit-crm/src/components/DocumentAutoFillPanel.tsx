@@ -306,22 +306,37 @@ export function DocumentAutoFillPanel({
           ...incomingDocs,
         ];
         const negSeen = new Set<string>();
-        const mergedNegs = [...(prevCp.negativeItems || []), ...(nextCp.negativeItems || [])].filter((n) => {
-          const k = `${n.type}:${n.creditor.toLowerCase()}:${(n.bureau || '').toLowerCase()}`;
+        const mergedNegs = [
+          ...(prevCp.negativeItems || []).filter(
+            (n) => String(n.bureau || '').toLowerCase() !== String(bureauHint).toLowerCase()
+          ),
+          ...(nextCp.negativeItems || []),
+        ].filter((n) => {
+          const k = `${n.type}:${n.creditor.toLowerCase()}:${(n.bureau || '').toLowerCase()}:${n.balance ?? ''}:${n.dateOpened || ''}`;
           if (negSeen.has(k)) return false;
           negSeen.add(k);
           return true;
         });
         const debtSeen = new Set<string>();
-        const mergedDebts = [...(prevCp.debtAccounts || []), ...(nextCp.debtAccounts || [])].filter((d) => {
-          const k = `${d.creditor.toLowerCase()}:${(d.accountNumber || d.type).toLowerCase()}`;
+        const mergedDebts = [
+          ...(prevCp.debtAccounts || []).filter(
+            (d) => String(d.bureau || '').toLowerCase() !== String(bureauHint).toLowerCase()
+          ),
+          ...(nextCp.debtAccounts || []),
+        ].filter((d) => {
+          const k = `${d.creditor.toLowerCase()}:${(d.accountNumber || d.type).toLowerCase()}:${d.balance}:${d.dateOpened || ''}`;
           if (debtSeen.has(k)) return false;
           debtSeen.add(k);
           return true;
         });
         const inqSeen = new Set<string>();
-        const mergedInqs = [...(prevCp.inquiries || []), ...(nextCp.inquiries || [])].filter((q) => {
-          const k = `${q.creditor.toLowerCase()}:${(q.bureau || '').toLowerCase()}`;
+        const mergedInqs = [
+          ...(prevCp.inquiries || []).filter(
+            (q) => String(q.bureau || '').toLowerCase() !== String(bureauHint).toLowerCase()
+          ),
+          ...(nextCp.inquiries || []),
+        ].filter((q) => {
+          const k = `${q.creditor.toLowerCase()}:${(q.bureau || '').toLowerCase()}:${q.dateOpened || ''}`;
           if (inqSeen.has(k)) return false;
           inqSeen.add(k);
           return true;

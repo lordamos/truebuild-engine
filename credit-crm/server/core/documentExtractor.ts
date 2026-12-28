@@ -2096,14 +2096,14 @@ export function mergeDocumentAutoFills(results: FileExtractionResult[]): {
     }
 
     for (const item of cleanNegativeItems(e.creditProfile.negativeItems || [])) {
-      const key = `${item.type}:${item.creditor.toLowerCase()}:${item.bureau.toLowerCase()}`;
+      const key = `${item.type}:${item.creditor.toLowerCase()}:${item.bureau.toLowerCase()}:${item.balance ?? ''}:${String(item.accountNumber || '').replace(/\D/g, '').slice(-4)}:${item.dateOpened || ''}`;
       if (!negSeen.has(key)) {
         negSeen.add(key);
         merged.creditProfile.negativeItems!.push(item);
       }
     }
     for (const debt of e.creditProfile.debtAccounts || []) {
-      const key = `${debt.creditor.toLowerCase()}:${(debt.accountNumber || debt.type).toLowerCase()}`;
+      const key = `${debt.creditor.toLowerCase()}:${(debt.accountNumber || debt.type).toLowerCase()}:${debt.balance}:${debt.dateOpened || ''}`;
       const existing = debtByKey.get(key);
       if (!existing) {
         const clone = { ...debt };
@@ -2127,7 +2127,7 @@ export function mergeDocumentAutoFills(results: FileExtractionResult[]): {
       }
     }
     for (const inq of e.creditProfile.inquiries || []) {
-      const key = `${inq.creditor.toLowerCase()}:${inq.bureau.toLowerCase()}`;
+      const key = `${inq.creditor.toLowerCase()}:${inq.bureau.toLowerCase()}:${inq.dateOpened || ''}`;
       if (!inqSeen.has(key)) {
         inqSeen.add(key);
         merged.creditProfile.inquiries!.push(inq);
@@ -2448,6 +2448,9 @@ export function applyAutoFillToClient(
         monitoringProvider: extraction.serviceConnections?.monitoringProvider,
         fillIdentityFromReport: !batchHasGovId && (areaSet.has('identity') || !client.address || !client.phone),
         bureauHint: singleBureauHint,
+        replaceBureaus: Array.from(
+          new Set(uploadedDocs.map((d) => d.bureauHint).filter(Boolean) as string[])
+        ),
       }
     );
     updatedFields.push(...syncedFields);
