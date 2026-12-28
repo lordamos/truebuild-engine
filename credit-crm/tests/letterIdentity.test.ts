@@ -27,6 +27,23 @@ describe('letterIdentity', () => {
     assert.equal(cleaned.length, 3);
   });
 
+  it('filters concatenated field labels and status-as-account items, keeps real creditors', () => {
+    for (const name of ['Last paymentNo Info', 'OpenedMay 01, 2020', 'OpenedNov 01, 2025', 'No Info', 'Open', 'May 01 2020']) {
+      assert.equal(isGarbageCreditorName(name), true, name);
+    }
+    for (const name of ['CREDIT ACCEPTANCE', 'JEFFERSON CAPITAL SYSTEMS', 'LVNV FUNDING LLC', 'MISSION LANE', 'PREMIER BANKCARD']) {
+      assert.equal(isGarbageCreditorName(name), false, name);
+    }
+    const cleaned = cleanNegativeItems([
+      { ...item('Last paymentNo Info', 0) },
+      { ...item('OpenedMay 01, 2020', 0) },
+      { ...item('SOME CREDITOR', 0), accountNumber: 'Open' },
+      { ...item('MISSION LANE', 0), accountNumber: 'XXXX4821' },
+      { ...item('CREDIT ACCEPTANCE', 11280), accountNumber: 'XXXX9034' },
+    ] as any);
+    assert.deepEqual(cleaned.map(i => i.creditor), ['MISSION LANE', 'CREDIT ACCEPTANCE']);
+  });
+
   it('generated bureau letter carries identity and clean items', () => {
     const client: any = {
       id: '17d97db2-7bf8-4790-9a47-ab3108481d1b', firstName: 'Test', lastName: 'Client',
