@@ -1,6 +1,7 @@
 import type { Client, AgentId, AgentResult, NegativeItem, DisputeLetter, CreditProfile, ReadinessVerdict } from '../../shared/types/credit.js';
 import { v4 as uuidv4 } from 'uuid';
 import { runFcraStatutoryAudit } from './fcraEngine.js';
+import { cleanNegativeItems, letterDateOfBirth, letterSsnLast4 } from './letterIdentity.js';
 
 // ── Agent Runner ──────────────────────────────────────────────
 // Each agent takes the client's credit & business profile and generates structured output.
@@ -330,7 +331,7 @@ ${utilization > 30 ? '✅ **Execute AZEO immediately** — this is your fastest 
 // ── Agent 4: FCRA Dispute Letter Factory ─────────────────────
 function runDisputeLetterFactory(client: Client, profile: CreditProfile): AgentResult {
   const today = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-  const disputeItems = profile.negativeItems.filter(i => i.type !== 'INQUIRY');
+  const disputeItems = cleanNegativeItems(profile.negativeItems).filter(i => i.type !== 'INQUIRY');
 
   const letters: DisputeLetter[] = [];
 
@@ -373,8 +374,8 @@ function runDisputeLetterFactory(client: Client, profile: CreditProfile): AgentR
 
 ${client.firstName} ${client.lastName}
 ${client.address}, ${client.city}, ${client.state} ${client.zip}
-SSN: XXX-XX-XXXX (Last 4: XXXX)
-Date of Birth: XX/XX/XXXX
+SSN: XXX-XX-${letterSsnLast4(client, profile)}
+Date of Birth: ${letterDateOfBirth(client, profile)}
 
 ${bureau} Information Services
 ${bureau === 'Equifax' ? 'P.O. Box 740256\nAtlanta, GA 30374' :
@@ -481,7 +482,7 @@ Skip the post office entirely. You can upload the PDFs of these letters directly
 
 // ── Agent 5: Goodwill Letter Factory ─────────────────────────
 function runGoodwillLetterFactory(client: Client, profile: CreditProfile): AgentResult {
-  const goodwillItems = profile.negativeItems.filter(i => i.disputeStrategy === 'GOODWILL');
+  const goodwillItems = cleanNegativeItems(profile.negativeItems).filter(i => i.disputeStrategy === 'GOODWILL');
   const today = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
   const letters: DisputeLetter[] = [];
 
@@ -566,7 +567,7 @@ ${letters.map((l, i) => `${i + 1}. **${l.creditor}** — Goodwill request for la
 
 // ── Agent 6: Inquiry Minimizer ────────────────────────────────
 function runInquiryMinimizer(client: Client, profile: CreditProfile): AgentResult {
-  const inquiries = profile.negativeItems.filter(i => i.type === 'INQUIRY');
+  const inquiries = cleanNegativeItems(profile.negativeItems).filter(i => i.type === 'INQUIRY');
   
   // Find accounts attached to these inquiries
   const accountCreditors = new Set([

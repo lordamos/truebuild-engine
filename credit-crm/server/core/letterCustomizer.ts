@@ -4,6 +4,7 @@ import { DISPUTE_ANGLE_META } from '../../shared/types/credit.js';
 import { createLifecycleEvent } from '../../shared/disputeLifecycle.js';
 import { findSupportingDocumentsForCreditor } from './documentIntelligence.js';
 import { BUREAU_ADDRESSES, generateCrossBureauDiscrepancies } from './fcraEngine.js';
+import { cleanNegativeItems, letterDateOfBirth, letterSsnLast4 } from './letterIdentity.js';
 
 // ============================================================================
 // DYNAMIC 100% CLIENT-CUSTOMIZED DISPUTE LETTER ENGINE
@@ -51,7 +52,7 @@ export function generateClientCustomDisputeLetters(
   profile: CreditProfile,
   options: CustomLetterOptions = {}
 ): DisputeLetter[] {
-  const negativeItems = profile.negativeItems.filter(i => i.type !== 'INQUIRY');
+  const negativeItems = cleanNegativeItems(profile.negativeItems).filter(i => i.type !== 'INQUIRY');
   if (negativeItems.length === 0) return [];
 
   const discrepancies = generateCrossBureauDiscrepancies(client, profile);
@@ -118,8 +119,8 @@ FROM CONSUMER:
 ${client.firstName} ${client.lastName}
 ${client.address}
 ${client.city}, ${client.state} ${client.zip}
-SSN: XXX-XX-${client.id.slice(-4) || 'XXXX'}
-Date of Birth: XX/XX/19XX
+SSN: XXX-XX-${letterSsnLast4(client, profile)}
+Date of Birth: ${letterDateOfBirth(client, profile)}
 Phone: ${client.phone}
 Email: ${client.email}
 

@@ -9,6 +9,7 @@ import type {
   FcraWalkthroughSession,
   AgentResult
 } from '../../shared/types/credit.js';
+import { cleanNegativeItems } from './letterIdentity.js';
 
 // ============================================================================
 // FCRA STATUTORY AUDIT & 3-BUREAU DISCREPANCY CORE ENGINE
@@ -74,7 +75,7 @@ export const BUREAU_ADDRESSES = {
  * Proves non-compliance under 15 U.S.C. § 1681e(b) (Section 607(b)) Maximum Possible Accuracy
  */
 export function generateCrossBureauDiscrepancies(client: Client, profile: CreditProfile): CrossBureauAccountAudit[] {
-  const negativeItems = profile.negativeItems.filter(i => i.type !== 'INQUIRY');
+  const negativeItems = cleanNegativeItems(profile.negativeItems).filter(i => i.type !== 'INQUIRY');
   if (negativeItems.length === 0) return [];
 
   // Group items by creditor
