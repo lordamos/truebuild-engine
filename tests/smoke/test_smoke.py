@@ -544,7 +544,13 @@ def test_credit_crm_auth_login_and_monitoring_sync(
         assert health["authRequired"] is True
         assert health["demoEnabled"] is False
         assert health["simulatedDispatchAllowed"] is False
-        assert health["productionReady"] is True
+        # productionReady requires durable Postgres persistence. CI smoke runs
+        # file-backed (no DATABASE_URL), so it must report not-ready there and
+        # ready only when the store is durable.
+        assert health["productionReady"] is health["persistence"]["durable"]
+        if health["persistence"]["mode"] == "file":
+            assert health["persistence"]["error"] is None
+            assert "DATABASE_URL" in health["persistence"]["warning"]
         assert not any("COMPANY_EIN" in b or "MONITORING_PROVIDER" in b or "Mailjet" in b or "LetterStream" in b for b in health["blockers"])
         assert health["integrityPassed"] is True
         assert health["monitoringMode"] == "UNCONFIGURED"
