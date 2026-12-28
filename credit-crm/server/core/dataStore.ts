@@ -11,6 +11,7 @@ import type {
   ShellEntityRecord,
 } from '../../shared/types/credit.js';
 import { getEnvRuntimeConfig } from './envConfig.js';
+import pg from 'pg';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_DATA_DIR = path.join(__dirname, '../../data');
@@ -47,13 +48,78 @@ const DEFAULT_STORE: DataStore = {
   version: '1.0.0',
 };
 
+type PersistenceMode = 'postgres' | 'file';
+let cachedStore: DataStore | null = null;
+let pgPool: pg.Pool | null = null;
+let persistenceMode: PersistenceMode = 'file';
+let persistenceReady = false;
+let persistenceError: string | null = null;
+let writeQueue: Promise<void> = Promise.resolve();
+let cachedFilePath: string | null = null;
+
+export function getPersistenceStatus() {
+  return {
+    mode: persistenceMode,
+    durable: persistenceMode === 'postgres' && persistenceReady && !persistenceError,
+    ready: persistenceReady,
+    error: persistenceError,
+    databaseConfigured: Boolean((process.env.DATABASE_URL || '').trim()),
+  };
+}
+
+export async function initializeDataStore(): Promise<void> {
+  const databaseUrl = (process.env.DATABASE_URL || '').trim();
+  if (!databaseUrl) {
+    persistenceMode = 'file';
+    cachedStore = readFileStore();
+    persistenceReady = true;
+    if (process.env.NODE_ENV === 'production') {
+      persistenceError = 'DATABASE_URL is not configured; production data is on ephemeral filesystem and will be lost on deploy/restart.';
+      console.error(`[persistence] ${persistenceError}`);
+    }
+    return;
+  }
+  persistenceMode = 'postgres';
+  pgPool = new pg.Pool({
+    connectionString: databaseUrl,
+    ssl: /sslmode=require|supabase\.co|render\.com/i.test(databaseUrl) ? { rejectUnauthorized: false } : undefined,
+    max: 5,
+  });
+  await pgPool.query(`CREATE TABLE IF NOT EXISTS crm_store (
+    id TEXT PRIMARY KEY,
+    data JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`);
+  const existing = await pgPool.query<{ data: DataStore }>('SELECT data FROM crm_store WHERE id = $1', ['main']);
+  if (existing.rows[0]?.data) {
+    cachedStore = existing.rows[0].data;
+  } else {
+    // One-time migration: seed Postgres from bundled/local JSON if present.
+    cachedStore = readFileStore();
+    await pgPool.query(
+      'INSERT INTO crm_store (id, data) VALUES ($1, $2::jsonb) ON CONFLICT (id) DO NOTHING',
+      ['main', JSON.stringify(cachedStore)],
+    );
+    const seeded = await pgPool.query<{ data: DataStore }>('SELECT data FROM crm_store WHERE id = $1', ['main']);
+    if (seeded.rows[0]?.data) cachedStore = seeded.rows[0].data;
+  }
+  persistenceReady = true;
+  persistenceError = null;
+  console.log('[persistence] Postgres durable store ready');
+}
+
+export async function flushDataStore(): Promise<void> {
+  await writeQueue;
+  if (persistenceError) throw new Error(persistenceError);
+}
+
 function ensureDataDir(dataDir: string) {
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
 }
 
-function readStore(): DataStore {
+function readFileStore(): DataStore {
   const { dataDir, dataFile, isCustomPath } = resolveDataFile();
   ensureDataDir(dataDir);
   if (!fs.existsSync(dataFile)) {
@@ -68,10 +134,41 @@ function readStore(): DataStore {
   return JSON.parse(raw) as DataStore;
 }
 
+function readStore(): DataStore {
+  if (persistenceMode === 'file') {
+    const { dataFile } = resolveDataFile();
+    if (!cachedStore || cachedFilePath !== dataFile) {
+      cachedStore = readFileStore();
+      cachedFilePath = dataFile;
+    }
+  } else if (!cachedStore) cachedStore = readFileStore();
+  // Clone so callers cannot mutate cache without writeStore().
+  return JSON.parse(JSON.stringify(cachedStore)) as DataStore;
+}
+
 function writeStore(store: DataStore): void {
+  cachedStore = JSON.parse(JSON.stringify(store)) as DataStore;
+  if (persistenceMode === 'postgres' && pgPool) {
+    const snapshot = JSON.stringify(cachedStore);
+    writeQueue = writeQueue.then(async () => {
+      await pgPool!.query(
+        `INSERT INTO crm_store (id, data, updated_at) VALUES ($1, $2::jsonb, now())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
+        ['main', snapshot],
+      );
+      persistenceError = null;
+    }).catch((err: Error) => {
+      persistenceError = `Postgres write failed: ${err.message}`;
+      console.error('[persistence]', persistenceError);
+    });
+    return;
+  }
   const { dataDir, dataFile } = resolveDataFile();
+  cachedFilePath = dataFile;
   ensureDataDir(dataDir);
-  fs.writeFileSync(dataFile, JSON.stringify(store, null, 2));
+  const tmp = `${dataFile}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(store, null, 2));
+  fs.renameSync(tmp, dataFile);
 }
 
 export function getRawStore(): DataStore {

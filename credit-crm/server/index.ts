@@ -1,8 +1,10 @@
 import { app, runScheduledEmailChecks } from './app.js';
+import { initializeDataStore } from './core/dataStore.js';
 
 const PORT = process.env.PORT || 3002;
 
 if (!process.env.VERCEL) {
+  await initializeDataStore();
   app.listen(PORT, () => {
     console.log(`\n🚀 Credit Acceleration CRM running at http://localhost:${PORT}`);
     console.log(`🌍 Jurisdiction: Brevard County, Florida\n`);

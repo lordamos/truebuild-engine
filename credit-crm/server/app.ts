@@ -17,7 +17,7 @@ import { webhooksRouter } from './routes/webhooks.js';
 import { isAuthRequired, requireClientRouteAuth, requireCrmAuth } from './core/auth.js';
 import { isDemoModeEnabled, isSimulatedDispatchAllowed } from './core/envConfig.js';
 import { getMonitoringSyncStatus } from './core/monitoring.js';
-import { getAllClients, saveClient } from './core/dataStore.js';
+import { flushDataStore, getAllClients, getPersistenceStatus, saveClient } from './core/dataStore.js';
 import {
   getClientsNeedingOverdueAlert,
   getClientsNeedingPostCare,
@@ -34,6 +34,24 @@ app.use(cors());
 // Raw-body HMAC webhook receiver MUST be mounted before express.json() so signature verification hashes exact bytes
 app.use(webhooksRouter);
 app.use(express.json({ limit: '25mb' }));
+// Durability gate: mutating responses are not sent until queued Postgres writes flush.
+app.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+  const originalJson = res.json.bind(res);
+  let flushed = false;
+  res.json = ((body: unknown) => {
+    if (flushed) return originalJson(body);
+    flushed = true;
+    flushDataStore()
+      .then(() => originalJson(body))
+      .catch((err: Error) => {
+        if (!res.headersSent) res.status(503);
+        originalJson({ error: 'Persistence write failed', detail: err.message });
+      });
+    return res;
+  }) as typeof res.json;
+  next();
+});
 
 // Public Auth & Health Routes
 app.use('/api/auth', authRouter);
@@ -54,7 +72,8 @@ app.get('/api/health', (_req, res) => {
     clientsWithMailjet: monitoring.clientsWithMailjet,
     clientsWithLetterstream: monitoring.clientsWithLetterstream,
     integrityPassed: monitoring.integrity.passed,
-    productionReady: monitoring.productionReady && isAuthRequired() && !isDemoModeEnabled() && !isSimulatedDispatchAllowed(),
+    persistence: getPersistenceStatus(),
+    productionReady: monitoring.productionReady && isAuthRequired() && !isDemoModeEnabled() && !isSimulatedDispatchAllowed() && getPersistenceStatus().durable,
     blockers: monitoring.blockers,
     timestamp: new Date().toISOString(),
   });
